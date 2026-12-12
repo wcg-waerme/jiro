@@ -1,0 +1,8 @@
+*
+!package.json
+!bun.lock
+!tsconfig.json
+!vite.config.ts
+!src/**
+!tests/**
+!static/**
