@@ -1,0 +1,73 @@
+name: Check and release
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5,17 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'wcg-waerme/jiro' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      release: ${{ steps.candidate.outputs.release }}
+      upstream: ${{ steps.candidate.outputs.upstream }}
+      tree: ${{ steps.candidate.outputs.tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: candidate
+        run: |
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            git fetch --no-tags https://github.com/freethinkel/jiro.git main
+            head=$(git rev-parse FETCH_HEAD)
+            if git merge-base --is-ancestor "$head" HEAD; then exit 0; fi
+            base=$(git merge-base HEAD "$head")
+            if ! python3 deploy/trivial.py "$base" "$head"; then
+              echo "Review required: https://github.com/freethinkel/jiro/compare/$base...$head" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::Upstream needs manual review"
+              exit 0
+            fi
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-ff --no-commit "$head"
+            echo "upstream=$head" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+      - if: steps.candidate.outputs.release == 'true'
+        run: |
+          docker build -f deploy/Dockerfile -t jiro:test .
+          docker run -d --name smoke --read-only -e JIRO_HOSTS=allowed.invalid -e JIRO_SECRET="$(openssl rand -hex 32)" -p 127.0.0.1:3000:3000 jiro:test
+          curl --retry 8 --retry-connrefused --retry-all-errors -fsS http://127.0.0.1:3000/manifest.webmanifest | jq -e '.name=="Jiro"'
+          curl -sS -H 'Content-Type: application/json' -d '{"site":"https://other.invalid"}' http://127.0.0.1:3000/api/login | jq -e '.error | contains("JIRO_HOSTS")'
+  release:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - env:
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+          TREE: ${{ needs.check.outputs.tree }}
+        run: |
+          set -eu
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if [ -n "$UPSTREAM" ]; then
+            git fetch --no-tags https://github.com/freethinkel/jiro.git "$UPSTREAM"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-ff -m "Sync upstream $UPSTREAM" "$UPSTREAM"
+          fi
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          git push --atomic origin HEAD:refs/heads/main HEAD:refs/heads/production
