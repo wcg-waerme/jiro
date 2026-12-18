@@ -61,7 +61,11 @@
 	const shown = $derived.by(() => {
 		const q = query.trim().toLowerCase();
 		const found = options.filter((o) => o.label.toLowerCase().includes(q));
-		return q && create && !options.some((o) => o.label.toLowerCase() === q) ? [...found, create(query.trim())] : found;
+		if (!q || !create || options.some((o) => o.label.toLowerCase() === q)) return found;
+		const added = create(query.trim());
+		// A catalog label can include the name and key, while a typed key has the very same ID.
+		const existing = options.find((o) => o.id === added.id);
+		return existing && found.includes(existing) ? found : [...found, existing ?? added];
 	});
 
 	// typing at once with a keyboard; a touch screen's keyboard would cover the options

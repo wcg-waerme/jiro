@@ -49,7 +49,7 @@
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
-	import { boards, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
 	import { error, me } from '#lib/modules/session/model/index.ts';
 	import { diagnostics, ISSUES, load, ready, signOut } from '#lib/modules/app/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
@@ -86,7 +86,7 @@
 	const all = $derived(listed($issues, $lists, view.id));
 
 	// A saved filter already says whose tickets to show. Respect any additional filter the user explicitly chose.
-	const chosen = $derived($chosenPeople[view.id] ?? (BUILTIN.some((v) => v.id === view.id) || view.id === 'search' || filterView || view.release || !$me ? [] : [$me.user.id]));
+	const chosen = $derived($chosenPeople[view.id] ?? (base === UNAVAILABLE_FILTER || BUILTIN.some((v) => v.id === view.id) || view.id === 'search' || filterView || view.release || !$me ? [] : [$me.user.id]));
 	const persons = $derived(people(all, $me?.user.id));
 	const facets = $derived($chosenFacets[view.id] ?? []);
 	const filterCount = $derived(chosen.length + facets.length);
@@ -419,7 +419,8 @@
 		}
 	}
 	function complete(el: Element, g: Group) {
-		const open = g.issues.filter((i) => i.status.cat !== 'done').map((i) => i.key);
+		// Folding a branch only affects navigation. The confirmation still counts every matching sprint issue.
+		const open = shown.filter((i) => i.sprint?.id === g.sprint!.id && i.status.cat !== 'done').map((i) => i.key);
 		if (open.length) completing = { anchor: el.getBoundingClientRect(), owner: el, sprint: g.sprint!, open };
 		else finish(g.sprint!, [], null);
 	}
@@ -894,7 +895,7 @@
 								{#if view.release}<span class="min-w-0 shrink truncate text-small {overdue(view) ? 'text-danger' : 'text-text-faint'}" data-release>{releaseLine(view, all)}</span>{/if}
 							</div>
 						{/if}
-						{#if (!search && (filterView || $canPin) && view.id !== RELEASES.id && !(narrow && localOpen)) || (search && view.jql && !pending)}
+						{#if (!search && base !== UNAVAILABLE_FILTER && (filterView || $canPin) && view.id !== RELEASES.id && !(narrow && localOpen)) || (search && view.jql && !pending)}
 							<button bind:this={star} class="grid size-control shrink-0 place-items-center rounded-full hover:bg-hover {starred ? 'text-warning' : 'text-text-faint hover:text-text'}"
 								aria-label={search ? 'Save search to Favorites' : starred ? 'Remove from Favorites' : 'Add to Favorites'}
 								title={search ? 'Save search to Favorites' : starred ? 'Remove from Favorites' : 'Add to Favorites'}
@@ -999,6 +1000,8 @@
 					{/if}
 					{#if view.id === RELEASES.id}
 						<ReleaseList onpick={(id) => go(id, null)} />
+					{:else if base === UNAVAILABLE_FILTER}
+						<p class="p-6 text-text-faint">This filter is unavailable. Check your access in Jira or open another view.</p>
 					{:else if !view.jql && !view.board}
 						<p class="p-6 text-text-faint">Anything in Jira: words find issues by their text, JQL works as it is, the fields above make JQL. Save what you find as a view.</p>
 					{:else if firstLoad && !shown.length}

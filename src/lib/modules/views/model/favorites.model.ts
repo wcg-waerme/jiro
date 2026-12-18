@@ -55,12 +55,16 @@ async function change(update: (current: FavoriteGroup[]) => FavoriteGroup[]) {
 	writing = true;
 	const release = holdUpdate();
 	try {
-		// Read before editing so a stale tab cannot silently discard a folder added on another device.
-		const current = (await preference(account))!;
-		const groups = update(current);
-		await preference(account, encodeGroups(groups));
-		favoriteGroups.set(groups);
-		favoritesError.set('');
+		// Serialize read-modify-write across tabs. Different devices still share Jira's last write.
+		const save = async () => {
+			const groups = update((await preference(account))!);
+			await preference(account, encodeGroups(groups));
+			favoriteGroups.set(groups);
+			favoritesError.set('');
+		};
+		const owner = JSON.stringify([account.site, account.user.id]);
+		if (navigator.locks) await navigator.locks.request(`jiro:favorites:${owner}`, save);
+		else await save();
 	} finally {
 		writing = false;
 		release();

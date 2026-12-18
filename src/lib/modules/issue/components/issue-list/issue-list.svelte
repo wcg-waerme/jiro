@@ -157,7 +157,7 @@
 						<div class={parent ? 'flex' : 'contents'}>
 							{#if parent}{@render branch?.(i.key)}{/if}
 							<button
-								class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 {parent ? '!pl-9' : ''} [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-11 @max-[34rem]:h-auto @max-[34rem]:min-h-11 @max-[34rem]:gap-1.5 @max-[34rem]:px-2 @max-[34rem]:py-1 @max-[34rem]:[contain-intrinsic-size:auto_2.75rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
+								class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 {parent ? '!pl-9' : ''} [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-11 @max-[34rem]:h-auto @max-[34rem]:min-h-11 @max-[34rem]:gap-1.5 @max-[26rem]:flex-wrap @max-[34rem]:px-2 @max-[34rem]:py-1 @max-[34rem]:[contain-intrinsic-size:auto_2.75rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
 								data-key={i.key}
 								data-depth={depth}
 								aria-current={selected === i.key ? 'true' : undefined}
@@ -189,7 +189,7 @@
 									</span>
 								</span>
 								{#if unread(i)}<span class="size-1.5 shrink-0 rounded-full bg-accent" title="Updated since you looked"></span>{/if}
-								<span class="flex min-w-0 items-center justify-end gap-1 overflow-x-clip @max-[34rem]:max-w-[22%] @max-[26rem]:hidden"><!-- clipped sideways only: a chip stands a little above and below the row's text -->
+								<span class="flex min-w-0 items-center justify-end gap-1 overflow-x-clip @max-[34rem]:max-w-[22%] @max-[26rem]:order-last @max-[26rem]:max-w-full @max-[26rem]:basis-full @max-[26rem]:justify-start empty:hidden"><!-- clipped sideways only: a chip stands a little above and below the row's text -->
 									{#if has('labels') && !i.labels.length && onprop}
 										<!-- no labels: a faint tag on the row's hover, to add the first -->
 										<span class="grid size-5 place-items-center rounded-full text-text-faint opacity-0 group-hover/row:opacity-100 pointer-coarse:hidden hover:bg-selected hover:text-text" data-prop="labels" title="Add labels (L)"><Tag class="size-icon-sm" /></span>

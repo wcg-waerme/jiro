@@ -26,6 +26,33 @@ test('Favorites: a Jira filter stays saved after its star is removed, also after
 	]);
 });
 
+test('an unstarred shared filter survives discovery until Jira revokes access', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const f = { id: '357', name: 'Shared exports', jql: 'project = DEMO' };
+	let allowed = true;
+	await page.route('**/api/2/filter/search?*', (route) => route.fulfill({ json: { values: [f] } }));
+	await page.route('**/api/2/filter/357?*', (route) => route.fulfill(allowed ? { json: f } : { status: 403, json: {} }));
+	await signIn(page);
+	await page.keyboard.press('ControlOrMeta+k');
+	await page.getByPlaceholder('Search issues, views, actions…').fill('Shared exports');
+	await page.getByRole('option', { name: /Shared exports/ }).click();
+	const name = page.getByRole('heading', { name: f.name });
+	await expect(name).toBeVisible();
+	const refresh = async () => {
+		const checked = page.waitForResponse((response) => response.url().includes('/filter/357?'));
+		await page.reload();
+		await checked;
+	};
+	await refresh();
+	await expect(name).toBeVisible();
+	await expect(page.getByRole('searchbox', { name: 'Filter’s JQL' })).toHaveValue(f.jql);
+	allowed = false;
+	await refresh();
+	await expect(page.getByRole('heading', { name: 'Filter unavailable' })).toBeVisible();
+	await expect(page.locator('main [data-key]')).toHaveCount(0);
+	expect(jira.writes).toEqual([]);
+});
+
 test('Favorites: a personal folder and a space reload from Jira, and a refused change leaves both intact', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
@@ -58,6 +85,35 @@ test('Favorites: a personal folder and a space reload from Jira, and a refused c
 	await page.getByRole('option', { name: 'Remove folder, keep favorites' }).click();
 	await expect(folder).toHaveCount(0);
 	await expect(pinned).toBeVisible();
+});
+
+test('two tabs serialize the Jira preference read and write', async ({ page, context }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await page.getByRole('button', { name: 'New folder' }).waitFor();
+	const other = await context.newPage();
+	(await fakeJira(other)).favoritePreferences = jira.favoritePreferences;
+	await other.goto('/mine');
+	await other.getByRole('button', { name: 'New folder' }).waitFor();
+	await page.locator('main [data-key="DEMO-1"]').click();
+	await other.locator('main [data-key="DEMO-2"]').click();
+	const release = Promise.withResolvers<void>();
+	await page.route('**/api/3/mypreferences?key=jiro.favorites.v1', async (route) => {
+		if (route.request().method() === 'PUT') await release.promise;
+		await route.fallback();
+	});
+	const pending = page.waitForRequest((req) => req.method() === 'PUT' && req.url().includes('jiro.favorites.v1'));
+	await page.getByRole('button', { name: 'Add issue to Favorites' }).click();
+	await pending;
+	try {
+		await other.getByRole('button', { name: 'Add issue to Favorites' }).click();
+		await expect.poll(() => other.evaluate(async () => (await navigator.locks.query()).pending?.some((lock) => lock.name?.startsWith('jiro:favorites:')))).toBe(true);
+	} finally {
+		release.resolve();
+	}
+	await expect(other.getByRole('button', { name: 'Remove issue from Favorites' })).toBeVisible();
+	const pins = JSON.parse(jira.favoritePreferences.get('demo.atlassian.net')!)[0];
+	expect(pins).toEqual(expect.arrayContaining(['i-DEMO-1', 'i-DEMO-2']));
 });
 
 test.describe('Favorites on a phone', () => {

@@ -105,7 +105,8 @@ test.describe('compact navigation', () => {
 	});
 
 	test('touch dragging the timeline and the drawer resizes both without opening a row', async ({ page }) => {
-		await fakeJira(page);
+		const jira = await fakeJira(page);
+		jira.gitlab = true;
 		await signIn(page);
 		await row(page, 1).waitFor();
 		await install(page);
@@ -123,7 +124,15 @@ test.describe('compact navigation', () => {
 			await expect(splitter).toHaveAttribute('aria-valuenow', String(start + delta / 16));
 		}
 		await button(page, 'Display').tap();
+		const menu = page.getByRole('dialog', { name: 'Display' });
+		for (const name of ['Labels', 'Merge requests', 'Key', 'Type']) await menu.getByRole('button', { name, exact: true }).tap();
+		await expect(row(page, 1).getByTitle('frontend')).toBeVisible();
+		await expect(row(page, 1).locator('[data-mr]')).toBeVisible();
 		await button(page, 'Timeline').tap();
+		await expect(row(page, 2).getByText('DEMO-2', { exact: true })).toBeVisible();
+		await expect(row(page, 2).getByTitle('Bug')).toBeVisible();
+		await expect(row(page, 2).locator('[data-prop="priority"]')).toBeVisible();
+		await expect(row(page, 2).locator('[data-prop="assignee"]')).toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 		await drag('Resize timeline', 32);

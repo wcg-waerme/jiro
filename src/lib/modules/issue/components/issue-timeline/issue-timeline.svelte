@@ -94,6 +94,17 @@
 	// view with thousands of dated issues opens slowly
 </script>
 
+{#snippet leading(i: Issue)}
+	{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 hover:bg-selected" data-prop="priority" title="Change priority (P)">{#if i.priority && i.priorityIcon}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else if i.priority}<span class="text-tiny" title={i.priority}>{i.priority[0]}</span>{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
+	{#if has('key')}<span class="min-w-0 max-w-16 truncate text-text-muted tabular-nums">{i.key}</span>{/if}
+{/snippet}
+{#snippet kind(i: Issue)}
+	{#if has('type')}<span class="shrink-0 place-items-center"><JiraIcon url={i.typeIcon} title={i.type} /></span>{/if}
+{/snippet}
+{#snippet assigned(i: Issue)}
+	{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 hover:bg-selected" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}
+{/snippet}
+
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" bind:clientWidth={available} style:--labels={split + "rem"}>
 	<div data-issue-scroll="timeline" bind:this={scroller} class="min-h-0 flex-1 overflow-auto pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))]">
 		<div class="relative w-max min-w-full">
@@ -152,19 +163,24 @@
 							{@const parent = branch && g.parents?.has(i.key)}
 							<div class={parent ? 'flex' : 'contents'}>
 								{#if parent}{@render branch?.(i.key)}{/if}
-								<button class="group/row flex h-9 w-full text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} data-depth={depth} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
+								<button class="group/row flex {split < 18 ? 'h-12' : 'h-9'} w-full text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} data-depth={depth} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
 									<!-- opaque, so the bars scroll under it; its tint inside -->
 									<span class="sticky left-0 z-[1] shrink-0 border-r bg-surface {SIDE}">
 										<span class="flex h-full items-center gap-2 pr-3 pl-4 max-md:gap-1 max-md:px-2 {parent ? '!pl-9' : ''} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : ''}">
-											<!-- the list row, as far as the column has room; a phone's has it for the title alone -->
 											<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />
-											{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 hover:bg-selected {split < 18 ? 'hidden' : ''}" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
-											{#if has('key')}<span class="max-w-16 shrink-0 truncate text-text-muted tabular-nums {split < 18 ? 'hidden' : ''}">{i.key}</span>{/if}
+											{#if split >= 18}{@render leading(i)}{/if}
 											<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>
 											{#if depth && i.parent}<IssueBranch {depth} parent={i.parent.key} />{/if}
-											{#if has('type')}<span class="shrink-0 place-items-center {split < 18 ? 'hidden' : ''}"><JiraIcon url={i.typeIcon} title={i.type} /></span>{/if}
-											<span class="min-w-0 flex-1 truncate text-text {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
-											{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 hover:bg-selected {split < 18 ? 'hidden' : ''}" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}
+											{#if split < 18}
+												<span class="flex min-w-0 flex-1 flex-col justify-center">
+													<span class="min-w-0 truncate text-text {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
+													<span class="flex items-center gap-1.5 text-tiny empty:hidden">{@render leading(i)}{@render kind(i)}{@render assigned(i)}</span>
+												</span>
+											{:else}
+												{@render kind(i)}
+												<span class="min-w-0 flex-1 truncate text-text {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
+												{@render assigned(i)}
+											{/if}
 										</span>
 									</span>
 									<span class="relative shrink-0" style:width="{days * w}rem">

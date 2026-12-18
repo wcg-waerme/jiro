@@ -122,6 +122,7 @@ test('a filtered sprint with unseen work cannot be closed from the visible subse
 	jira.sprints = [{ id: 8, name: 'Team Sprint', state: 'active' }];
 	jira.issues[0].fields.customfield_6 = jira.sprints;
 	jira.issues[2].fields.customfield_6 = jira.sprints;
+	Object.assign(jira.issues[2].fields, { parent: { key: 'DEMO-1' } });
 	await signIn(page);
 	await page.getByRole('button', { name: 'DEMO board' }).click();
 	await page.getByRole('button', { name: 'Display' }).click();
@@ -135,6 +136,14 @@ test('a filtered sprint with unseen work cannot be closed from the visible subse
 	expect(jira.writes).toEqual([]);
 	await page.getByRole('button', { name: 'Remove Me filter' }).click();
 	await expect(page.getByRole('button', { name: /^Team Sprint 2/ })).toBeVisible();
+	await page.getByRole('button', { name: 'Display' }).click();
+	await page.getByLabel('Nest child issues').check();
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: 'Children of DEMO-1' }).click();
+	await expect(page.locator('main [data-key="DEMO-3"]')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Complete sprint' }).click();
+	await page.getByRole('option', { name: 'Backlog' }).click();
+	await expect.poll(() => jira.writes.find((w) => w.path.endsWith('backlog/issue'))?.body.issues).toEqual(['DEMO-1', 'DEMO-3']);
 });
 
 test('drafts, last search and queued comments stay with their account on the same site', async ({ page }) => {

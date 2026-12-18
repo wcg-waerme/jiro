@@ -419,7 +419,7 @@ export async function fillInbox() {
 /** The view with that id among `lists` (a component passes `$views`, `$projects`, `$boards`, `$releases` to follow them). */
 export const viewFor = (id: string, ...lists: Array<readonly View[]>): View =>
 	(lists.length ? lists : [views.get(), projects.get(), boards.get(), releases.get()]).flat().find((v) => v.id === id) ??
-	(id === 'search' ? searchView(searched.get(), criteria.get()) : id === RELEASES.id ? RELEASES : id.startsWith('p-') ? projectView(id.slice(2)) : BUILTIN[0]);
+	(id === 'search' ? searchView(searched.get(), criteria.get()) : id === RELEASES.id ? RELEASES : id.startsWith('p-') ? projectView(id.slice(2)) : id.startsWith('f-') ? UNAVAILABLE_FILTER : BUILTIN[0]);
 
 /** The issues of a view, in its order. */
 export const listed = (all: Record<string, Issue>, l: Record<string, List>, id: string): Issue[] => (l[id]?.keys ?? []).map((k) => all[k]).filter(Boolean);
@@ -458,6 +458,8 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 		throw e;
 	}
 }
+
+export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'Filter unavailable', jql: '' };
 
 const keepFilters = (f: SavedFilter[]) => (filters.set(f), db.set('filters', f));
 const rememberFilter = (v: SavedFilter) => keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
@@ -518,6 +520,17 @@ async function discoverFilters() {
 	if (!me.get() || before !== filters.get()) return;
 	const found: SavedFilter[] = result.map((f) => ({ id: `f-${f.id}`, name: f.name, jql: f.jql ?? '', favourite: all ? !!f.favourite : true }));
 	if (!all) found.push(...before.filter((f) => f.favourite === false && !found.some((x) => x.id === f.id)));
+	// Jira omits unstarred shared filters from "my". Check the open route before replacing its list.
+	const id = location.pathname.match(/^\/(f-\d+)(?:\/|$)/)?.[1];
+	if (all && id && !found.some((f) => f.id === id)) {
+		try {
+			const f = await api<Filter>('GET', 'api/2/filter/' + id.slice(2) + '?expand=jql,favourite');
+			if ('f-' + f.id === id && f.jql) found.push({ id, name: f.name, jql: f.jql, favourite: !!f.favourite });
+		} catch (e) {
+			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
+		}
+		if (!me.get() || before !== filters.get()) return;
+	}
 	keepFilters(found);
 }
 

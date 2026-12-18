@@ -1,6 +1,22 @@
 import { expect, test } from '@playwright/test';
 import { fakeJira, signIn } from './jira.ts';
 
+test('typing the key of a listed space offers one choice', async ({ page }) => {
+	await fakeJira(page);
+	await signIn(page);
+	await page.getByRole('button', { name: 'Search', exact: true }).click();
+	await page.getByRole('searchbox', { name: 'Search Jira' }).fill('project = OPS');
+	await page.getByRole('button', { name: 'Rules', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Filter rules' });
+	await dialog.getByRole('button', { name: 'Choose Space' }).click();
+	await page.getByPlaceholder('Space…').fill('OPS');
+	const options = page.getByRole('listbox').getByRole('option');
+	await expect(options).toHaveCount(1);
+	await expect(options.first()).toContainText('Operations');
+	await options.first().click();
+	await expect(dialog.getByLabel('JQL preview')).toContainText('OPS');
+});
+
 test('rules send nested Jira clauses, site operators and the original sort to Search', async ({ page }) => {
 	await fakeJira(page);
 	await page.route('**/jql/autocompletedata', (route) => route.fulfill({ json: {
