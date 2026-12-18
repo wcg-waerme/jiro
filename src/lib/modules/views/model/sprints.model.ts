@@ -4,7 +4,7 @@ import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { api, search, type Sprint } from '#lib/shared/jira/api.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { issues } from '#lib/modules/issue/model/issue.model.ts';
+import { issues, sprintChange } from '#lib/modules/issue/model/issue.model.ts';
 
 /** Per board id: its sprints not yet completed, in Jira's order (the active first). */
 export const sprints = atom<Record<number, Sprint[]>>({});
@@ -68,8 +68,9 @@ export async function completeSprint(board: number, s: Sprint, open: string[], t
 	}
 	// the done ones leave the backlog with it; the sync that follows has their new `updated`
 	const all = { ...issues.get() };
-	for (const i of Object.values(all)) if (i.sprint?.id === s.id) all[i.key] = { ...i, sprint: open.includes(i.key) ? to && { id: to.id, name: to.name, state: to.state } : null };
+	for (const i of Object.values(all)) if (i.sprint?.id === s.id) all[i.key] = { ...i, ...sprintChange(i, confirmed.has(i.key) ? to : null) };
 	issues.set(all);
+	await db.putIssues(Object.values(all).filter((i) => confirmed.has(i.key)));
 	await boardSprints(board);
 }
 

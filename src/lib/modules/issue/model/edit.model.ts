@@ -4,9 +4,10 @@ import * as db from '#lib/shared/db/db.ts';
 import { api, attachment, dur, JiraError, type Attachment, type Comment, type Issue, type Item, type Link, type LinkType, type Ref, type Rich, type Sprint, type Transition, type User } from '#lib/shared/jira/api.ts';
 import { change, editor, rebuild, type Change, type Opt } from '#lib/shared/jira/fields.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { editable, editableOf, issues, mediaIdOf, open, path, put, type Editable } from './issue.model.ts';
+import { editable, editableOf, issues, mediaIdOf, open, path, put, sprintChange, sprintField, type Editable } from './issue.model.ts';
 import type { Group, Grouping } from './grouping.ts';
-import { send } from './queue.model.ts';
+import { queue, send } from './queue.model.ts';
+import { sprints } from '#lib/modules/views/model/sprints.model.ts';
 
 /**
  * The change that takes another back, as data: it outlives a reload (kept in SQLite). An issue's old value by what it
@@ -291,6 +292,14 @@ export function setLabels(key: string, labels: string[]): Promise<void> {
  */
 export function setField(key: string, id: string, name: string, c: Change): Promise<void> {
 	const i = was(key);
+	if (id === sprintField.get()) {
+		const target = Object.values(sprints.get()).flat().find((s) => s.id === c.body);
+		const local = c.body == null || target ? sprintChange(i, target ?? null) : { props: { ...i.props, [id]: { name, items: c.items } } };
+		return edit(key, local, { fields: { [id]: c.body } }, `Changing ${name}`, false, { do: 'sprint', key, sprint: i.sprint ?? null }).then(() => {
+			// A JQL suggestion from a different board has no state. Read it back instead of guessing.
+			if (!target && c.body != null && !queue.get().some((w) => w.key === key)) return open(key, true);
+		});
+	}
 	const old = i.props?.[id]?.items ?? [];
 	const { [id]: _, ...rest } = i.props ?? {};
 	return edit(key, { props: c.items.length ? { ...rest, [id]: { name, items: c.items } } : rest }, { fields: { [id]: c.body } }, `Changing ${name}`, false, { do: 'field', key, id, name, items: old });
@@ -445,14 +454,14 @@ export async function toSprint(key: string, s: Sprint | null) {
 	const before = issues.get()[key];
 	const old = before.sprint ?? null;
 	if (old?.id === s?.id) return;
-	put({ ...before, sprint: s && { id: s.id, name: s.name, state: s.state } });
+	put({ ...before, ...sprintChange(before, s) });
 	const label = s ? `Moving to ${s.name}` : 'Moving to the backlog';
 	const forget = remember(key, label, { do: 'sprint', key, sprint: old });
 	try {
 		await send(key, 'POST', s ? `agile/1.0/sprint/${s.id}/issue` : 'agile/1.0/backlog/issue', { issues: [key] }, label);
 	} catch (e) {
 		forget();
-		put({ ...issues.get()[key], sprint: old });
+		put({ ...issues.get()[key], ...sprintChange(issues.get()[key], old) });
 		throw e;
 	}
 }

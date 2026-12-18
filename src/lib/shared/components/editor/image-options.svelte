@@ -40,11 +40,10 @@
 	}
 
 	function keys(e: KeyboardEvent) {
-		if (e.isComposing || (e.key !== 'Escape' && e.key !== 'Enter')) return;
+		if (e.isComposing || e.key !== 'Enter') return;
 		e.preventDefault();
 		e.stopPropagation();
-		if (e.key === 'Escape') close();
-		else save();
+		save();
 	}
 </script>
 

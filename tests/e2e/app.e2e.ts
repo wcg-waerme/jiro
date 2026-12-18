@@ -833,7 +833,9 @@ test('@ in a comment: the people the cache knows at once, while Jira’s search 
 
 test('a popup that doesn’t fit under its anchor opens above it (CSS anchor positioning)', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 400 });
-	await fakeJira(page);
+	const jira = await fakeJira(page);
+	// The formatting toolbar leaves space below a short menu. Use enough people to exercise the flip.
+	jira.issues.forEach((issue, i) => { issue.fields.reporter = { accountId: 'p' + i, displayName: 'Person ' + i }; });
 	await signIn(page);
 	await row(page, 'DEMO-2').click();
 	const composer = detail(page).locator('form .tiptap');

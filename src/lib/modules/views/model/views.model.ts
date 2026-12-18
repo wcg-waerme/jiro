@@ -651,7 +651,6 @@ async function discover() {
 			// A new login in another tab must not reassign the open session's drafts.
 			if (m.user.id !== u.id) return me.set(null);
 			me.set({ ...m, user: u });
-			db.set('me', me.get());
 		}
 		await migrate();
 		const fav: any[] = await api('GET', 'api/2/filter/favourite');
@@ -659,8 +658,11 @@ async function discover() {
 
 		const known = new Map(boards.get().map((b) => [b.id, b]));
 		const found = new Map<string, View>();
-		for (const p of projects.get().slice(0, 10)) {
-			const r = await api('GET', `agile/1.0/board?projectKeyOrId=${encodeURIComponent(p.id.slice(2))}&maxResults=50`);
+		const projectKeys = projects.get().slice(0, 10).map((p) => p.id.slice(2));
+		// An empty workspace can still have a board and planned sprints.
+		for (const key of projectKeys.length ? projectKeys : [null]) {
+			const query = key ? `projectKeyOrId=${encodeURIComponent(key)}&` : '';
+			const r = await api('GET', `agile/1.0/board?${query}maxResults=50`);
 			for (const b of r.values) {
 				const id = `b-${b.id}`;
 				const old = known.get(id);

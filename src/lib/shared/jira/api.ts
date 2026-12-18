@@ -95,7 +95,7 @@ export type Issue = {
   /** `updated` as it was when the comments and changes above were fetched: older than `updated`, they miss the latest. */
   detailed?: string;
 };
-export type Me = { user: User; site: string; kind: Kind };
+export type Me = { user: User; site: string; kind: Kind; sessionId?: string };
 /** A board's column as Jira configures it: a name over one or more statuses. */
 export type BoardColumn = { name: string; statuses: string[] };
 /**
@@ -362,8 +362,12 @@ export class JiraError extends Error {
 
 // a tab shows one site: set once, before the first call
 let host = "";
+let sessionId: string | undefined;
 /** The site the calls go to. */
-export const useSite = (site: string) => (host = new URL(site).host);
+export function useSite(site: string, session?: string) {
+  host = new URL(site).host;
+  sessionId = session;
+}
 /** The proxy's URL of `path` under the site's /rest/: a call's, or an <img>'s. */
 export const rest = (path: string) => `/api/jira/${host}/${path}`;
 
@@ -390,10 +394,10 @@ export async function api<T = any>(
   const res = await fetch(rest(path), {
     keepalive,
     method,
-    headers:
-      body === undefined || form
-        ? undefined
-        : { "Content-Type": "application/json" },
+    headers: {
+      ...(sessionId && { "X-Jiro-Session": sessionId }),
+      ...(body !== undefined && !form && { "Content-Type": "application/json" }),
+    },
     body: payload,
   });
   if (res.status === 429) {

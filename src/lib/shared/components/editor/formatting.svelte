@@ -171,7 +171,7 @@
 			open(editor.view.coordsAtPos(editor.state.selection.from), 'Link URL');
 			return true;
 		}
-		return transient() && navigate(e);
+		return (transient() || (!!panel && e.key === 'Escape')) && navigate(e);
 	}
 
 	const button = 'grid size-control shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11';
@@ -241,7 +241,8 @@
 {:else if panel}
 	<Popover anchor={panel.anchor} label={field ?? 'Formatting commands'} class="w-64" onclose={() => panel = undefined}>
 		{#key field}
-			<div class="flex flex-col gap-2 p-2">
+			<!-- Escape belongs to the whole picker, including its buttons and selects, before the outer draft form. -->
+			<div class="flex flex-col gap-2 p-2" onkeydowncapture={(e) => { if (e.key === 'Escape') navigate(e); }}>
 				{#if field === 'Image options'}
 					<ImageOptions {editor} {close} />
 				{:else}

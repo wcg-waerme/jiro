@@ -55,6 +55,16 @@
 	const base = $derived(page.params.view === 'search' ? searchView($searched, $criteria) : viewFor(page.params.view ?? 'mine', $views, $projects, $boards, $releases));
 	const view = $derived(drafted(base, $drafts));
 	const filterView = $derived(base.id.startsWith('f-'));
+	// A field picker should compose with what is being typed, even before Enter runs the search.
+	const applied = $derived(filterView ? $drafts[base.id] ?? oneLine(base.jql) : $searched);
+	let typed = $state<string | null>(null);
+	const input = $derived(typed ?? applied);
+	const pending = $derived((filterView || base.id === 'search') && input !== applied);
+	function applyInput(q: string) {
+		typed = null;
+		if (filterView) editFilter(base, q);
+		else if (base.id === 'search') searchFor(q, {});
+	}
 	/** Search's name for the view it is saved as; null while not saving. */
 	let naming = $state<string | null>(null);
 	/** The issue open in the main panel. */
@@ -118,19 +128,31 @@
 	const boardSprints = $derived(scrum ? ($sprints[scrum] ?? []) : []);
 	// which is active by the board's sprints: starting one changes no issue's `updated`, so the cached issues don't know
 	const active = $derived(new Set(boardSprints.filter((s) => s.state === 'active').map((s) => s.id)));
-	const onBoard = $derived(planning ? shown.filter((i) => i.sprint && (boardSprints.length ? active.has(i.sprint.id) : i.sprint.state === 'active')) : shown);
+	const onBoard = $derived(scrum ? shown.filter((i) => planning && i.sprint && active.has(i.sprint.id)) : shown);
+	const count = $derived(mode === 'board' ? onBoard.length : shown.length);
+	const sprintList = $derived(planning && mode === 'list' && grouping === 'sprint');
 	const groups = $derived(mode !== 'board' ? group(shown, grouping, display.order ?? 'jira', boardSprints) : []);
 	// the rows in the order on screen: J/K step through them
-	const order = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns).flatMap((c) => c.issues));
+	const ordered = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns).flatMap((c) => c.issues));
+	// A timeline reorders undated issues. Keep that order and omit folded rows while reading the details.
+	let visibleKeys = $state.raw<string[] | null>(null);
+	const order = $derived.by(() => {
+		if (!key || !visibleKeys) return ordered;
+		const byKey = new Map(ordered.map((i) => [i.key, i]));
+		return visibleKeys.flatMap((k) => byKey.get(k) ?? []);
+	});
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
 	const clearFilter = () => (choose(view.id, []), setFacets(view.id, []));
 	/** Saves the view as it is now as a favourite Jira filter (its Filter folded into the JQL, its Display kept here), and goes there. */
 	async function saveAs(name: string) {
 		displayMenu = null;
+		if (pending) return say('Press Enter to apply the query before saving.');
+		const scope = selectionScope;
+		const layout = { ...display, mode };
 		try {
 			const v = await saveFilter(name, withFilter(view.jql, chosen, facets, $reviewerField));
-			setDisplay(v.id, { ...display, mode });
-			go(v.id, null);
+			setDisplay(v.id, layout);
+			if (scope === selectionScope && !key && !pending) go(v.id, null);
 		} catch (e) {
 			report(e);
 		}
@@ -239,12 +261,23 @@
 		query = '';
 	});
 	$effect(() => {
+		void viewId;
+		void applied;
+		typed = naming = null;
+	});
+	$effect(() => {
 		void selectionScope;
 		clearMarks();
 		cursor = hovered = peek = null;
-		rowProp = moving = menu = completing = null;
+		rowProp = moving = menu = completing = picker = null;
+		visibleKeys = null;
 	});
 	function retain(keep: (k: string) => boolean) {
+		// Multi-pickers can stay open across edits. Never let a second edit reach a row filtered out by the first.
+		if (rowProp && !rowProp.keys.every(keep)) rowProp = null;
+		if (moving && !moving.keys.every(keep)) moving = null;
+		if (menu && !keep(menu.issue.key)) menu = null;
+		if (!key && picker && !keep(picker.issue.key)) picker = null;
 		const remaining = marked.filter(keep);
 		if (remaining.length !== marked.length) marked = remaining;
 		if (markedFrom && !keep(markedFrom)) markedFrom = null;
@@ -252,7 +285,7 @@
 		if (hovered && !keep(hovered)) hovered = null;
 	}
 	$effect(() => {
-		const available = new Set(order.map((i) => i.key));
+		const available = new Set(ordered.map((i) => i.key));
 		untrack(() => retain((k) => available.has(k)));
 	});
 	function folded(items: Issue[]) {
@@ -496,11 +529,15 @@
 	const offsets = new Map<string, [number, number]>();
 	const scrollers = () => document.querySelectorAll<HTMLElement>('main [data-issue-scroll]');
 	onNavigate(({ from, to, complete }) => {
+		rowProp = moving = menu = completing = picker = filterPicker = displayMenu = null;
+		typed = naming = null;
 		if (to?.params?.view === 'search' && !to.params.key && from?.params?.view !== 'search') {
 			complete.then(() => document.querySelector<HTMLInputElement>('main input[name=q]')?.focus({ preventScroll: true }), () => {});
 		}
 		if (!from?.params || !to?.params || (from.params.view ?? 'mine') !== (to.params.view ?? 'mine')) return;
 		if (!from.params.key && to.params.key) {
+			const rows = mode === 'list' || mode === 'timeline' ? rendered() : [];
+			visibleKeys = rows.includes(to.params.key) ? rows : null;
 			offsets.clear();
 			scrollers().forEach((el) => offsets.set(el.dataset.issueScroll!, [el.scrollLeft, el.scrollTop]));
 		} else if (from.params.key && !to.params.key) {
@@ -676,7 +713,7 @@
 				<button class="flex min-h-11 items-center gap-2 px-4 font-medium hover:bg-hover" onclick={back}>
 					<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
 				</button>
-				<IssueList groups={mode === 'board' ? [{ id: view.id, label: 'Board', issues: order }] : groups} show={['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped} onend={() => more(view)} />
+				<IssueList groups={mode === 'board' || visibleKeys ? [{ id: view.id, label: view.name, issues: order }] : groups} show={['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped} onend={() => more(view)} />
 			</nav>
 		{:else if (!touchIssue && !narrow) || (narrow && (drawer || slid.current > 0.001))}
 			<!-- narrow screens: the sidebar slides over the page; a strip of its colour to the left covers the overshoot.
@@ -727,12 +764,12 @@
 						<div class="flex min-w-0 flex-1 items-center gap-1 max-md:order-last max-md:basis-full">
 						{#if view.id === 'search'}
 							<!-- Search: text or JQL, asked of Jira on Enter -->
-							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), searchFor(new FormData(e.currentTarget).get('q') as string))}>
+							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), applyInput(input))}>
 								<Search class="size-icon-sm shrink-0 text-text-faint" />
 								<!-- svelte-ignore a11y_autofocus -->
-								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Search Jira" placeholder="Search text, or JQL: project = ABC AND status = Open" value={$searched} autofocus={!cursor} />
+								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Search Jira" placeholder="Search text, or JQL: project = ABC AND status = Open" value={input} oninput={(e) => (typed = e.currentTarget.value)} autofocus={!cursor} />
 							</form>
-							{#if view.jql}
+							{#if view.jql && !pending}
 								{#if naming === null}
 									<button class="h-control shrink-0 rounded-md px-2 text-control text-text-muted hover:bg-hover hover:text-text" onclick={() => (naming = $searched.trim())}>Save as filter</button>
 								{:else}
@@ -756,10 +793,10 @@
 								class="shrink-0 rounded-md px-1 text-small text-text-faint tabular-nums hover:bg-hover hover:text-text disabled:opacity-60 max-md:text-title"
 								data-tip="Only the first {$lists[view.id]?.keys.length} issues of this view are synced. Click to load 1000 more{mode === 'list' ? ', or scroll to the end' : ''}"
 								disabled={busy}
-								onclick={() => more(view).catch(report)}>{shown.length}+{view.id === 'search' ? ' found' : ''}</button
+								onclick={() => more(view).catch(report)}>{count}+{view.id === 'search' ? ' found' : ''}</button
 							>
 						{:else if view.id === RELEASES.id}<span class="shrink-0 text-small text-text-faint tabular-nums max-md:text-title">{$releases.length}</span>
-						{:else if view.id !== 'search' || view.jql}<span class="shrink-0 text-small text-text-faint tabular-nums max-md:text-title">{shown.length}{view.id === 'search' ? ' found' : ''}</span>{/if}
+						{:else if view.id !== 'search' || view.jql}<span class="shrink-0 text-small text-text-faint tabular-nums max-md:text-title">{count}{view.id === 'search' ? ' found' : ''}</span>{/if}
 						<button
 							class="grid size-6 shrink-0 max-md:size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text"
 							aria-label="Sync"
@@ -808,21 +845,21 @@
 						</div>
 						{/if}
 					</header>
-					{#if view.id === 'search'}<SearchFields q={$searched} onchange={(q) => searchFor(q, {})} />{/if}
+					{#if view.id === 'search'}<SearchFields q={input} onchange={applyInput} />{/if}
 					{#if filterView}
 						<!-- a saved filter: its JQL edited as Search's, shown at once; Save puts it in Jira, Revert takes it back -->
 						{@const draft = $drafts[base.id]}
 						<div class="flex items-center gap-1 px-3 pb-2">
-							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), editFilter(base, new FormData(e.currentTarget).get('q') as string))}>
+							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), applyInput(input))}>
 								<Search class="size-icon-sm shrink-0 text-text-faint" />
-								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Filter’s JQL" placeholder="Search text, or JQL: project = ABC AND status = Open" value={draft ?? oneLine(base.jql)} />
+								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Filter’s JQL" placeholder="Search text, or JQL: project = ABC AND status = Open" value={input} oninput={(e) => (typed = e.currentTarget.value)} />
 							</form>
 							{#if draft !== undefined}
-								<button class="h-control shrink-0 rounded-md px-2 text-control text-text-muted hover:bg-hover hover:text-text" onclick={() => editFilter(base, base.jql)}>Revert</button>
-								<button class="h-control shrink-0 rounded-md bg-accent px-2 text-control text-on-accent hover:opacity-90" onclick={() => saveDraft(base).catch(report)}>Save</button>
+								<button class="h-control shrink-0 rounded-md px-2 text-control text-text-muted hover:bg-hover hover:text-text" onclick={() => applyInput(oneLine(base.jql))}>Revert</button>
+								<button class="h-control shrink-0 rounded-md bg-accent px-2 text-control text-on-accent hover:opacity-90" disabled={pending} title={pending ? "Press Enter to apply the query before saving" : undefined} onclick={() => saveDraft(base).catch(report)}>Save</button>
 							{/if}
 						</div>
-						<SearchFields q={draft ?? oneLine(base.jql)} onchange={(q) => editFilter(base, q)} />
+						{#key base.id}<SearchFields q={input} onchange={applyInput} />{/key}
 					{/if}
 					{#if filterCount && view.id !== 'search'}
 						<div class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 pb-2">
@@ -843,7 +880,12 @@
 						<p class="p-6 text-text-faint">Anything in Jira: words find issues by their text, JQL works as it is, the fields above make JQL. Save what you find as a view.</p>
 					{:else if firstLoad && !shown.length}
 						{#if busy || !$error}{@render skeletonRows()}{:else}<p class="p-6 text-text-faint">{$error}</p>{/if}
-					{:else if !shown.length}
+					{:else if scrum && mode === 'board' && (!planning || !active.size)}
+						<div class="flex flex-col items-start gap-2 p-6 text-text-faint">
+							<p>{!planning ? busy ? 'Loading sprint data…' : 'Sprint data unavailable. Open the list to see all issues.' : 'No active sprint.'}</p>
+							<button class="h-control rounded-md border px-2 text-text-muted hover:bg-hover hover:text-text" onclick={() => setMode('list')}>Show list</button>
+						</div>
+					{:else if !shown.length && !(sprintList && !all.length && !query)}
 						<div class="flex flex-col items-start gap-2 p-6 text-text-faint">
 							<p>{query ? 'No matches' : all.length ? `None of the ${all.length} issues match the filter` : 'No issues'}</p>
 							{#if filterCount && all.length}<button class="h-control rounded-md border px-2 text-text-muted hover:bg-hover hover:text-text" onclick={clearFilter}>Clear filter</button>
@@ -857,7 +899,7 @@
 					{:else if mode === 'timeline'}
 						{#key view.id}<IssueTimeline {groups} {show} {marked} onmark={mark} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onprop={pickProp} />{/key}
 					{:else}
-						{#key view.id}<IssueList {groups} {show} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onmove={grouping === 'none' || (grouping === 'sprint' && !planning) ? undefined : (k, g) => moveToGroup(k, grouping, g).catch(report)} actions={planning && grouping === 'sprint' ? sprintActions : undefined} {marked} onmark={mark} onprop={pickProp} more={capped} onend={() => more(view)} />{/key}
+						{#key view.id}<IssueList {groups} {show} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onmove={grouping === 'none' || (grouping === 'sprint' && !planning) ? undefined : (k, g) => moveToGroup(k, grouping, g).catch(report)} actions={sprintList ? sprintActions : undefined} {marked} onmark={mark} onprop={pickProp} more={capped} onend={() => more(view)} />{/key}
 					{/if}
 				{/if}
 			</main>

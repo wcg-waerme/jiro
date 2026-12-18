@@ -167,6 +167,9 @@ test('drafts, last search and queued comments stay with their account on the sam
 	await page.getByRole('button', { name: 'Search', exact: true }).click();
 	await expect(box).toHaveValue('');
 	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(0);
+	await page.locator('[popovertarget="workspace"]').click();
+	await page.getByRole('button', { name: 'Sign out of demo' }).click();
+	await expect(page).toHaveURL(/\/login$/);
 	await page.unroute(myself);
 	await page.unroute(login);
 	await page.route(login, (route) => route.fulfill({ json: { user: { id: 'me', name: 'Egor Tester' }, site: 'https://demo.atlassian.net', kind: 'cloud' } }));
@@ -174,4 +177,82 @@ test('drafts, last search and queued comments stay with their account on the sam
 	await issue('DEMO-1').click();
 	await expect(reply).toHaveText('Remember this draft');
 	await expect.poll(() => jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(1);
+});
+
+test('changing feed order keeps the active composer and a late refusal restores its draft after leaving', async ({ page }) => {
+	await fakeJira(page);
+	const waiting = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	await page.route('**/issue/DEMO-2/comment', async (route) => {
+		waiting.resolve();
+		await release.promise;
+		await route.fulfill({ status: 403, json: { errorMessages: ['Comment denied'] } });
+	});
+	await signIn(page);
+	const row = page.locator('main [data-key="DEMO-2"]');
+	await row.click();
+	const reply = page.locator('aside form .tiptap');
+	await reply.fill('Please keep this');
+	await page.getByRole('button', { name: 'Newest first' }).click();
+	await expect(reply).toHaveText('Please keep this');
+	await reply.press('ControlOrMeta+Enter');
+	await waiting.promise;
+	await expect(reply).toHaveText('');
+	await reply.fill('Another thought');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	await expect(row).toBeVisible();
+	release.resolve();
+	await expect(page.getByText('Comment denied', { exact: false })).toBeVisible();
+	await row.click();
+	await expect(reply).toContainText('Please keep this');
+	await expect(reply).toContainText('Another thought');
+});
+
+test('a different login on the same host retires the previous tab before it can flush', async ({ page, context }) => {
+	const old = await fakeJira(page);
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const reply = page.locator('aside form .tiptap');
+	await reply.fill('Offline draft');
+	old.offline = true;
+	await reply.press('ControlOrMeta+Enter');
+	await expect(page.locator('aside article')).toContainText('Offline draft');
+	await expect(reply).toHaveText('');
+	const other = await context.newPage();
+	const current = await fakeJira(other);
+	await other.route('**/api/login', (route) => route.fulfill({ json: { user: { id: 'alternate', name: 'Alternate' }, sessionId: 'other', site: 'https://demo.atlassian.net', kind: 'cloud' } }));
+	await other.route('**/api/2/myself', (route) => route.fulfill({ json: { accountId: 'alternate', displayName: 'Alternate' } }));
+	await signIn(other);
+	await expect(page).toHaveURL(/\/login$/);
+	old.offline = false;
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await other.locator('main [data-key="DEMO-2"]').click();
+	await expect(other.locator('aside form .tiptap')).toHaveText('');
+	expect(old.writes).toEqual([]);
+	expect(current.writes).toEqual([]);
+});
+
+test('reload during an unacknowledged first POST verifies the submission before replay', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const release = Promise.withResolvers<void>();
+	jira.holdCommentResponse = release.promise;
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const reply = page.locator('aside form .tiptap');
+	const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/DEMO-2/comment'));
+	await reply.fill('Before reload');
+	await reply.press('ControlOrMeta+Enter');
+	expect((await sent).headers()['x-jiro-session']).toBe('demo-login');
+	await expect.poll(() => jira.issues[1].fields.comment.comments.length).toBe(1);
+	const check = page.waitForResponse((r) => r.url().endsWith('/properties/jiro.submission'));
+	try {
+		await page.reload();
+		expect((await check).ok()).toBe(true);
+	} finally {
+		release.resolve();
+	}
+	await expect(page.locator('aside article')).toHaveCount(1);
+	await expect(page.locator('aside article')).toContainText('Before reload');
+	await expect(reply).toHaveText('');
+	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(1);
 });

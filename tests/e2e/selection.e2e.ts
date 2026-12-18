@@ -137,3 +137,88 @@ test('back to a long list restores scroll, focus and marks', async ({ page }) =>
 	await expect(row(page, 32)).toHaveAttribute('aria-pressed', 'true');
 	await expect.poll(() => list.evaluate((s) => s.scrollTop)).toBe(y);
 });
+
+test('bulk label changes close the picker if a target drops out of the filter', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.issues[1].fields.labels = ['frontend', 'export'];
+	await signIn(page);
+	await row(page, 2).waitFor();
+	await page.getByRole('button', { name: 'Filter', exact: true }).click();
+	await page.getByRole('option', { name: 'Labels' }).click();
+	await page.getByRole('option', { name: /^frontend/ }).click();
+	await page.getByRole('option', { name: /^export/ }).click();
+	await page.keyboard.press('Escape');
+	await row(page, 1).click({ modifiers: ['ControlOrMeta'] });
+	await row(page, 2).click({ modifiers: ['ControlOrMeta'] });
+	await page.keyboard.press('l');
+	await page.getByRole('option', { name: 'frontend' }).click();
+	await expect(row(page, 1)).toHaveCount(0);
+	await expect(marked(page)).toHaveCount(1);
+	await expect(page.getByPlaceholder('Add or remove labels…')).toHaveCount(0);
+	await page.keyboard.press('l');
+	await page.getByPlaceholder('Add or remove labels…').fill('extra');
+	await page.getByRole('option', { name: /extra/ }).click();
+	await expect.poll(() => jira.writes.filter((w) => w.body.fields?.labels?.includes('extra')).map((w) => w.path)).toEqual(['api/2/issue/DEMO-2']);
+});
+
+test('pickers compose with unsubmitted text and cannot save an earlier query', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.filters = [{ id: '7', name: 'Everything', jql: 'project = DEMO' }, { id: '8', name: 'Other', jql: 'project = OPS' }];
+	await signIn(page);
+	await page.getByRole('button', { name: 'Search', exact: true }).click();
+	const search = page.getByRole('searchbox', { name: 'Search Jira' });
+	const mine = page.getByRole('button', { name: 'Assigned to me' });
+	await search.fill('demo-1');
+	await mine.click();
+	await expect(search).toHaveValue('key = DEMO-1 AND assignee in (currentUser())');
+	await search.fill('export');
+	await expect(page.getByRole('button', { name: 'Save as filter' })).toHaveCount(0);
+	await page.locator('nav').getByRole('button', { name: 'Everything' }).click();
+	const filter = page.getByRole('searchbox', { name: 'Filter’s JQL' });
+	await filter.fill('export');
+	await mine.click();
+	await expect(filter).toHaveValue('text ~ "export*" AND assignee in (currentUser())');
+	await filter.fill('demo-2');
+	await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	await page.locator('nav').getByRole('button', { name: 'Other', exact: true }).click();
+	await expect(filter).toHaveValue('project = OPS');
+	expect(jira.writes).toEqual([]);
+});
+
+test('an empty Scrum list still offers sprint planning', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.scrum = true;
+	jira.sprints = [{ id: 2, name: 'Planned', state: 'future' }];
+	jira.issues = [];
+	await signIn(page);
+	await page.getByRole('button', { name: 'DEMO board' }).click();
+	await page.getByRole('button', { name: 'Show list' }).click();
+	await expect(page.getByRole('button', { name: /^Planned 0/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Create sprint' })).toBeVisible();
+});
+
+test('missing sprint access never promotes backlog issues to active cards', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.scrum = true;
+	await page.route(/\/board\/7\/sprint\?/, (route) => route.fulfill({ status: 403, json: { errorMessages: ['No access'] } }));
+	await signIn(page);
+	await page.getByRole('button', { name: 'DEMO board' }).click();
+	await expect(page.getByText(/Sprint data unavailable/)).toBeVisible();
+	await expect(page.locator('main [data-key]')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Show list' }).click();
+	await expect(row(page, 1)).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Create sprint' })).toHaveCount(0);
+});
+
+test('timeline details step through expanded rows in their displayed order', async ({ page }) => {
+	await fakeJira(page);
+	await signIn(page);
+	await row(page, 2).waitFor();
+	await page.keyboard.press('4');
+	await page.getByRole('button', { name: /No dates/ }).click();
+	await row(page, 2).click();
+	await page.getByRole('button', { name: 'Next issue' }).click();
+	await expect(page).toHaveURL(/DEMO-1$/);
+	await page.keyboard.press('k');
+	await expect(page).toHaveURL(/DEMO-2$/);
+});

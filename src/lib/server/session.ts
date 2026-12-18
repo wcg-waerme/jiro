@@ -4,7 +4,7 @@ import { listed } from './guard.ts';
 import { seal, unseal } from './seal.ts';
 
 /** Where Jira is and how to sign in to it: Cloud takes an email and an API token, Server/DC a personal access token. */
-export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string };
+export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string };
 
 // httpOnly, same site, and sealed with JIRO_SECRET when it is set (seal.ts). A cookie holds 4 KB: about eight sites.
 const COOKIE = 'jiro';

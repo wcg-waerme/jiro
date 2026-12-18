@@ -96,6 +96,7 @@ export async function fakeJira(page: Page) {
 		offline: false,
 		/** Accept the next comment but disconnect before the browser gets the acknowledgement. */
 		dropCommentResponse: false,
+		holdCommentResponse: null as Promise<void> | null,
 		/** The GitLab token is given: its MRs answer, their pipeline `pipeline`; a failed one's job is "unit tests". */
 		gitlab: false,
 		pipeline: 'failed',
@@ -114,7 +115,7 @@ export async function fakeJira(page: Page) {
 	const json = (route: Route, data: unknown, status = 200) => route.fulfill({ status, json: data });
 
 	// signs in to the site asked for: demo.atlassian.net has the issues, any other none
-	await page.route('**/api/login', (route) => json(route, { user: { id: ME.accountId, name: ME.displayName }, site: route.request().postDataJSON()?.site || 'https://demo.atlassian.net', kind: 'cloud' }));
+	await page.route('**/api/login', (route) => json(route, { user: { id: ME.accountId, name: ME.displayName }, sessionId: 'demo-login', site: route.request().postDataJSON()?.site || 'https://demo.atlassian.net', kind: 'cloud' }));
 	await page.route('**/api/logout', (route) => json(route, {}));
 	// GitLab through Jiro's proxy: no token until one is given, then DEMO-1's MR with its pipeline
 	await page.route('**/api/gitlab/**', (route) => {
@@ -197,6 +198,7 @@ export async function fakeJira(page: Page) {
 			else if (path.endsWith('/transitions') && i) i.fields.status = Object.values(STATUS).find((s) => s.id === body.transition.id)!;
 			else if (path.endsWith('/comment') && i) {
 				i.fields.comment.comments.push({ id: `c${Date.now()}`, author: ME, body: body.body, properties: body.properties, created: new Date().toISOString() } as any);
+				if (jira.holdCommentResponse) await jira.holdCommentResponse;
 				if (jira.dropCommentResponse) {
 					jira.dropCommentResponse = false;
 					return route.abort('connectionreset');

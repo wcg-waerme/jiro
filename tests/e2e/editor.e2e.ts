@@ -90,8 +90,15 @@ test('image size and caption update one occurrence and preserve the original Jir
 	await page.locator('main [data-key="DEMO-2"]').click();
 	const description = page.locator('aside .tiptap').first();
 	await description.locator('p').first().click();
-	await page.locator('aside').getByRole('button', { name: 'More formatting' }).first().click();
-	await page.getByRole('option', { name: 'Image options' }).click();
+	const options = async () => {
+		await page.locator('aside').getByRole('button', { name: 'More formatting' }).first().click();
+		await page.getByRole('option', { name: 'Image options' }).click();
+	};
+	await options();
+	await page.getByLabel('Image width').press('Escape');
+	await expect(page.getByLabel('Image width')).toHaveCount(0);
+	await expect(description).toBeFocused();
+	await options();
 	await page.getByLabel('Image width').selectOption('50');
 	await page.getByLabel('Caption').fill('Before the fix');
 	await page.getByRole('button', { name: 'Apply', exact: true }).click();
@@ -100,4 +107,48 @@ test('image size and caption update one occurrence and preserve the original Jir
 		type: 'mediaSingle', attrs: { layout: 'center', width: 50, widthType: 'percentage' },
 		content: [picture, { type: 'caption', content: [{ type: 'text', text: 'Before the fix' }] }]
 	});
+});
+
+async function escapeFromLinkButton(page: Page) {
+	await page.keyboard.press('ControlOrMeta+k');
+	const link = page.getByRole('dialog', { name: 'Link URL' });
+	await expect(link.getByRole('textbox')).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(link.getByRole('button', { name: 'Cancel' })).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(link).toHaveCount(0);
+}
+
+test('Escape from a formatting button keeps an unsaved new issue', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-1"]').waitFor();
+	await page.keyboard.press('c');
+	const create = page.getByRole('dialog', { name: 'New issue' });
+	await create.getByLabel('Title').fill('Keep the title');
+	const editor = create.locator('.tiptap');
+	await editor.click();
+	await page.keyboard.type('Keep the description');
+	await escapeFromLinkButton(page);
+	await expect(editor).toBeFocused();
+	await expect(editor).toHaveText('Keep the description');
+	await expect(create.getByLabel('Title')).toHaveValue('Keep the title');
+	expect(jira.writes).toHaveLength(0);
+});
+
+test('Escape from a formatting button keeps an unsaved comment edit', async ({ page }) => {
+	const { form, jira } = await comment(page);
+	await page.keyboard.type('Before');
+	await form.getByRole('button', { name: 'Comment', exact: true }).click();
+	const mine = page.locator('aside article', { hasText: 'Before' });
+	await mine.hover();
+	await mine.getByRole('button', { name: 'Edit comment' }).click();
+	const editor = mine.locator('.tiptap');
+	await editor.click();
+	await page.keyboard.press('End');
+	await page.keyboard.type(' and after');
+	await escapeFromLinkButton(page);
+	await expect(editor).toBeFocused();
+	await expect(editor).toHaveText('Before and after');
+	expect(jira.writes).toHaveLength(1);
 });

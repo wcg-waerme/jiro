@@ -28,8 +28,11 @@ export async function load() {
 	const shown = all.find((a) => a.site === pick) ?? all[0];
 	accounts.set(all);
 	if (shown) {
-		db.use(shown.site);
-		useSite(shown.site);
+		await db.use(shown);
+		useSite(shown.site, shown.sessionId);
+		window.addEventListener('storage', (event) => {
+			if (event.key === loginKey(shown.site)) me.set(null);
+		});
 	}
 	const { kv, issues: kept, lists: l } = await db.load<List>();
 	const current = kv.schema === SCHEMA;
@@ -40,10 +43,10 @@ export async function load() {
 		if (!upgrade) db.clearIssues();
 		db.set('schema', SCHEMA);
 	}
-	me.set(kv.me ?? null);
+	me.set(shown ?? null);
 	adoptViews(kv.views);
 	filters.set(kv.filters ?? []);
-	const query = kv.search?.user === kv.me?.user.id ? kv.search : undefined;
+	const query = kv.search?.user === shown?.user.id ? kv.search : undefined;
 	searched.set(query?.q ?? '');
 	criteria.set(query?.c ?? {});
 	catalog.set(kv.catalog ?? null);
@@ -86,13 +89,12 @@ function show(site: string, page = '/') {
 }
 
 /** Signed in to a site, one more or one again: it is shown. Each site keeps its own cache. */
+const loginKey = (site: string) => `jiro.session.${site}`;
 export async function signIn(m: Me) {
-	db.use(m.site);
 	const previous = (await db.everySite<Me>('me')).find((a) => a.site === m.site);
-	if (previous && previous.user.id !== m.user.id) {
-		await globalThis.caches?.delete('jiro-files');
-		await db.changeAccount(m, previous.user.id);
-	} else await db.set('me', m);
+	if (previous && previous.user.id !== m.user.id) await globalThis.caches?.delete('jiro-files');
+	await db.login(m, previous);
+	localStorage.setItem(loginKey(m.site), crypto.randomUUID());
 	show(m.site);
 }
 
@@ -101,12 +103,14 @@ export const switchTo = (site: string) => show(site);
 
 /** Signs out of the site shown, dropping its cache; the next site signed in to is shown, or the sign-in page. */
 export async function signOut() {
-	const site = me.get()?.site ?? '';
-	const account = me.get()?.user.id;
-	const response = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site }) });
+	const active = me.get();
+	if (!active) return;
+	const { site, sessionId } = active;
+	const response = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site, sessionId }) });
 	if (!response.ok) throw new Error('Could not sign out. Please try again.');
-	forgetDrafts(site, account);
-	await db.clear();
+	forgetDrafts(site, active.user.id);
+	await db.clear(active);
+	localStorage.setItem(loginKey(site), crypto.randomUUID());
 	// ponytail: the pictures the service worker keeps go for every site; per site, by the proxy's /api/jira/<host>/, if
 	// refetching the others' ever matters
 	await globalThis.caches?.delete('jiro-files');

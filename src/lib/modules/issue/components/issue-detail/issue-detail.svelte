@@ -251,16 +251,19 @@
 		if (replyUploads) return;
 		const body: Rich = rich ? (doc ? toAdf(doc) : null) : draft.trim();
 		if (!body) return;
-		const kept = { draft, doc };
+		const kept = { draft, doc, key: issue.key };
 		draft = '';
 		back = { type: 'doc', content: [{ type: 'paragraph' }] };
 		sent++;
-		comment(issue.key, body).catch((e) => {
-			// A refused comment must not replace a second thought typed while waiting.
+		comment(kept.key, body).catch((e) => {
+			// The user may already be on another issue. Restore against the original draft, including newer text.
+			const next = drafts?.get()[kept.key];
 			if (kept.doc) {
-				const next = doc && toAdf(doc) ? doc.content ?? [] : [];
-				back = { ...kept.doc, content: [...(kept.doc.content ?? []), ...next] };
-			} else draft = [kept.draft, draft].filter(Boolean).join('\n');
+				const tail = typeof next === 'object' ? next.content ?? [] : [];
+				back = { ...kept.doc, content: [...(kept.doc.content ?? []), ...tail] };
+			} else draft = [kept.draft, typeof next === 'string' && next].filter(Boolean).join('\n');
+			if (me.get()?.user.id === account?.user.id && me.get()?.site === account?.site)
+				drafts?.setKey(kept.key, kept.doc ? $state.snapshot(back) : draft);
 			sent++;
 			onerror(e);
 		});
@@ -288,7 +291,7 @@
 		savingEdit = true;
 		try {
 			await editComment(issue.key, editing.id, body);
-			if (editing && (rich ? editing.doc : editing.draft) === atSave) editing = null;
+			if (editing && !editUploads && (rich ? editing.doc : editing.draft) === atSave) editing = null;
 		} catch (e) {
 			onerror(e);
 		} finally {
@@ -881,7 +884,7 @@
 						<ArrowDownUp class="size-icon-sm" />{$newest ? 'Newest first' : 'Oldest first'}
 					</button>
 				</h2>
-				{#if $newest}{@render composer()}{/if}
+				{@render composer()}
 				{#if !loaded}
 					{@render skeleton(3)}
 				{:else if $feed === 'activity' && !$newest}{@render created()}{/if}
@@ -951,7 +954,6 @@
 					{/if}
 				{/each}
 				{#if loaded && $feed === 'activity' && $newest}{@render created()}{/if}
-				{#if !$newest}{@render composer()}{/if}
 			</section>
 		</div>
 	</div>
@@ -972,7 +974,7 @@
 {/snippet}
 
 {#snippet composer()}
-				<form bind:this={reply} class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
+				<form bind:this={reply} class:order-last={!$newest} class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
 					{#if rich}
 						{#key sent}
 							<Editor class="min-h-12 px-1" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} />

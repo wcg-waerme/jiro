@@ -404,3 +404,32 @@ test('a site’s Start date and Reviewer: Jira’s English names by default, the
 	expect([startField.get(), reviewerField.get()]).toEqual(['customfield_3', null]);
 	jiraSays = undefined;
 });
+
+test('changing a sprint from either view keeps the other view and past sprints in sync', async () => {
+	const { sprintField, toSprint } = await import('#lib/modules/issue/model/index.ts');
+	const { sprints } = await import('#lib/modules/views/model/index.ts');
+	const previous = { field: sprintField.get(), values: sprints.get(), issues: issues.get() };
+	const current = { id: 1, name: 'Current', state: 'active' as const };
+	const next = { id: 2, name: 'Later', state: 'future' as const };
+	const key = 'A-7', field = 'customfield_6';
+	const pick = (name: string) => ({ text: name });
+	try {
+		sprintField.set(field);
+		sprints.set({ 7: [current, next] });
+		issues.set({ [key]: { ...normalize(raw(key, 't')), sprint: current, props: { [field]: { name: 'Sprint', items: [pick('Past'), pick('Current')] } } } });
+		jiraSays = () => Response.json({});
+		await setField(key, field, 'Sprint', change.sprint({ id: '2', name: 'Later' }));
+		expect(issues.get()[key].sprint).toEqual(next);
+		expect(issues.get()[key].props![field].items).toEqual([pick('Past'), pick('Later')]);
+		await toSprint(key, null);
+		expect(issues.get()[key].sprint).toBeNull();
+		expect(issues.get()[key].props![field].items).toEqual([pick('Past')]);
+		await toSprint(key, current);
+		expect(issues.get()[key].props![field].items).toEqual([pick('Past'), pick('Current')]);
+	} finally {
+		jiraSays = undefined;
+		sprintField.set(previous.field);
+		sprints.set(previous.values);
+		issues.set(previous.issues);
+	}
+});

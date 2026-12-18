@@ -37,6 +37,17 @@ export function sprintOf(issue: Issue, raw: any) {
 	if (f && raw.fields && f in raw.fields) issue.sprint = openSprint(raw.fields[f]);
 }
 
+/** Keep the open sprint and its detail property in sync without dropping older, completed sprints. */
+export function sprintChange(issue: Issue, sprint: Sprint | null): Partial<Issue> {
+	const id = sprintField.get();
+	if (!id || !issue.props) return { sprint };
+	const { [id]: previous, ...props } = issue.props;
+	const items = previous?.items.filter((it) => it.text !== issue.sprint?.name && it.text !== sprint?.name) ?? [];
+	if (sprint) items.push({ text: sprint.name });
+	if (items.length) props[id] = { name: previous?.name ?? 'Sprint', items };
+	return { sprint, props };
+}
+
 /** Shows the issue as it is now and keeps it. */
 export function put(issue: Issue) {
 	issues.set({ ...issues.get(), [issue.key]: issue });
