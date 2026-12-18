@@ -5,12 +5,13 @@ import * as db from '#lib/shared/db/db.ts';
 import { and, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import { fail, me, offline, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
-import { issues, open, seen } from '#lib/modules/issue/model/issue.model.ts';
+import { issues, open, seen, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
 import { eventsOf, type Event } from '#lib/modules/issue/model/events.ts';
 import { flush, send } from '#lib/modules/issue/model/queue.model.ts';
 import { linked, mrFields, mrsIn, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
 import { chosenFacets, chosenPeople, displays, setDisplay, withFilter } from './display.model.ts';
 import { findReleases, RELEASES, releases } from './releases.model.ts';
+import { boardSprints, forgetSprints } from './sprints.model.ts';
 
 export const BUILTIN: View[] = [
 	{ id: 'mine', name: 'My issues', jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },
@@ -33,7 +34,7 @@ const projectView = (key: string, name = key, avatar?: string): View => ({
 });
 
 /** A view's result as last synced: its issues in Jira's order. */
-export type List = { keys: string[]; at: number };
+export type List = { keys: string[]; at: number; jql?: string };
 
 // a JQL's "open issues only", with the AND joining it to the rest: `resolution = Unresolved` or `is EMPTY`,
 // `statusCategory != Done`, `status not in (…)` or `!= X` (what boards write: Done, Closed, Deployed), and a Kanban
@@ -123,19 +124,21 @@ export async function chooseField(role: Role, id: string | null) {
 
 /** The Team, Start date and Reviewer fields' ids, asked of Jira the first time: a view's sync fetches them with the rest. */
 async function findFields() {
-	if (teamField.get() !== undefined) return [teamField.get(), startField.get(), reviewerField.get()];
+	if (teamField.get() !== undefined && sprintField.get() !== undefined) return [teamField.get(), startField.get(), reviewerField.get()];
 	try {
 		const all: any[] = await api('GET', 'api/2/field');
 		teamField.set(all.find((f) => f.schema?.type === 'team')?.id ?? null);
 		// the user's choice, else by its English name (the palette's "Start date field…" names a renamed or translated one)
 		startField.set(chosen('start') ?? GUESS.start(all));
 		reviewerField.set(chosen('reviewer') ?? GUESS.reviewer(all));
+		sprintField.set(all.find((f) => f.schema?.custom === 'com.pyxis.greenhopper.jira:gh-sprint')?.id ?? null);
+		db.set('sprintField', sprintField.get());
 		db.set('teamField', teamField.get());
 		db.set('startField', startField.get());
 		db.set('reviewerField', reviewerField.get());
 	} catch (e) {
 		// Jira refused (no such API): no such fields; no answer at all: asked again on the next sync
-		if (e instanceof JiraError) teamField.set(null), startField.set(null), reviewerField.set(null);
+		if (e instanceof JiraError) teamField.set(null), startField.set(null), reviewerField.set(null), sprintField.set(null);
 	}
 	return [teamField.get(), startField.get(), reviewerField.get()];
 }
@@ -196,8 +199,8 @@ export const projects = computed(issues, (all) => {
 	return JSON.stringify(next) === JSON.stringify(lastProjects) ? lastProjects : (lastProjects = next);
 });
 
-/** Search: the text or JQL last searched for, kept in this browser. */
-export const searched = kept('search', '');
+/** Restored with this site's cache only for the account that ran the search. */
+export const searched = atom('');
 
 // JQL reads as JQL by its operators; anything else is Jira's text search, as a prefix (the palette's way)
 const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?empty\b|\bin\s*\(/i;
@@ -207,7 +210,7 @@ const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?empty\b|\bin\s*\(/i;
  * Reviewer): an id, `me` or `none`. Team and Reviewer: in the site's field (none: the field is left out).
  */
 export type Criteria = Partial<Record<'project' | 'issuetype' | 'status' | 'priority' | 'assignee' | 'reporter' | 'reviewer' | 'labels' | 'team', string[]>>;
-export const criteria = kept<Criteria>('criteria', {});
+export const criteria = atom<Criteria>({});
 
 const quote = (s: string) => `"${s.replace(/["\\]/g, '\\$&')}"`;
 /** The fields whose values are people: `me` and `none` stand for currentUser() and EMPTY. */
@@ -221,7 +224,7 @@ const value = (field: string, v: string) => (PERSON.includes(field) && v === 'me
 export function searchView(q: string, c: Criteria = {}): View {
 	const t = q.trim();
 	const typed = JQL.test(t);
-	const [w, order] = typed ? t.split(/\border\s+by\b/i) : [t && `text ~ ${quote(`${t}*`)}`];
+	const { where: w, order } = splitQuery(asJql(t));
 	const fields = Object.entries(c)
 		.filter(([f, v]) => v?.length && jqlName(f as Field))
 		.map(([f, v]) => `${jqlName(f as Field)} in (${v!.map((x) => value(f, x)).join(', ')})`);
@@ -238,24 +241,51 @@ function jqlName(f: Field) {
 	return id && f !== id ? `cf[${id.replace('customfield_', '')}]` : id || null;
 }
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// `name in (…)`: its list may hold a quoted ")" or a call (currentUser())
-const clauseOf = (name: string) => new RegExp(`(?<![\\w\\[])${escape(name)}\\s+in\\s*\\(((?:"(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[^)"])*)\\)`, 'i');
-// an OR outside any brackets: what an AND added after it would split
-function topOr(s: string) {
-	let depth = 0;
-	for (const [t] of s.matchAll(/\(|\)|\bOR\b/gi)) if (t === '(') depth++; else if (t === ')') depth--; else if (!depth) return true;
-	return false;
+// `name in (…)`, its list may hold a quoted ")" or a call (currentUser()); or `name = value`, one value: quoted, a call
+// or a word (`!=` is no choice); a person's `name is EMPTY` too, the same as `in (EMPTY)`
+const clauseOf = (name: string, person = false) =>
+	new RegExp(`(?<![\\w\\[])${escape(name)}\\s*(?:\\s+in\\s*\\(((?:"(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[^)"])*)\\)|=\\s*("(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[\\w.-]+)${person ? '|\\s+is\\s+(EMPTY)\\b' : ''})`, 'i');
+// Only edit whole, top-level conjuncts. Quoted text, nested expressions and ORs belong to the user.
+function splitQuery(s: string) {
+	let depth = 0, start = 0, or = false;
+	const terms: string[] = [];
+	let order = '';
+	for (const match of s.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\(|\)|\b(?:AND|OR|ORDER\s+BY)\b/gi)) {
+		const t = match[0].toUpperCase();
+		if (t === '(') depth++;
+		else if (t === ')') depth--;
+		else if (!depth && t === 'OR') or = true;
+		else if (!depth && t === 'AND') {
+			terms.push(s.slice(start, match.index).trim());
+			start = match.index + t.length;
+		} else if (!depth && t.startsWith('ORDER')) {
+			order = s.slice(match.index + t.length).trim();
+			s = s.slice(0, match.index);
+			break;
+		}
+	}
+	const where = s.trim();
+	terms.push(s.slice(start).trim());
+	return { where, order, or, terms: or ? [where] : terms.filter(Boolean) };
+}
+function fieldClause(q: string, f: Field, name: string) {
+	const { terms, order, or } = splitQuery(q);
+	const re = clauseOf(name, PERSON.includes(f));
+	const matches = terms.map((t) => t.match(re)).filter((m, i) => m && m[0] === terms[i]);
+	const match = matches.length === 1 ? matches[0] : null;
+	return { terms, order, or, match };
 }
 
 /**
  * The values a Search field has in the typed JQL, as its `field in (…)` lists them: the fields' buttons read the text.
- * ponytail: only `in (…)`, the form the fields write; `status = Open` typed by hand shows as nothing chosen.
+ * `status = Open`, typed by hand, reads as Open chosen; a field's next choice makes it an `in (…)`.
+ * A negation (`not in`, `!=`, `is not EMPTY`) is no choice of the field's: nothing chosen, and a choice adds to it with AND.
  */
 export function valuesOf(q: string, f: Field): string[] {
 	const name = jqlName(f);
-	const m = name && q.match(clauseOf(name));
+	const m = name && fieldClause(q, f, name).match;
 	if (!m) return [];
-	return [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"|([^,\s][^,]*)/g)]
+	return [...(m[1] ?? m[2] ?? m[3]).matchAll(/"((?:[^"\\]|\\.)*)"|([^,\s][^,]*)/g)]
 		.map((x) => (x[1] !== undefined ? x[1].replace(/\\(.)/g, '$1') : x[2].trim()))
 		.map((v) => (PERSON.includes(f) && /^currentUser\(\)$/i.test(v) ? 'me' : PERSON.includes(f) && /^EMPTY$/i.test(v) ? 'none' : v));
 }
@@ -267,15 +297,14 @@ export function valuesOf(q: string, f: Field): string[] {
 export function withValues(q: string, f: Field, values: string[]): string {
 	const name = jqlName(f);
 	if (!name) return q;
-	let t = q.trim();
-	if (t && !JQL.test(t)) t = `text ~ ${quote(`${t}*`)}`;
-	const [w, order] = t.split(/\border\s+by\b/i);
+	const { terms, order, or, match } = fieldClause(asJql(q), f, name);
 	const clause = values.length ? `${name} in (${values.map((v) => value(f, v)).join(', ')})` : '';
-	let where = w.trim();
-	if (clauseOf(name).test(where)) where = where.replace(clauseOf(name), clause);
-	else if (clause) where = where ? `${topOr(where) ? `(${where})` : where} AND ${clause}` : clause;
-	where = where.replace(/\s+AND\s+AND\s+/gi, ' AND ').replace(/^\s*AND\s+|\s+AND\s*$/gi, '').trim();
-	return [where, order && `ORDER BY ${order.trim()}`].filter(Boolean).join(' ');
+	if (match) terms.splice(terms.indexOf(match[0]), 1, clause);
+	else if (clause) {
+		if (or) terms[0] = `(${terms[0]})`;
+		terms.push(clause);
+	} else return q;
+	return [terms.filter(Boolean).join(' AND '), order && `ORDER BY ${order}`].filter(Boolean).join(' ');
 }
 
 /**
@@ -283,17 +312,22 @@ export function withValues(q: string, f: Field, values: string[]): string {
  * once, Jira's filter left as it was until saved. ponytail: in memory, gone with a reload; kept() it if drafts should last
  */
 export const drafts = atom<Record<string, string>>({});
+/** JQL on one line, for a one-line field: Jira keeps a filter's line breaks, which a field would drop, gluing words. */
+export const oneLine = (jql: string) => jql.replace(/\s*\n\s*/g, ' ').trim();
 /** Words as Jira's text search, as Search reads them; JQL as it is. */
-export const asJql = (q: string) => (JQL.test(q.trim()) ? q.trim() : q.trim() && `text ~ ${quote(`${q.trim()}*`)}`);
+export function asJql(q: string) {
+	const t = q.trim();
+	if (/^[a-z][a-z0-9_]*-\d+$/i.test(t)) return `key = ${t.toUpperCase()}`;
+	return !t || JQL.test(t) ? t : `text ~ ${quote(`${t}*`)}`;
+}
 /** The view as its page shows it: a filter with its draft's JQL. */
 export const drafted = (v: View, d: Record<string, string>): View => (d[v.id] !== undefined ? { ...v, jql: asJql(d[v.id]) } : v);
 
 /** Edits a filter's text: its list is asked again; the filter's own JQL, or nothing, puts it back. */
 export function editFilter(v: View, q: string) {
 	const { [v.id]: _, ...rest } = drafts.get();
-	drafts.set(asJql(q) && asJql(q) !== v.jql ? { ...rest, [v.id]: q } : rest);
-	const { [v.id]: __, ...l } = lists.get();
-	lists.set(l);
+	drafts.set(asJql(q) && oneLine(asJql(q)) !== oneLine(v.jql) ? { ...rest, [v.id]: q } : rest);
+	invalidate(v.id);
 	return sync(drafted(v, drafts.get()), true);
 }
 
@@ -311,32 +345,34 @@ export async function saveDraft(v: View) {
 export function searchFor(q = searched.get(), c = criteria.get()) {
 	searched.set(q);
 	criteria.set(c);
-	const { search: _, ...rest } = lists.get();
-	lists.set(rest);
+	invalidate('search');
+	db.set('search', { q, c, user: me.get()?.user.id });
 	return sync(searchView(q, c), true);
 }
 
-/** What Search's fields offer: the site's projects, types, statuses and priorities, fetched once per page load. */
+/**
+ * What Search's fields offer: the site's projects, types, statuses and priorities, fetched once per page load and kept,
+ * so they're offered offline too.
+ */
 export type Catalog = { projects: Issue['project'][]; types: Array<{ name: string; icon?: string }>; statuses: Status[]; priorities: Array<{ name: string; icon?: string }> };
 export const catalog = atom<Catalog | null>(null);
 let cataloging: Promise<void> | undefined;
 
-// ponytail: in memory, asked again on each page load; keep it in SQLite if Search should offer them offline (the cached
-// issues' values are offered meanwhile)
 export const loadCatalog = () =>
 	(cataloging ??= Promise.all([api<any[]>('GET', 'api/2/project'), api<any[]>('GET', 'api/2/issuetype'), api<any[]>('GET', 'api/2/status'), api<any[]>('GET', 'api/2/priority')])
-		.then(([p, t, s, y]) =>
+		.then(([p, t, s, y]) => {
 			catalog.set({
 				projects: p.map((x) => ({ key: x.key, name: x.name, avatar: x.avatarUrls?.['32x32'] })),
 				// one per name: a site has a type of each name per project, with the same icon or near it
 				types: [...new Map(t.map((x) => [x.name as string, { name: x.name as string, icon: x.iconUrl as string | undefined }])).values()],
 				statuses: [...new Map(s.map((x) => [x.name, status(x)])).values()],
 				priorities: y.map((x) => ({ name: x.name as string, icon: x.iconUrl as string | undefined }))
-			})
-		)
+			});
+			db.set('catalog', catalog.get());
+		})
 		.catch((e) => {
 			cataloging = undefined;
-			console.warn('Search’s fields have only the cached values:', e);
+			console.warn('Search’s fields have only the values kept from before:', e);
 		}));
 
 /** Inbox's events, newest first: others' comments and changes on its issues, as far as they were fetched. */
@@ -482,6 +518,15 @@ async function migrate() {
 
 const inflight = new Map<string, Promise<void>>();
 
+// A later query can reuse the same view id before an earlier request finishes.
+function invalidate(id: string) {
+	inflight.delete(id);
+	syncing.set(syncing.get().filter((x) => x !== id));
+	const { [id]: _, ...rest } = lists.get();
+	lists.set(rest);
+	db.putList(id, { keys: [], at: 0 });
+}
+
 /**
  * Syncs a view unless it was synced in the last `fresh` ms (`force`: anyway); one sync per view at a time. `quiet`: a
  * view synced in the background, whose refusal (a board whose filter the user can't see) is no error of the page's.
@@ -492,7 +537,10 @@ export function sync(view: View, force = false, fresh = FRESH, quiet = false): P
 	if (!me.get() || (!view.jql && !view.board) || (!force && Date.now() - at < fresh)) return Promise.resolve();
 	let p = inflight.get(view.id);
 	if (!p) {
-		p = run(view, quiet).finally(() => inflight.delete(view.id));
+		const current = () => inflight.get(view.id) === p;
+		p = run(view, quiet, current).finally(() => {
+			if (current()) inflight.delete(view.id);
+		});
 		inflight.set(view.id, p);
 	}
 	return p;
@@ -502,32 +550,52 @@ export function sync(view: View, force = false, fresh = FRESH, quiet = false): P
  * Asks Jira for the view's keys and update times only, then fetches in full just the issues that changed since the
  * cache got them: a quiet sync is one small request.
  */
-async function run(view: View, quiet: boolean) {
+async function run(view: View, quiet: boolean, current: () => boolean) {
 	const kind = me.get()!.kind;
 	syncing.set([...syncing.get(), view.id]);
 	try {
 		// the user's own changes first: what the sync fetches then has them
 		await flush();
+		if (!me.get() || !current()) return;
 		// a board's filter and columns change in Jira now and then: read again hourly
 		if (view.board && (!view.jql || Date.now() - (view.board.resolved ?? 0) > 3600_000)) view = await resolveBoard(view);
+		// a Scrum board's sprints to come, empty ones too: its backlog lists them
+		if (view.board?.type === 'scrum') {
+			try {
+				await boardSprints(view.board.id);
+			} catch (e) {
+				if (!(e instanceof JiraError) || ![403, 404].includes(e.status)) throw e;
+				forgetSprints(view.board.id);
+			}
+		}
 		// to the view's reach (`extent`): 5000 at first, more as its end is scrolled to
 		// the fields MR links were seen in: the rows show their pipelines without being opened
 		const mr = mrFields(issues.get());
 		const light = await search(kind, view.jql, ['updated', ...mr], reach(view.id));
-		const keys = stale(issues.get(), light.map((r) => ({ key: r.key, updated: r.fields.updated })));
-		const fresh: Record<string, Issue> = {};
+		if (!current()) return;
 		const [team, start, reviewer] = await findFields();
-		const fields = [...FIELDS, ...[team, start, reviewer].filter((f): f is string => !!f)];
+		if (!current()) return;
+		const cached = issues.get();
+		const keys = stale(cached, light.map((r) => ({ key: r.key, updated: r.fields.updated })));
+		// v12 cache entries have no sprint, even on an otherwise unchanged issue.
+		if (view.board?.type === 'scrum' && sprintField.get()) {
+			const seen = new Set(keys);
+			for (const { key } of light) if (!seen.has(key) && cached[key]?.sprint === undefined) keys.push(key);
+		}
+		const fresh: Record<string, Issue> = {};
+		const fields = [...FIELDS, ...[team, start, reviewer, sprintField.get()].filter((f): f is string => !!f)];
 		for (let i = 0; i < keys.length; i += 100) {
 			for (const r of await search(kind, `key in (${keys.slice(i, i + 100).join(',')})`, fields)) {
 				// comments and transitions stay from the last time it was opened, until it is opened again
 				fresh[r.key] = { ...issues.get()[r.key], ...normalize(r) };
+				sprintOf(fresh[r.key], r);
 				if (team) fresh[r.key].team = r.fields[team]?.name || r.fields[team]?.title || r.fields[team]?.value || null;
 				if (start) fresh[r.key].start = r.fields[start]?.slice(0, 10) || null;
 				if (reviewer) fresh[r.key].reviewers = [r.fields[reviewer] ?? []].flat().flatMap((u) => user(u) ?? []);
 			}
 		}
-		const list = { keys: light.map((r) => r.key), at: Date.now() };
+		if (!current()) return;
+		const list = { keys: light.map((r) => r.key), at: Date.now(), jql: view.jql };
 		issues.set({ ...issues.get(), ...fresh });
 		lists.set({ ...lists.get(), [view.id]: list });
 		if (mr.length) linked.set({ ...linked.get(), ...Object.fromEntries(light.map((r) => [r.key, mr.flatMap((f) => mrsIn(r.fields[f]))])) });
@@ -535,10 +603,11 @@ async function run(view: View, quiet: boolean) {
 		if (keys.length) db.putIssues(Object.values(fresh));
 		db.putList(view.id, list);
 	} catch (e) {
+		if (!current()) return;
 		if (quiet && !unreachable(e)) console.warn(`${view.name} wasn't synced:`, e);
 		else fail(e);
 	} finally {
-		syncing.set(syncing.get().filter((id) => id !== view.id));
+		if (current()) syncing.set(syncing.get().filter((id) => id !== view.id));
 	}
 }
 
@@ -554,7 +623,7 @@ let warming: Promise<void> | undefined;
 export const warm = (): Promise<void> => (warming ??= warmAll().finally(() => (warming = undefined)));
 
 async function warmAll() {
-	for (const v of views.get()) await sync(v);
+	for (const v of views.get()) await sync(drafted(v, drafts.get()));
 	await fillInbox();
 	await discover();
 	for (const b of boards.get()) if (me.get() && !hiddenHere().includes(b.id)) await sync(b, false, BOARD_FRESH, true);
@@ -577,9 +646,11 @@ async function discover() {
 		// who the user is, again: a new name or avatar since signing in
 		const m = me.get();
 		const u = user(await api('GET', 'api/2/myself'));
+		if (!me.get()) return;
 		if (m && u) {
+			// A new login in another tab must not reassign the open session's drafts.
+			if (m.user.id !== u.id) return me.set(null);
 			me.set({ ...m, user: u });
-			db.set('me', me.get());
 		}
 		await migrate();
 		const fav: any[] = await api('GET', 'api/2/filter/favourite');
@@ -587,8 +658,11 @@ async function discover() {
 
 		const known = new Map(boards.get().map((b) => [b.id, b]));
 		const found = new Map<string, View>();
-		for (const p of projects.get().slice(0, 10)) {
-			const r = await api('GET', `agile/1.0/board?projectKeyOrId=${encodeURIComponent(p.id.slice(2))}&maxResults=50`);
+		const projectKeys = projects.get().slice(0, 10).map((p) => p.id.slice(2));
+		// An empty workspace can still have a board and planned sprints.
+		for (const key of projectKeys.length ? projectKeys : [null]) {
+			const query = key ? `projectKeyOrId=${encodeURIComponent(key)}&` : '';
+			const r = await api('GET', `agile/1.0/board?${query}maxResults=50`);
 			for (const b of r.values) {
 				const id = `b-${b.id}`;
 				const old = known.get(id);
@@ -606,15 +680,16 @@ async function discover() {
 }
 
 /**
- * A board's JQL and columns from its configuration: its filter's JQL, narrowed by a Kanban board's sub-query, or to the
- * open sprints on a Scrum board (what its board page shows).
+ * A board's JQL and columns from its configuration: its filter's JQL, narrowed by a Kanban board's sub-query, or on a
+ * Scrum board to its backlog: the issues in sprints not yet completed, and the rest not done. Its board shows the
+ * active sprint's.
  */
 async function resolveBoard(view: View): Promise<View> {
 	const c = await api('GET', `agile/1.0/board/${view.board!.id}/configuration`);
 	const f = await api('GET', `api/2/filter/${c.filter.id}`);
 	let jql: string = f.jql;
 	if (c.subQuery?.query) jql = and(jql, c.subQuery.query);
-	if (view.board!.type === 'scrum') jql = and(jql, 'sprint in openSprints()');
+	if (view.board!.type === 'scrum') jql = and(jql, 'sprint in openSprints() OR statusCategory != Done');
 	const columns = c.columnConfig.columns.filter((col: any) => col.statuses.length).map((col: any) => ({ name: col.name, statuses: col.statuses.map((s: any) => String(s.id)) }));
 	const resolved = { ...view, jql, board: { ...view.board!, columns, resolved: Date.now() } };
 	boards.set(boards.get().map((b) => (b.id === view.id ? resolved : b)));

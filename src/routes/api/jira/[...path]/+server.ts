@@ -17,6 +17,11 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 	const params = { path: rest.join('/') };
 	const s = await read(cookies, host);
 	if (!s) return json({ error: 'Not signed in' }, { status: 401 });
+	// The cookie is shared across tabs. A background tab must never replay its writes as a newer login.
+	// Plain GETs without a header are also used by image, file and video elements.
+	const expected = request.headers.get('X-Jiro-Session');
+	if ((request.method !== 'GET' || expected) && (expected ?? undefined) !== s.sessionId)
+		return json({ error: 'Session changed. Sign in again.' }, { status: 401 });
 	// JIRO_READONLY=1 (.env in development, against a real Jira): nothing but reads reaches it
 	if (JIRO_READONLY && request.method !== 'GET' && !SEARCH.test(params.path)) {
 		return json({ error: 'Read-only (JIRO_READONLY): nothing was sent to Jira' }, { status: 403 });

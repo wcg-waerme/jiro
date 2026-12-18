@@ -1,4 +1,4 @@
-import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts';
+import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Sprint, type Status } from '#lib/shared/jira/api.ts';
 
 export type Column = { id: string; name: string; cat: Cat; statuses: string[]; issues: Issue[] };
 
@@ -27,11 +27,14 @@ export function columns(issues: Issue[], extra: Status[] = [], config?: BoardCol
 }
 
 /** How a list groups its issues, and orders them within a group. */
-export type Grouping = 'cat' | 'status' | 'assignee' | 'type' | 'priority' | 'none';
+export type Grouping = 'cat' | 'status' | 'assignee' | 'type' | 'priority' | 'sprint' | 'none';
 /** A list's grouping until its Display says otherwise: by status, Done's folded (the list's own). */
 export const GROUP: Grouping = 'status';
+/** A view's grouping until its Display says otherwise: a Scrum board's list by sprint (its backlog), else GROUP. */
+export const groupOf = (view: { board?: { type?: string } }): Grouping => (view.board?.type === 'scrum' ? 'sprint' : GROUP);
 export type Ordering = 'jira' | 'updated' | 'created' | 'key' | 'priority' | 'status' | 'assignee' | 'type' | 'summary';
-export type Group = { id: string; label: string; cat?: Cat; issues: Issue[] };
+/** `sprint`: a sprint's group; grouped by sprint, the one without is the backlog. */
+export type Group = { id: string; label: string; cat?: Cat; sprint?: Sprint; issues: Issue[] };
 
 const num = (key: string) => Number(key.split('-').pop());
 const text = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
@@ -49,10 +52,21 @@ const ORDER: Record<Exclude<Ordering, 'jira'>, (a: Issue, b: Issue) => number> =
 	summary: (a, b) => text(a.summary, b.summary)
 };
 
-/** The issues in groups (in the order a group first appears; status categories To do → Done), each sorted by `order`. Ties keep Jira's order. */
-export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira'): Group[] {
+/**
+ * The issues in groups (in the order a group first appears; status categories To do → Done), each sorted by `order`.
+ * Ties keep Jira's order. By sprint: `sprints` first (a board's, empty ones too), then any other an issue is in, then
+ * the backlog.
+ */
+export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = []): Group[] {
 	const sorted = order === 'jira' ? issues : [...issues].sort(ORDER[order]);
 	if (by === 'none') return sorted.length ? [{ id: '*', label: 'All issues', issues: sorted }] : [];
+	if (by === 'sprint') {
+		const byId = new Map<number, Group>();
+		for (const s of [...sprints, ...sorted.flatMap((i) => i.sprint ?? [])]) if (!byId.has(s.id)) byId.set(s.id, { id: `s-${s.id}`, label: s.name, sprint: s, issues: [] });
+		const backlog: Group = { id: 'backlog', label: 'Backlog', issues: [] };
+		for (const i of sorted) (i.sprint ? byId.get(i.sprint.id)! : backlog).issues.push(i);
+		return [...byId.values(), backlog];
+	}
 	if (by === 'cat') return CATS.map((cat) => ({ id: cat, label: CAT_LABEL[cat], cat, issues: sorted.filter((i) => i.status.cat === cat) })).filter((g) => g.issues.length);
 	const of = (i: Issue): [string, string, Cat?] =>
 		by === 'status' ? [i.status.id, i.status.name, i.status.cat] : by === 'assignee' ? [i.assignee?.id ?? '-', i.assignee?.name ?? 'Unassigned'] : by === 'type' ? [i.type, i.type || 'No type'] : [i.priority ?? '-', i.priority ?? 'No priority'];

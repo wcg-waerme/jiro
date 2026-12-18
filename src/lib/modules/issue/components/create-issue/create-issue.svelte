@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { toAdf, type Pm } from '#lib/shared/jira/adf.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import type { User } from '#lib/shared/jira/api.ts';
@@ -31,7 +32,7 @@
 		/** The board column it goes to once created, to say so. */ into?: string;
 		/** A sub-issue of this one: in its project, a sub-task type first. */ parent?: string;
 		onclose: () => void;
-		oncreated: (key: string) => void;
+		oncreated: (key: string, more: boolean) => void;
 	} = $props();
 
 	// the fields this form has itself; the create screen's other required fields follow them
@@ -62,6 +63,12 @@
 	const knownLabels = $derived([...new Set([...labels, ...Object.values($issues).flatMap((i) => i.labels)])].sort());
 	let error = $state('');
 	let busy = $state(false);
+	let more = $state(false);
+	let created = $state('');
+	let title: HTMLInputElement;
+	let form: HTMLFormElement;
+	let loading = $state(false);
+	const defaultPriority = () => fields.priority?.options?.find((o) => o.name === 'Medium' || o.name === 'Normal') ?? null;
 
 	const required = $derived(Object.entries(fields).filter(([id, f]) => f.required && !OWN.includes(id)));
 
@@ -76,6 +83,8 @@
 		const p = project;
 		if (!p) return;
 		types = [];
+		type = '';
+		error = '';
 		issueTypes(p, !!parent).then(
 			(t) => {
 				if (p !== project) return;
@@ -83,27 +92,30 @@
 				// a sub-issue: the first type, a sub-task one
 				type = (parent ? undefined : t.find((x) => x.id === lastTypes.get()[p])?.id) ?? t[0]?.id ?? '';
 			},
-			(e) => (error = e.message)
+			(e) => { if (p === project) error = e.message; }
 		);
 	});
 	$effect(() => {
 		const [p, t] = [project, type];
 		fields = {};
-		if (p && t)
-			createFields(p, t).then(
-				(f) => {
-					if (p !== project || t !== type) return;
-					fields = f;
-					// the default priority, as Jira would give it
-					priority ??= f.priority?.options?.find((o) => o.name === 'Medium' || o.name === 'Normal') ?? null;
-				},
-				() => {}
-			);
+		priority = null;
+		loading = !!p && !!t;
+		if (!p || !t) return;
+		let current = true;
+		createFields(p, t).then(
+			(f) => {
+				if (!current) return;
+				fields = f;
+				priority = defaultPriority();
+			},
+			() => { /* Jira still validates on submit if the metadata is unavailable. */ }
+		).finally(() => { if (current) loading = false; });
+		return () => { current = false; };
 	});
 
 	async function submit(e?: Event) {
 		e?.preventDefault();
-		if (busy || !summary.trim() || !project || !type) return;
+		if (busy || loading || !summary.trim() || !project || !type || !form.reportValidity()) return;
 		const body: Record<string, unknown> = { project: { key: project }, issuetype: { id: type }, summary: summary.trim() };
 		const description = rich ? (doc ? toAdf(doc) : null) : draft.trim();
 		if (description) body.description = description;
@@ -114,23 +126,35 @@
 		Object.assign(body, others?.body());
 		busy = true;
 		error = '';
+		let key: string;
 		try {
-			const key = await create(body);
-			if (!parent) {
-				lastProject.set(project);
-				lastTypes.set({ ...lastTypes.get(), [project]: type });
-			}
-			oncreated(key);
-			dialog?.close();
+			key = await create(body);
 		} catch (e) {
-			// the form stays as typed: Jira's reason, and another try
 			error = (e as Error).message;
+			return;
 		} finally {
 			busy = false;
 		}
+		if (!parent) {
+			lastProject.set(project);
+			lastTypes.set({ ...lastTypes.get(), [project]: type });
+		}
+		oncreated(key, more);
+		if (!more) return dialog?.close();
+
+		// Keep the project, type and parent. A previous issue's body and fields are never submitted twice.
+		summary = draft = '';
+		doc = undefined;
+		labels = [];
+		assignee = null;
+		priority = defaultPriority();
+		created = key;
+		await tick();
+		title?.focus();
+		title?.scrollIntoView({ block: 'nearest' });
 	}
 
-	const control = 'h-control rounded-md border bg-card px-2 text-text';
+	const control = 'min-w-0 max-w-[45%] h-control rounded-md border bg-card px-2 text-text';
 </script>
 
 <dialog
@@ -138,9 +162,10 @@
 	class="m-auto mt-[10vh] max-h-[80vh] w-170 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-surface p-0 max-md:m-0 max-md:h-dvh max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] text-text shadow-2xl backdrop:bg-black/30 open:flex"
 	aria-label="New issue"
 	{onclose}
+	oncancel={(e) => { if (busy) e.preventDefault(); }}
 >
-	<form class="flex min-h-0 flex-1 flex-col" onsubmit={submit}>
-		<div class="flex shrink-0 items-center gap-2 px-4 pt-3">
+	<form bind:this={form} aria-busy={busy} class="flex min-h-0 flex-1 flex-col" onsubmit={submit}>
+		<div inert={busy} class="flex shrink-0 items-center gap-2 px-4 pt-3">
 			<select class={control} aria-label="Project" bind:value={project} disabled={!!parent}>
 				{#each $projects as p (p.id)}<option value={p.id.slice(2)}>{p.name}</option>{/each}
 				{#if project && !$projects.some((p) => p.id.slice(2) === project)}<option value={project}>{project}</option>{/if}
@@ -150,9 +175,10 @@
 			</select>
 			<span class="ml-auto truncate text-small text-text-faint">{#if parent}Sub-issue of <span class="text-text-muted">{parent}</span>{:else}New issue{#if into}{' '}in <span class="text-text-muted">{into}</span>{/if}{/if}</span>
 		</div>
-		<div class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 py-3">
+		<div inert={busy} class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 py-3">
 			<!-- svelte-ignore a11y_autofocus -->
-			<input class="bg-transparent py-1 text-[1.125rem] font-medium outline-none placeholder:text-text-faint" placeholder="Issue title" aria-label="Title" autofocus bind:value={summary} required onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), (e.metaKey || e.ctrlKey) && submit())} />
+			<input bind:this={title} class="bg-transparent py-1 text-[1.125rem] font-medium outline-none placeholder:text-text-faint" placeholder="Issue title" aria-label="Title" autofocus bind:value={summary} required onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), (e.metaKey || e.ctrlKey) && submit())} />
+			{#key created}
 			{#if rich}
 				<Editor class="min-h-24 py-1" content={{ type: 'doc', content: [{ type: 'paragraph' }] }} bind:doc people={findPeople} placeholder="Add description…" onsubmit={submit} />
 			{:else}
@@ -164,6 +190,7 @@
 					onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && submit(e)}
 				></textarea>
 			{/if}
+			{/key}
 			{#if fields.assignee || fields.priority || fields.labels}
 				<!-- Linear's chips under the text: each a picker -->
 				<div class="mt-1 flex flex-wrap gap-1.5">
@@ -186,14 +213,22 @@
 			{/if}
 			{#if required.length}
 				<!-- what the project's create screen won't go without -->
-				<FieldForm bind:this={others} fields={required} prefix="new" class="mt-2 border-t pt-3" />
+				{#key [project, type, created].join('/')}
+					<FieldForm bind:this={others} fields={required} prefix="new" class="mt-2 border-t pt-3" />
+				{/key}
 			{/if}
 		</div>
 		<!-- a phone has them on top, as iOS's sheets do: at the bottom its keyboard covers them -->
-		<div class="flex shrink-0 items-center gap-3 border-t px-4 py-2.5 max-md:order-first max-md:border-t-0 max-md:border-b max-md:py-1.5">
-			{#if error}<p class="min-w-0 flex-1 text-small break-words text-danger" role="alert">{error}</p>{:else}<span class="flex-1"></span>{/if}
-			<button type="button" class="h-control rounded-md border px-3 hover:bg-hover max-md:order-first max-md:-ml-3 max-md:border-0 max-md:text-text-muted" onclick={() => dialog?.close()}>Cancel</button>
-			<button class="h-control rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50" disabled={busy || !summary.trim() || !type} title="⌘↩">{busy ? 'Creating…' : 'Create issue'}</button>
+		<div class="shrink-0 border-t px-4 py-2.5 max-md:order-first max-md:border-t-0 max-md:border-b max-md:py-1">
+			{#if error}<p class="max-h-20 overflow-y-auto text-small break-words text-danger" role="alert">{error}</p>
+			{:else if created}<p class="text-small text-text-muted" role="status">{created} created</p>{/if}
+			<div class="flex items-center justify-between gap-2">
+				<label class="mr-auto flex cursor-pointer items-center gap-1.5 text-small text-text-muted pointer-coarse:min-h-11 max-md:mr-0">
+					<input type="checkbox" class="size-4 accent-accent" bind:checked={more} disabled={busy} />Create more
+				</label>
+				<button type="button" disabled={busy} class="h-control rounded-md border px-3 hover:bg-hover pointer-coarse:min-h-11 max-md:order-first max-md:-ml-3 max-md:border-0 max-md:text-text-muted" onclick={() => dialog?.close()}>Cancel</button>
+				<button class="h-control rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11 max-md:px-2" disabled={busy || loading || !summary.trim() || !type} title="⌘↩">{busy ? 'Creating…' : 'Create issue'}</button>
+			</div>
 		</div>
 	</form>
 

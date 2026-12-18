@@ -6,6 +6,7 @@
 	import type { Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
 	import type { Cat, Issue } from '#lib/shared/jira/api.ts';
 	import { kept, rem } from '#lib/shared/helpers/ui.ts';
+	import { IssueMark } from '#lib/modules/issue/components/issue-list/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
@@ -20,14 +21,20 @@
 		selected,
 		onselect,
 		onstatus,
+		marked,
+		onmark,
+		onfold,
 		onprop
-	}: { groups: Group[]; /** The properties a row shows (Display): the ones its narrow column has room for, TIMELINE_PROPS. */ show: string[]; /** Updated since last looked at: its title bold. */ unread: (i: Issue) => boolean; selected: string | null; onselect: (key: string) => void; /** A row's status icon clicked: its picker, under it. */ onstatus: (el: Element, issue: Issue) => void; /** Its priority or assignee clicked, as in the list. */ onprop: (el: Element, issue: Issue, prop: Prop) => void } = $props();
+	}: { groups: Group[]; /** The properties a row shows (Display): the ones its narrow column has room for, TIMELINE_PROPS. */ show: string[]; /** Updated since last looked at: its title bold. */ unread: (i: Issue) => boolean; selected: string | null; onselect: (key: string) => void; marked: string[]; onmark: (key: string, range: boolean) => void; onfold: (items: Issue[]) => void; /** A row's status icon clicked: its picker, under it. */ onstatus: (el: Element, issue: Issue) => void; /** Its priority or assignee clicked, as in the list. */ onprop: (el: Element, issue: Issue, prop: Prop) => void } = $props();
 	const has = (p: string) => show.includes(p);
 
+	const checked = $derived(new Set(marked));
+	const touch = matchMedia('(pointer: coarse)').matches;
 	function click(e: MouseEvent, issue: Issue) {
 		const icon = (e.target as Element).closest('[data-status]');
 		const prop = (e.target as Element).closest<HTMLElement>('[data-prop]');
-		if (prop) onprop(prop, issue, prop.dataset.prop as Prop);
+		if (e.metaKey || e.ctrlKey || e.shiftKey || (touch && marked.length) || (e.target as Element).closest('[data-mark]')) onmark(issue.key, e.shiftKey);
+		else if (prop) onprop(prop, issue, prop.dataset.prop as Prop);
 		else if (icon) onstatus(icon, issue);
 		else onselect(issue.key);
 	}
@@ -63,7 +70,7 @@
 
 	// a group folded or unfolded by hand; untouched, Done and the undated start folded
 	let collapsed = $state<Record<string, boolean>>({});
-	const folded = (g: Group) => collapsed[g.id] ?? (g.id === NONE || g.cat === 'done');
+	const folded = (g: Group) => (collapsed[g.id] ?? ((g.id === NONE || g.cat === 'done') && !g.issues.some((i) => i.key === selected))) && !g.issues.some((i) => checked.has(i.key));
 
 	// today a third of the way across the bars: on opening and on each zoom, not as the issues change
 	let scroller = $state<HTMLElement>();
@@ -78,7 +85,7 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col">
-	<div bind:this={scroller} class="min-h-0 flex-1 overflow-auto pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar))]">
+	<div data-issue-scroll="timeline" bind:this={scroller} class="min-h-0 flex-1 overflow-auto pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))]">
 		<div class="relative w-max min-w-full">
 			<header class="sticky top-0 z-[3] flex border-b bg-surface">
 				<div bind:this={side} class="sticky left-0 z-[1] flex shrink-0 items-center gap-1 border-r bg-surface px-2 {SIDE}">
@@ -108,7 +115,7 @@
 				</div>
 
 				{#each rows as g (g.id)}
-					<button class="flex h-9 w-full items-center text-left text-text max-md:h-12 {BAND}" aria-expanded={!folded(g)} onclick={() => (collapsed[g.id] = !folded(g))}>
+					<button class="flex h-9 w-full items-center text-left text-text max-md:h-12 {BAND}" aria-expanded={!folded(g)} onclick={() => { if ((collapsed[g.id] = !folded(g))) onfold(g.issues); }}>
 						<!-- opaque too: the months' lines pass under it -->
 						<span class="sticky left-0 z-[1] flex h-full shrink-0 items-center gap-2 pl-2.5 {BAND} {SIDE}">
 							<ChevronRight class="size-3.5 text-text-faint transition {folded(g) ? '' : 'rotate-90'}" />
@@ -120,11 +127,12 @@
 					{#if !folded(g)}
 						{#each g.issues as i (i.key)}
 							{@const s = span(i)}
-							<button class="group/row flex h-9 w-full text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 {selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} onclick={(e) => click(e, i)}>
+							<button class="group/row flex h-9 w-full text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
 								<!-- opaque, so the bars scroll under it; its tint inside -->
 								<span class="sticky left-0 z-[1] shrink-0 border-r bg-surface {SIDE}">
-									<span class="flex h-full items-center gap-2 pr-3 pl-4 {selected === i.key ? 'bg-accent-tint' : '[@media(hover:hover)]:group-hover/row:bg-hover'}">
+									<span class="flex h-full items-center gap-2 pr-3 pl-4 {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : ''}">
 										<!-- the list's row, as far as the column has room; a phone's has it for the title alone -->
+										<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />
 										{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 hover:bg-selected max-md:hidden" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
 										{#if has('key')}<span class="shrink-0 text-text-muted tabular-nums max-md:hidden">{i.key}</span>{/if}
 										<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>

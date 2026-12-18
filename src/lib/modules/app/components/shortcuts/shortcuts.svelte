@@ -17,11 +17,12 @@
 		[
 			'In a list',
 			[
-				['J · K', 'Next · previous'],
+				['J · K or ↓ · ↑', 'Move the highlight'],
 				['Enter', 'Open'],
 				['Space', 'Quick look'],
-				['A · P · L', 'Assignee · priority · labels of the row'],
-				['X', 'Mark for a change to several'],
+				['S · A · P · L', 'Status · assignee · priority · labels of marked issues or the highlighted row'],
+				['X', 'Mark or unmark the hovered or highlighted row'],
+				['⇧ F10', 'Open the row menu'],
 				['⌘-click · ⇧-click', 'Mark one · up to here'],
 				['Esc', 'Unmark all, close']
 			]

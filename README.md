@@ -1,6 +1,18 @@
 # Jiro
 
-A fast, local-first Jira client for the web, meant for [jiro.freethinkel.dev](https://jiro.freethinkel.dev). It works with Jira Cloud (email and API token) and Jira Server/Data Center (personal access token).
+This is a fork of [freethinkel/jiro](https://github.com/freethinkel/jiro), adapted for our internal workflows. We want one place to follow a goal into a project, work through its Jira issues and read the related documentation without losing the thread. [Linear](https://linear.app/) inspires the keyboard navigation, direct editing and consistent interactions across views.
+
+## What works today
+
+Jiro is a local-first Jira client for the web. It connects to Jira Cloud with an email address and API token, or Jira Server / Data Center with a personal access token. You can install it as a web app. On touch screens with enough room, the current list stays beside the open issue. Narrower screens give the issue the full width.
+
+## Where this fork is headed
+
+- Connect Atlassian Goals and Atlassian Projects to the work in Jira. Bring Confluence pages into that context, then explore Assets where an object helps explain the work.
+- Keep Atlassian as the source of truth for content, identities and permissions. Evaluate OAuth and the scopes available to each product before extending sign-in.
+- Give teams common views while keeping personal preferences private. If Jiro needs to store shared view definitions, each person should see results under their own permissions. Durable storage needs backups and a tested restore path.
+
+These are design goals. The other product integrations, OAuth sign-in and shared server-side views are still planned.
 
 ## How it works
 
@@ -14,11 +26,14 @@ A fast, local-first Jira client for the web, meant for [jiro.freethinkel.dev](ht
 - **Rank.** On a board whose JQL is `ORDER BY Rank` (Jira's boards are), a card dragged above or below another of its column stays there and Jira ranks it; offline, the move waits in the queue. With a mouse only, and with no ⌘Z: drag it back.
 - **Start date and Reviewer.** Found by Jira's English names for them. Where the site calls them otherwise, ⌘K → "Start date field…" or "Reviewer field…" names the field (kept in this browser, per site); the cached issues are then fetched again.
 - **Fields.** An opened issue loads all its fields. Which show is decided per project and issue type, with no list of names: only fields on Jira's edit screen (`editmeta`), and of those the ones the last 60 days' issues fill (a 200-issue sample, kept as counts, re-learned hourly). A value every issue shares hides under More; an empty field most issues at the same stage fill shows empty. A field's value is its editor, picked by its schema: choices, people, labels, a date, a number or text. See `src/lib/shared/jira/fields.ts`.
-- **Files.** A file pasted or dropped into a description or a comment is attached to the issue and shown in the text (Cloud).
+- **Files.** Paste, drop or pick files in a Jira Cloud description or comment. Uploads attach to the issue immediately. When Jira returns a media ID, the editor also shows the file inline. Removing it from the text leaves the attachment on the issue.
+- **Drafts.** The browser keeps unsent comments by site, user and issue. Signing out clears that account's drafts. Drafts from older versions without an identifiable owner remain in local storage and are never assigned automatically.
+- **Comment retries.** Each new Jira Cloud comment carries a random submission ID as a comment property. After a lost response Jiro checks for that ID before resending. If confirmation is unavailable, the comment stays queued.
+- **Planning.** Switch a Scrum board to List for the backlog and upcoming sprints. To move issues without dragging, use the issue menu or the marked issues toolbar. Completing a sprint requires the visible open issues to match a fresh Jira query.
 
 ## Keys
 
-⌘K palette (issues from the cache, then Jira's text search; views; actions) · J/K or ↓/↑ move · Enter opens · Space quick look · Esc back · S status · A assignee · P priority · L labels · C new issue · ⌘. copy link · O open in Jira · G L / G B (or 1 / 2) list or board · / search. In the palette: Copy diagnostics and Report a problem (the build, the kind of Jira, the last errors; nothing of Jira's data)
+⌘K palette (issues from the cache, then Jira's text search; views; actions) · J/K or ↓/↑ move · X toggles the mark on the current row · ⇧-click marks a range · ⌘/Ctrl-click toggles one item · Enter opens · Space quick look · Esc back · S status · A assignee · P priority · L labels · C new issue · ⌘. copy link · O open in Jira · G L / G B (or 1 / 2) list or board · / search. In the palette: Copy diagnostics and Report a problem (the build, the kind of Jira, the last errors; nothing of Jira's data)
 
 ## Develop
 
@@ -35,12 +50,15 @@ The first e2e run needs the browser: `bunx playwright install chromium`. It star
 
 ## Deploy
 
-A push to `main` is live on `jiro.freethinkel.dev` within a minute, the checks (`bun run check`, `bun test`) and a build. It runs on kuzyo, the home server (`../../infra/kuzyo`, `pets/jiro`), in the `pets` container behind the Cloudflare Tunnel: a loop there fetches `main`, builds it with bun (adapter-node) and restarts node on the new build. A failed check or build leaves the last one serving; `ssh kuzyo incus exec pets -- docker logs jiro` says why. Nothing is kept on the server: the Jira tokens live in the browser's cookie. A Server/DC instance has to be reachable from kuzyo.
+The fork's [release workflow](.github/workflows/release.yml) checks a push to `main` by building the [production image](deploy/Dockerfile) and smoke-testing it. A successful run advances `production` to the checked revision. The deployment service must track that branch and roll out the new image. Check the revision served by the running app separately.
+
+[Production Compose](compose.production.yaml) expects `ORIGIN`, `JIRO_HOSTS`, a stable `JIRO_SECRET` and an existing external `GATEWAY_NETWORK`. Supply these through the deployment environment. The Jira site must be reachable from the application server.
 
 ## Known limits
 
-- A view stops at 1000 issues.
+- A view loads up to 5,000 issues initially. Scrolling to the end of a long list loads more.
 - On Server/DC, descriptions and comments render a common subset of wiki markup (`src/lib/shared/jira/wiki.ts`); panels, colours, images and macros show as text.
-- Creating an issue and attaching a file need Jira at that moment: they are not queued offline.
+- Creating an issue and uploading a file require a connection to Jira. Attach files once the issue exists.
+- Some rich content, including smart cards and formatted image captions, is preserved for editing in Jira.
 - The new issue form sets the create screen's required fields only when they are choices, dates, numbers or text.
 - On Server/DC the description is read-only wiki markup, and pasted files are not attached.

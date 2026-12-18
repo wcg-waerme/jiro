@@ -23,7 +23,7 @@
 			}
 			const said = n.getAttribute('data-tip');
 			if (said) return [n, said];
-			if (n.classList.contains('truncate') && n.scrollWidth > n.clientWidth) return [n, n.textContent!.trim()];
+			if (n.classList.contains('truncate') && n.scrollWidth > n.clientWidth) return [n, (n instanceof HTMLElement ? n.innerText : n.textContent ?? '').trim()];
 		}
 		return null;
 	}

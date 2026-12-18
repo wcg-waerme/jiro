@@ -7,7 +7,7 @@
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
 	import { boards, favourite, filters, findFilters, projects, releases, views } from '#lib/modules/views/model/index.ts';
 	import { issues } from '#lib/modules/issue/model/index.ts';
-	import { fail, me } from '#lib/modules/session/model/index.ts';
+	import { fail, me, offline } from '#lib/modules/session/model/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 
@@ -17,20 +17,27 @@
 
 	let dialog = $state<HTMLDialogElement>();
 	let query = $state('');
-	let active = $state(0);
+	let highlighted = $state('');
 	// Jira's answer for the query it was asked: the cache answers at once, Jira adds what the cache doesn't have
 	let remote = $state<{ q: string; issues: Issue[]; filters: View[] }>({ q: '', issues: [], filters: [] });
 
-	const KEY = /^[a-z][a-z0-9_]+-\d+$/i;
+	const KEY = /^[a-z][a-z0-9_]*-\d+$/i;
 	const local = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		const all = Object.values($issues).sort((a, b) => b.updated.localeCompare(a.updated));
+		const all = Object.values($issues);
+		const latest = (a: Issue, b: Issue) => b.updated.localeCompare(a.updated);
 		if (!q) {
-			const opened = recent.map((k) => $issues[k]).filter(Boolean);
-			return [...opened, ...all.filter((i) => !opened.includes(i))].slice(0, 8);
+			const opened = recent.map((k) => $issues[k]).filter(Boolean).slice(0, 8);
+			return [...opened, ...all.filter((i) => !opened.includes(i)).sort(latest)].slice(0, 8);
 		}
 		const words = q.split(/\s+/);
-		return all.filter((i) => i.key.toLowerCase().startsWith(q) || words.every((w) => i.summary.toLowerCase().includes(w))).slice(0, 20);
+		const matches = all.flatMap((issue) => {
+			const key = issue.key.toLowerCase();
+			const title = issue.summary.toLowerCase();
+			const score = key === q ? 0 : key.startsWith(q) ? 1 : title.startsWith(q) ? 2 : words.every((w) => title.includes(w)) ? 3 : -1;
+			return score < 0 ? [] : [{ score, issue }];
+		});
+		return matches.sort((a, b) => a.score - b.score || latest(a.issue, b.issue)).slice(0, 20).map((m) => m.issue);
 	});
 
 	$effect(() => {
@@ -52,7 +59,20 @@
 
 	const entries = $derived.by((): Entry[] => {
 		const q = query.trim().toLowerCase();
-		const out: Entry[] = actions.filter((a) => !q || a.label.toLowerCase().includes(q)).map((a) => ({ section: 'Actions', ...a }));
+		const commands: Entry[] = actions.filter((a) => !q || a.label.toLowerCase().includes(q)).map((a) => ({ section: 'Actions', ...a }));
+		const out: Entry[] = [];
+		// Exact keys must win over commands like “Copy link to DEMO-1”, even if the answer came from Jira.
+		const more = remote.q === query.trim() ? remote.issues : [];
+		const exact = KEY.test(q) && ($issues[q.toUpperCase()] ?? more.find((i) => i.key.toLowerCase() === q));
+		const seen = new Set<string>();
+		const add = (i: Issue) => {
+			if (seen.has(i.key)) return;
+			seen.add(i.key);
+			out.push({ section: q ? 'Issues' : 'Recent', id: i.key, label: i.summary, issue: i, run: () => onissue(i.key) });
+		};
+		if (exact) add(exact);
+		for (const i of local) add(i);
+		out.push(...commands);
 		if (q)
 			for (const v of [...$views, ...$boards, ...$releases, ...$projects].filter((v: View) => v.name.toLowerCase().includes(q)).slice(0, 5))
 				out.push({ section: 'Views', id: `v:${v.id}`, label: v.name, run: () => onview(v.id) });
@@ -60,19 +80,15 @@
 		if (remote.q === query.trim())
 			for (const v of remote.filters.filter((f) => !$filters.some((x) => x.id === f.id)))
 				out.push({ section: 'Jira filters', id: `jf:${v.id}`, label: v.name, hint: 'Add to Filters', run: () => favourite(v).then(() => onview(v.id), fail) });
-		const seen = new Set<string>();
-		const more = remote.q === query.trim() ? remote.issues : [];
-		for (const i of [...local, ...more]) {
-			if (seen.has(i.key)) continue;
-			seen.add(i.key);
-			out.push({ section: q ? 'Issues' : 'Recent', id: i.key, label: i.summary, issue: i, run: () => onissue(i.key) });
-		}
+		for (const i of more) add(i);
 		return out;
 	});
 
 	$effect(() => {
 		dialog?.showModal();
 	});
+
+	const active = $derived(Math.max(0, entries.findIndex((e) => e.id === highlighted)));
 
 	function pick(e: Entry | undefined) {
 		if (!e) return;
@@ -81,9 +97,10 @@
 	}
 
 	function keydown(e: KeyboardEvent) {
+		if (e.isComposing) return;
 		if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'n' || e.key === 'p'))) {
 			const by = e.key === 'ArrowDown' || e.key === 'n' ? 1 : -1;
-			active = (active + by + entries.length) % Math.max(1, entries.length);
+			highlighted = entries[(active + by + entries.length) % Math.max(1, entries.length)]?.id ?? '';
 			dialog?.querySelector(`[data-entry="${active}"]`)?.scrollIntoView({ block: 'nearest' });
 		} else if (e.key === 'Enter') pick(entries[active]);
 		else return;
@@ -101,8 +118,9 @@
 	<label class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
 		<Search class="size-icon shrink-0 text-text-faint" />
 		<!-- svelte-ignore a11y_autofocus -->
-		<input class="h-full min-w-0 flex-1 bg-transparent text-[0.875rem] outline-none placeholder:text-text-faint" placeholder="Search issues, views, actions…" autofocus bind:value={query} oninput={() => (active = 0)} onkeydown={keydown} />
+		<input class="h-full min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-text-faint" placeholder="Search issues, views, actions…" autofocus bind:value={query} oninput={() => (highlighted = '')} onkeydown={keydown} />
 	</label>
+	{#if $offline}<div role="status" class="border-b px-4 py-1 text-small text-text-muted">Offline · Showing cached results</div>{/if}
 	<div class="flex min-h-0 flex-col overflow-y-auto p-1.5 [--inset:0.375rem] [--outer:var(--radius-xl)]" role="listbox">
 		{#each entries as e, n (e.id)}
 			{#if n === 0 || entries[n - 1].section !== e.section}
@@ -114,7 +132,7 @@
 				aria-selected={n === active}
 				tabindex="-1"
 				data-entry={n}
-				onpointermove={() => (active = n)}
+				onpointermove={() => (highlighted = e.id)}
 				onclick={() => pick(e)}
 			>
 				{#if e.issue}

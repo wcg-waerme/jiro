@@ -2,8 +2,8 @@
 // database here (db.ts), so the cache writes do nothing.
 import { expect, test } from 'bun:test';
 import { change } from '#lib/shared/jira/fields.ts';
-import { api, JiraError, useSite } from '#lib/shared/jira/api.ts';
-import { asking, assign, attach, comment, create, flush, issues, notice, open, prioritize, queue, setField, setLabels, transition } from '#lib/modules/issue/model/index.ts';
+import { api, JiraError, normalize, useSite } from '#lib/shared/jira/api.ts';
+import { asking, assign, attach, comment, create, flush, issues, moveAllToStatus, notice, open, prioritize, queue, setField, setLabels, transition } from '#lib/modules/issue/model/index.ts';
 import { BUILTIN, chooseField, fieldsFor, lists, rank, ranked, reviewerField, startField, sync } from '#lib/modules/views/model/index.ts';
 import { error, me, offline } from '#lib/modules/session/model/index.ts';
 
@@ -253,7 +253,66 @@ test('a transition Jira wants a field for: asked, then made again with the answe
 		await again;
 		expect(sent).toHaveLength(3);
 		expect(asking.get()).toBeNull();
+
+		// two at once (marked rows): one form, its answer for both
+		issues.set({ ...issues.get(), 'A-8': { ...issues.get()['A-7'], key: 'A-8' } });
+		const both = Promise.all([transition('A-7', done), transition('A-8', done)]);
+		await until(() => sent.length === 5);
+		await until(() => !!asking.get());
+		asking.get()!.answer({ resolution: { id: '5' } });
+		await both;
+		expect(asking.get()).toBeNull();
+		expect(sent.slice(5)).toEqual([{ transition: { id: '31' }, fields: { resolution: { id: '5' } } }, { transition: { id: '31' }, fields: { resolution: { id: '5' } } }]);
 	} finally {
+		jiraSays = undefined;
+	}
+});
+
+test('bulk transitions ask once per compatible screen across workers and discard answers and cancellations afterwards', async () => {
+	me.set({ user: { id: 'u', name: 'U' }, site: 'https://x.atlassian.net', kind: 'cloud' });
+	const done = { id: '31', name: 'Done', to: { id: '9', name: 'Done', cat: 'done' as const } };
+	const keys = ['A-1', 'A-2', 'A-3', 'A-4', 'A-5', 'A-6', 'B-1'];
+	const reset = () => issues.set(Object.fromEntries(keys.map((key) => [key, {
+		...normalize(raw(key, 't')), project: { key: key[0], name: key[0] }, transitions: [done]
+	}])));
+	const sent: Record<string, string> = {};
+	jiraSays = (method, url, body) => {
+		const key = url.match(/\/issue\/([AB]-\d+)/)?.[1];
+		if (!key) return;
+		if (url.includes('transitionId=31')) {
+			// A-5 reaches the next worker round with the same choices in a different order.
+			const ids = key === 'A-6' ? ['3'] : key === 'A-5' ? ['2', '1'] : ['1', '2'];
+			const resolution = { name: 'Resolution', schema: { type: 'resolution' }, allowedValues: ids.map((id) => ({ id, name: id })) };
+			return Response.json({ transitions: [{ fields: { resolution } }] });
+		}
+		if (method === 'POST') {
+			if (!body.fields) return Response.json({ errors: { resolution: 'Required' } }, { status: 400 });
+			sent[key] = body.fields.resolution.id;
+			return Response.json({});
+		}
+		return Response.json({ ...raw(key, 't'), names: {}, schema: {} });
+	};
+	let prompts = 0;
+	let cancel = true;
+	const stop = asking.listen((a) => {
+		if (!a) return;
+		prompts++;
+		const id = a.key === 'A-6' ? '3' : a.key === 'B-1' ? '2' : '1';
+		queueMicrotask(() => a.answer(cancel && id === '1' ? null : { resolution: { id } }));
+	});
+	try {
+		reset();
+		expect(await moveAllToStatus(keys, 'Done')).toBe('5 of 7 cancelled');
+		expect(prompts).toBe(3);
+		expect(sent).toEqual({ 'A-6': '3', 'B-1': '2' });
+
+		cancel = false;
+		reset();
+		expect(await moveAllToStatus(keys, 'Done')).toBe('');
+		expect(prompts).toBe(6);
+		expect(sent).toEqual({ 'A-1': '1', 'A-2': '1', 'A-3': '1', 'A-4': '1', 'A-5': '1', 'A-6': '3', 'B-1': '2' });
+	} finally {
+		stop();
 		jiraSays = undefined;
 	}
 });
@@ -344,4 +403,33 @@ test('a site’s Start date and Reviewer: Jira’s English names by default, the
 	await chooseField('reviewer', null);
 	expect([startField.get(), reviewerField.get()]).toEqual(['customfield_3', null]);
 	jiraSays = undefined;
+});
+
+test('changing a sprint from either view keeps the other view and past sprints in sync', async () => {
+	const { sprintField, toSprint } = await import('#lib/modules/issue/model/index.ts');
+	const { sprints } = await import('#lib/modules/views/model/index.ts');
+	const previous = { field: sprintField.get(), values: sprints.get(), issues: issues.get() };
+	const current = { id: 1, name: 'Current', state: 'active' as const };
+	const next = { id: 2, name: 'Later', state: 'future' as const };
+	const key = 'A-7', field = 'customfield_6';
+	const pick = (name: string) => ({ text: name });
+	try {
+		sprintField.set(field);
+		sprints.set({ 7: [current, next] });
+		issues.set({ [key]: { ...normalize(raw(key, 't')), sprint: current, props: { [field]: { name: 'Sprint', items: [pick('Past'), pick('Current')] } } } });
+		jiraSays = () => Response.json({});
+		await setField(key, field, 'Sprint', change.sprint({ id: '2', name: 'Later' }));
+		expect(issues.get()[key].sprint).toEqual(next);
+		expect(issues.get()[key].props![field].items).toEqual([pick('Past'), pick('Later')]);
+		await toSprint(key, null);
+		expect(issues.get()[key].sprint).toBeNull();
+		expect(issues.get()[key].props![field].items).toEqual([pick('Past')]);
+		await toSprint(key, current);
+		expect(issues.get()[key].props![field].items).toEqual([pick('Past'), pick('Current')]);
+	} finally {
+		jiraSays = undefined;
+		sprintField.set(previous.field);
+		sprints.set(previous.values);
+		issues.set(previous.issues);
+	}
 });

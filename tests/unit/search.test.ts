@@ -33,6 +33,11 @@ test('Search’s fields write into the text and read from it', async () => {
 	// words become text search; a top-level OR goes in brackets, once
 	expect(withValues('login bug', 'assignee', ['me', 'none'])).toBe('text ~ "login bug*" AND assignee in (currentUser(), EMPTY)');
 	expect(valuesOf('assignee in (currentUser(), EMPTY)', 'assignee')).toEqual(['me', 'none']);
+	// a person's `is EMPTY` is `none` chosen, and a choice replaces it; a negation is nothing chosen
+	expect(valuesOf('project = VN AND assignee is EMPTY', 'assignee')).toEqual(['none']);
+	expect(withValues('assignee is EMPTY AND project = VN', 'assignee', ['me'])).toBe('assignee in (currentUser()) AND project = VN');
+	for (const q of ['assignee is not EMPTY', 'assignee != currentUser()', 'assignee not in (currentUser())', 'status not in (Done)']) expect(valuesOf(q, q.startsWith('status') ? 'status' : 'assignee')).toEqual([]);
+	expect(withValues('status not in (Done)', 'status', ['Open'])).toBe('status not in (Done) AND status in ("Open")');
 	const or = withValues('a = 1 OR b = 2', 'labels', ['ui']);
 	expect(or).toBe('(a = 1 OR b = 2) AND labels in ("ui")');
 	expect(withValues(or, 'issuetype', ['Bug'])).toBe('(a = 1 OR b = 2) AND labels in ("ui") AND issuetype in ("Bug")');
@@ -62,4 +67,32 @@ test('a filter’s text reads as Search’s: JQL as it is (a function call too),
 	expect(asJql(' project = A ')).toBe('project = A');
 	expect(asJql('login bug')).toBe('text ~ "login bug*"');
 	expect(asJql('  ')).toBe('');
+});
+
+test('a field typed as `field = value` reads as chosen; the next choice makes it a list', async () => {
+	const { valuesOf, withValues } = await import('#lib/modules/views/model/views.model.ts');
+	expect(valuesOf('project = DEMO AND status = Open', 'status')).toEqual(['Open']);
+	expect(valuesOf('status = "In Review" ORDER BY created', 'status')).toEqual(['In Review']);
+	expect(valuesOf('assignee = currentUser()', 'assignee')).toEqual(['me']);
+	expect(withValues('project = DEMO AND status = Open ORDER BY created', 'status', ['Open', 'Done'])).toBe('project = DEMO AND status in ("Open", "Done") ORDER BY created');
+	expect(withValues('status = Open AND project = DEMO', 'status', [])).toBe('project = DEMO');
+	// not a choice: another field that starts the same, a negation
+	expect(valuesOf('statusCategory = Done', 'status')).toEqual([]);
+	expect(valuesOf('status != Open', 'status')).toEqual([]);
+	expect(valuesOf('status not in (Open)', 'status')).toEqual([]);
+});
+
+test('a filter’s JQL from Jira, its line breaks gone for a one-line field, words kept apart', async () => {
+	const { oneLine } = await import('#lib/modules/views/model/views.model.ts');
+	expect(oneLine('project = VN\nAND status IN ("Review")\r\n  AND x = 1 ')).toBe('project = VN AND status IN ("Review") AND x = 1');
+});
+
+test('exact keys and compound user JQL survive adding and removing a quick filter', async () => {
+	const { valuesOf, withValues } = await import('#lib/modules/views/model/views.model.ts');
+	expect(searchView(' abc_2-42 ').jql).toBe('key = ABC_2-42 ORDER BY updated DESC');
+	expect(withValues('abc-42', 'status', ['Waiting'])).toBe('key = ABC-42 AND status in ("Waiting")');
+	const q = 'summary ~ "status = Open AND order by date" AND (status = Ready OR status = Review) ORDER BY rank';
+	expect(valuesOf(q, 'status')).toEqual([]);
+	expect(withValues(withValues(q, 'status', ['Done']), 'status', [])).toBe(q);
+	expect(searchView(q).jql).toBe(q);
 });

@@ -12,17 +12,9 @@
 </script>
 
 <script lang="ts">
-	import ListChecks from '@lucide/svelte/icons/list-checks';
-	import List from '@lucide/svelte/icons/list';
-	import ListOrdered from '@lucide/svelte/icons/list-ordered';
-	import Bold from '@lucide/svelte/icons/bold';
-	import Italic from '@lucide/svelte/icons/italic';
-	import Strikethrough from '@lucide/svelte/icons/strikethrough';
-	import Code from '@lucide/svelte/icons/code';
-	import Heading from '@lucide/svelte/icons/heading';
-	import Quote from '@lucide/svelte/icons/quote';
-	import SquareCode from '@lucide/svelte/icons/square-code';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import type { Transaction } from '@tiptap/pm/state';
+	import Formatting from './formatting.svelte';
 	import type { User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { Popup } from '#lib/shared/components/popup/index.ts';
@@ -37,6 +29,7 @@
 		placeholder = '',
 		people,
 		upload,
+		uploading = $bindable(0),
 		onsave,
 		onsubmit,
 		class: cls = ''
@@ -47,28 +40,14 @@
 		people?: (query: string, early?: (cached: User[]) => void) => Promise<User[]>;
 		/** Attaches pasted or dropped files and answers the nodes that show them, put in at the cursor. */
 		upload?: (files: File[]) => Promise<Pm[]>;
+		uploading?: number;
 		onsave?: (doc: Pm) => Promise<boolean>;
 		onsubmit?: () => void;
 		class?: string;
 	} = $props();
 
-	const tools = [
-		{ icon: ListChecks, label: 'Checklist', type: 'taskList', apply: (e: Editor) => e.chain().focus().toggleTaskList().run() },
-		{ icon: List, label: 'Bullet list', type: 'bulletList', apply: (e: Editor) => e.chain().focus().toggleBulletList().run() },
-		{ icon: ListOrdered, label: 'Numbered list', type: 'orderedList', apply: (e: Editor) => e.chain().focus().toggleOrderedList().run() },
-		{ icon: Bold, label: 'Bold', type: 'bold', apply: (e: Editor) => e.chain().focus().toggleBold().run() },
-		{ icon: Italic, label: 'Italic', type: 'italic', apply: (e: Editor) => e.chain().focus().toggleItalic().run() },
-		{ icon: Strikethrough, label: 'Strikethrough', type: 'strike', apply: (e: Editor) => e.chain().focus().toggleStrike().run() },
-		{ icon: Code, label: 'Inline code', type: 'code', apply: (e: Editor) => e.chain().focus().toggleCode().run() },
-		{ icon: Heading, label: 'Heading', type: 'heading', apply: (e: Editor) => e.chain().focus().toggleHeading({ level: 2 }).run() },
-		{ icon: Quote, label: 'Quote', type: 'blockquote', apply: (e: Editor) => e.chain().focus().toggleBlockquote().run() },
-		{ icon: SquareCode, label: 'Code block', type: 'codeBlock', apply: (e: Editor) => e.chain().focus().toggleCodeBlock().run() },
-	];
-	let active = $state<string[]>([]);
-	function formats(e: Editor) {
-		active = tools.filter((t) => e.isActive(t.type)).map((t) => t.type);
-	}
-
+	let formatting = $state<Formatting>();
+	let picker = $state<HTMLInputElement>();
 	let host: HTMLDivElement;
 	let editor = $state.raw<Editor>();
 	// the document as Jira has it, as far as this editor knows: saved only when the editor's differs from it
@@ -101,15 +80,30 @@
 		});
 	}
 
-	// pasted or dropped files are attached to the issue, then shown where the cursor is; text goes Tiptap's way
-	let uploading = $state(0);
-	function files(data: DataTransfer | null) {
-		const list = [...(data?.files ?? [])];
-		if (!upload || !list.length) return false;
+	// Preserve the insertion point across slow uploads and intervening edits, without replacing a later selection.
+	function files(data: FileList | null, drop?: number) {
+		const list = Array.from(data ?? []);
+		const e = editor;
+		if (!e || !upload || !list.length) return false;
+		let pos = drop ?? e.state.selection.to;
+		const map = ({ transaction }: { transaction: Transaction }) => {
+			pos = transaction.mapping.map(pos, -1);
+		};
+		e.on('transaction', map);
 		uploading++;
 		upload(list)
-			.then((nodes) => nodes.length && editor?.chain().focus().insertContent(nodes).run())
-			.finally(() => uploading--);
+			.then((nodes) => {
+				if (!nodes.length || e.isDestroyed) return;
+				const here = e.isFocused && (drop !== undefined || e.state.selection.to === pos);
+				const cursor = e.state.doc.resolve(pos);
+				// Leave somewhere to type after a picture at the end of the document.
+				if (cursor.parent.isTextblock && pos === e.state.doc.content.size - 1) nodes = [...nodes, { type: 'paragraph' }];
+				e.commands.insertContentAt(pos, nodes, { updateSelection: here });
+			})
+			.finally(() => {
+				e.off('transaction', map);
+				uploading--;
+			});
 		return true;
 	}
 
@@ -139,7 +133,7 @@
 							if (!found.length) return false;
 							if (event.key === 'ArrowDown' || event.key === 'ArrowUp') index = (index + (event.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length;
 							else if (event.key === 'Enter' || event.key === 'Tab') pick(found[index]);
-							else if (event.key === 'Escape') menu = null;
+							else if (event.key === 'Escape') {event.stopPropagation(); menu = null;}
 							else return false;
 							return true;
 						}
@@ -148,17 +142,23 @@
 			),
 			content,
 			editorProps: {
-				handleKeyDown: (_v, e) => (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && onsubmit ? (save(), onsubmit(), true) : false),
-				handlePaste: (_v, e) => files(e.clipboardData),
-				handleDrop: (_v, e) => files(e.dataTransfer)
+				handleKeyDown: (_v, e) => {
+					if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && onsubmit) {
+						if (!uploading && !formatting?.transient()) {
+							save();
+							onsubmit();
+						}
+						return true;
+					}
+					return formatting?.keydown(e) ?? false;
+				},
+				handlePaste: (_v, e) => files(e.clipboardData?.files ?? null),
+				handleDrop: (v, e) => files(e.dataTransfer?.files ?? null, v.posAtCoords({ left: e.clientX, top: e.clientY })?.pos)
 			},
-			onFocus: ({ editor: e }) => formats(e),
-			onSelectionUpdate: ({ editor: e }) => formats(e),
 			onUpdate: ({ editor: e }) => {
-				formats(e);
 				doc = e.getJSON();
 				clearTimeout(timer);
-				timer = setTimeout(save, 800);
+				timer = setTimeout(() => { if (!formatting?.transient()) save(); }, 800);
 			},
 			onBlur: save
 		});
@@ -170,7 +170,7 @@
 	$effect(() => {
 		const e = editor;
 		const next = content;
-		if (!e || e.isFocused) return;
+		if (!e || e.isFocused || untrack(() => uploading || formatting?.editing()) || JSON.stringify(e.getJSON()) !== baseline) return;
 		e.commands.setContent(next, { emitUpdate: false });
 		baseline = JSON.stringify(e.getJSON());
 	});
@@ -185,20 +185,12 @@
 
 <div class="group/editor min-w-0">
 	<div bind:this={host} class="{cls} {uploading ? 'opacity-60' : ''}" aria-busy={uploading > 0}></div>
-	<!-- Keep the selection when a pointer uses the strip. A keyboard can Tab into it. -->
-	<div role="group" aria-label="Formatting" class="sticky bottom-0 z-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border bg-card p-0.5 {onsubmit ? 'flex' : 'hidden group-focus-within/editor:flex'}">
-		{#each tools as tool (tool.type)}
-			<button
-				type="button"
-				class="grid size-control shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11 {active.includes(tool.type) ? 'bg-accent-tint text-accent' : 'text-text-muted'}"
-				title={tool.label}
-				aria-label={tool.label}
-				aria-pressed={active.includes(tool.type)}
-				onmousedown={(e) => e.preventDefault()}
-				onclick={() => editor && tool.apply(editor)}
-			><tool.icon class="size-icon-sm" /></button>
-		{/each}
-	</div>
+	{#if editor}
+		{#if upload}
+			<input bind:this={picker} type="file" multiple hidden aria-label="Insert attachments" onchange={(e) => { files(e.currentTarget.files); e.currentTarget.value = ''; }} />
+		{/if}
+		<Formatting bind:this={formatting} {editor} visible={!!onsubmit} attach={upload && (() => picker?.click())} />
+	{/if}
 </div>
 
 {#if menu && at && found.length}
@@ -206,7 +198,7 @@
 	<Popup anchor={at} class="z-50 flex max-h-72 w-60 flex-col overflow-y-auto rounded-lg border bg-card p-1 shadow-xl" role="listbox">
 		{#each found as u, i (u.id)}
 			<!-- mousedown: a click would blur the editor first and end the suggestion -->
-			<button class="flex h-control w-full shrink-0 items-center gap-2 rounded-inner px-2 text-left text-text {i === index ? 'bg-hover' : ''}" role="option" aria-selected={i === index} onmousedown={(e) => (e.preventDefault(), pick(u))} onmouseenter={() => (index = i)}>
+			<button type="button" class="flex h-control w-full shrink-0 items-center gap-2 rounded-inner px-2 text-left text-text {i === index ? 'bg-hover' : ''}" role="option" aria-selected={i === index} onmousedown={(e) => (e.preventDefault(), pick(u))} onmouseenter={() => (index = i)}>
 				<Avatar user={u} /><span class="truncate">{u.name}</span>
 			</button>
 		{/each}

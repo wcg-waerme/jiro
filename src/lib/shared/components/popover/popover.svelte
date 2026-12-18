@@ -13,6 +13,7 @@
 		class: cls = '',
 		head,
 		children,
+		onanchorscroll,
 		onclose
 	}: {
 		anchor: Box;
@@ -24,6 +25,8 @@
 		/** What stays put over a list that scrolls. */
 		head?: Snippet;
 		children: Snippet;
+		/** Reposition a live anchor instead of closing when focusing a field scrolls the parent. */
+		onanchorscroll?: () => void;
 		onclose: () => void;
 	} = $props();
 
@@ -34,7 +37,7 @@
 	/** Closes it: the sheet slides out first. */
 	export const close = () => (phone ? (open = false) : onclose());
 
-	$effect(() => (phone ? undefined : dismissOn(() => [el, owner], onclose)));
+	$effect(() => (phone ? undefined : dismissOn(() => [el, owner], onclose, onanchorscroll)));
 </script>
 
 {#if phone}

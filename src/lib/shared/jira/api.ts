@@ -32,6 +32,8 @@ export type Transition = { id: string; name: string; to: Status };
 export type Ref = { key: string; summary: string; status: Status; type: string; typeIcon?: string };
 /** A link to another issue, `label` from this issue's side ("blocks", "is blocked by"); `id`: Jira's, to remove it. */
 export type Link = { id: string; label: string; issue: Ref };
+/** A sprint not yet completed; a board's have its dates and goal. */
+export type Sprint = { id: number; name: string; state: 'active' | 'future'; start?: string; end?: string; goal?: string };
 /** A kind of link, as Jira names its two sides: "blocks" (outward) and "is blocked by" (inward). */
 export type LinkType = { id: string; name: string; outward: string; inward: string };
 /** Time tracking, in seconds: logged, the original estimate, and what is left. */
@@ -83,6 +85,8 @@ export type Issue = {
   links?: Link[];
   /** Only where the site tracks time. */
   time?: Time;
+  /** The sprint it is in, active or to come; null: none (the backlog). Only where the site has Jira Software's Sprint field. */
+  sprint?: Sprint | null;
   /** Whether I watch it, and how many do. */
   watching?: boolean;
   watchers?: number;
@@ -91,7 +95,7 @@ export type Issue = {
   /** `updated` as it was when the comments and changes above were fetched: older than `updated`, they miss the latest. */
   detailed?: string;
 };
-export type Me = { user: User; site: string; kind: Kind };
+export type Me = { user: User; site: string; kind: Kind; sessionId?: string };
 /** A board's column as Jira configures it: a name over one or more statuses. */
 export type BoardColumn = { name: string; statuses: string[] };
 /**
@@ -358,8 +362,12 @@ export class JiraError extends Error {
 
 // a tab shows one site: set once, before the first call
 let host = "";
+let sessionId: string | undefined;
 /** The site the calls go to. */
-export const useSite = (site: string) => (host = new URL(site).host);
+export function useSite(site: string, session?: string) {
+  host = new URL(site).host;
+  sessionId = session;
+}
 /** The proxy's URL of `path` under the site's /rest/: a call's, or an <img>'s. */
 export const rest = (path: string) => `/api/jira/${host}/${path}`;
 
@@ -386,10 +394,10 @@ export async function api<T = any>(
   const res = await fetch(rest(path), {
     keepalive,
     method,
-    headers:
-      body === undefined || form
-        ? undefined
-        : { "Content-Type": "application/json" },
+    headers: {
+      ...(sessionId && { "X-Jiro-Session": sessionId }),
+      ...(body !== undefined && !form && { "Content-Type": "application/json" }),
+    },
     body: payload,
   });
   if (res.status === 429) {

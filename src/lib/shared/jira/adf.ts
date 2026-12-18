@@ -13,7 +13,7 @@ export type Pm = { type: string; attrs?: Record<string, any>; content?: Pm[]; ma
  */
 export type File = { id: string; name: string; mime: string; mediaId?: string };
 /** How an opaque atom shows: a file of the issue's, a link, or text. */
-export type View = { files?: File[]; href?: string; text?: string; kind?: string };
+export type View = { files?: File[]; href?: string; text?: string; kind?: string; width?: number; caption?: string };
 
 const NODES: Record<string, string> = {
 	paragraph: 'paragraph',
@@ -39,7 +39,7 @@ const BACK_MARKS = flip(MARKS);
 const INLINE = new Set(['emoji', 'inlineCard', 'status', 'date', 'mediaInline', 'placeholder', 'inlineExtension']);
 
 /** Only web and mail links: a `javascript:` href never reaches the page. */
-const safe = (href: unknown): href is string => typeof href === 'string' && /^(https?:|mailto:)/i.test(href);
+export const safe = (href: unknown): href is string => typeof href === 'string' && /^(https?:|mailto:)/i.test(href);
 
 const text = (t: string, marks?: Mark[]): Pm => ({ type: 'text', text: t, ...(marks?.length ? { marks } : {}) });
 const para = (content: Pm[]): Pm => ({ type: 'paragraph', ...(content.length ? { content } : {}) });
@@ -51,14 +51,24 @@ const plain = (n: Adf): string =>
 /** ADF to Tiptap JSON; `files` are the issue's attachments, which the document's media are shown from. */
 export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 	// by media id (most pasted media come without a name), else by name
-	const find = (a?: Record<string, any>) => (a?.id && files.find((f) => f.mediaId === a.id)) || files.find((f) => a?.alt && f.name === a.alt);
+	function find(a?: Record<string, any>) {
+		const exact = a?.id && (files.find((f) => f.mediaId === a.id && f.name === a.alt) ?? files.find((f) => f.mediaId === a.id));
+		if (exact) return exact;
+		// Two different screenshots may share a name. Never substitute one for the other.
+		const named = files.filter((f) => a?.alt && f.name === a.alt && (!a.id || !f.mediaId));
+		return named.length === 1 ? named[0] : undefined;
+	}
 	const media = (n: Adf): File[] => (n.type === 'media' || n.type === 'mediaInline' ? [find(n.attrs)].filter((f) => !!f) : (n.content ?? []).flatMap(media));
 
 	function view(n: Adf): View {
 		const found = media(n);
-		if (found.length) return { files: found };
+		if (found.length) {
+			const caption = n.content?.find((c) => c.type === 'caption');
+			const width = n.type === 'mediaSingle' && n.attrs?.widthType !== 'pixel' ? Number(n.attrs?.width) : 0;
+			return { files: found, ...(caption && { caption: plain(caption) }), ...(width > 0 && width <= 100 && { width }) };
+		}
 		if (n.type === 'inlineCard' || n.type === 'blockCard' || n.type === 'embedCard') return safe(n.attrs?.url) ? { href: n.attrs!.url, text: n.attrs!.url } : { text: '' };
-		if (n.type === 'date') return { text: new Date(Number(n.attrs?.timestamp)).toLocaleDateString() };
+		if (n.type === 'date') return { text: new Date(Number(n.attrs?.timestamp)).toLocaleDateString(undefined, { timeZone: 'UTC' }) };
 		if (n.type === 'emoji') return { text: n.attrs?.text || n.attrs?.shortName || '' };
 		if (n.type === 'status') return { text: n.attrs?.text ?? '', kind: 'status' };
 		if (/^media/.test(n.type)) return { text: n.attrs?.alt ?? 'attachment', kind: 'missing' };
@@ -70,8 +80,8 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 		const out: Mark[] = [];
 		const other: Mark[] = [];
 		for (const m of ms) {
-			const type = MARKS[m.type];
-			if (type === 'link' && safe(m.attrs?.href)) out.push({ type, attrs: { href: m.attrs!.href } });
+			const type = Object.hasOwn(MARKS, m.type) ? MARKS[m.type] : undefined;
+			if (type === 'link' && safe(m.attrs?.href)) out.push({ type, attrs: { href: m.attrs!.href, ...carry(m, 'href') } });
 			else if (type && type !== 'link') out.push({ type });
 			else other.push(m); // text colour, sub/superscript, annotations, a link Jiro won't render
 		}
@@ -86,14 +96,18 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 			case 'hardBreak':
 				return [{ type: 'hardBreak' }];
 			case 'mention':
-				return [{ type: 'mention', attrs: { id: n.attrs?.id, label: String(n.attrs?.text ?? '').replace(/^@/, '') || null } }];
+				return [{ type: 'mention', attrs: { ...carry(n, 'id', 'text'), id: n.attrs?.id, label: String(n.attrs?.text ?? '').replace(/^@/, '') || null } }];
 			default:
 				return [opaque(n, true)];
 		}
 	}
 
-	// block marks (alignment, indentation) kept in `adf`
-	const extra = (n: Adf) => (n.marks?.length ? { adf: { marks: n.marks } } : {});
+	// Preserve Jira attributes the editor does not own (e.g. localId) and alignment/indentation marks.
+	function carry(n: Adf, ...handled: string[]) {
+		const attrs = Object.fromEntries(Object.entries(n.attrs ?? {}).filter(([k]) => !handled.includes(k)));
+		const adf = { ...(Object.keys(attrs).length && { attrs }), ...(n.marks?.length && { marks: n.marks }) };
+		return Object.keys(adf).length ? { adf } : {};
+	}
 
 	// a task list's item, its id kept: ADF's holds inline content, Tiptap's a paragraph
 	const task = (content: Pm[], checked: boolean, localId?: string): Pm => ({ type: 'taskItem', attrs: { checked, adf: localId ? { localId } : null }, content });
@@ -102,12 +116,12 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 		const kids = () => (n.content ?? []).flatMap(block);
 		switch (n.type) {
 			case 'paragraph':
-				return [{ ...para((n.content ?? []).flatMap(inline)), ...(n.marks?.length ? { attrs: extra(n) } : {}) }];
+				return [{ ...para((n.content ?? []).flatMap(inline)), ...(n.marks?.length || n.attrs ? { attrs: carry(n) } : {}) }];
 			case 'heading':
-				return [{ type: 'heading', attrs: { level: Math.min(6, Math.max(1, n.attrs?.level ?? 1)), ...extra(n) }, content: (n.content ?? []).flatMap(inline) }];
+				return [{ type: 'heading', attrs: { level: Math.min(6, Math.max(1, n.attrs?.level ?? 1)), ...carry(n, 'level') }, content: (n.content ?? []).flatMap(inline) }];
 			case 'bulletList':
 			case 'blockquote':
-				return [{ type: NODES[n.type], content: kids() }];
+				return [{ type: NODES[n.type], attrs: carry(n), content: kids() }];
 			case 'panel': {
 				const { panelType = 'info', ...rest } = n.attrs ?? {};
 				const content = kids();
@@ -131,16 +145,16 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 			case 'listItem': {
 				// a list item opens with a paragraph in Tiptap; ADF lets it open with a code block or a media
 				const content = kids();
-				return [{ type: 'listItem', content: content[0]?.type === 'paragraph' ? content : [para([]), ...content] }];
+				return [{ type: 'listItem', attrs: carry(n), content: content[0]?.type === 'paragraph' ? content : [para([]), ...content] }];
 			}
 			case 'orderedList':
-				return [{ type: 'orderedList', attrs: { start: n.attrs?.order ?? 1 }, content: kids() }];
+				return [{ type: 'orderedList', attrs: { ...carry(n, 'order'), start: n.attrs?.order ?? 1 }, content: kids() }];
 			case 'codeBlock':
-				return [{ type: 'codeBlock', attrs: { language: n.attrs?.language ?? null }, content: (n.content ?? []).filter((t) => t.text).map((t) => text(t.text!)) }];
+				return [{ type: 'codeBlock', attrs: { ...carry(n, 'language'), language: n.attrs?.language ?? null }, content: (n.content ?? []).filter((t) => t.text).map((t) => text(t.text!)) }];
 			case 'rule':
-				return [{ type: 'horizontalRule' }];
+				return [{ type: 'horizontalRule', attrs: carry(n) }];
 			case 'table':
-				return [{ type: 'table', attrs: { adf: n.attrs ?? null }, content: (n.content ?? []).map((row) => ({ type: 'tableRow', content: (row.content ?? []).map(cell) })) }];
+				return [{ type: 'table', attrs: { adf: n.attrs ?? null }, content: (n.content ?? []).map((row) => ({ type: 'tableRow', attrs: carry(row), content: (row.content ?? []).map(cell) })) }];
 			default:
 				// a stray inline node at block level is wrapped; anything else is one opaque block
 				return INLINE.has(n.type) ? [para([opaque(n, true)])] : [opaque(n, false)];
@@ -160,7 +174,11 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 /** Tiptap JSON to ADF; null for an empty document (Jira's "no description"). */
 export function toAdf(doc: Pm): Adf | null {
 	function marks(ms: Mark[] = []): Mark[] | undefined {
-		let out = ms.flatMap((m): Mark[] => (m.type === 'adfMarks' ? (m.attrs?.marks ?? []) : !BACK_MARKS[m.type] ? [] : m.type === 'link' ? [{ type: 'link', attrs: { href: m.attrs?.href } }] : [{ type: BACK_MARKS[m.type] }]));
+		let out = ms.flatMap((m): Mark[] => {
+			if (m.type === 'adfMarks') return m.attrs?.marks ?? [];
+			if (m.type === 'link') return safe(m.attrs?.href) ? [{ type: 'link', attrs: { ...m.attrs?.adf?.attrs, href: m.attrs.href } }] : [];
+			return Object.hasOwn(BACK_MARKS, m.type) ? [{ type: BACK_MARKS[m.type] }] : [];
+		});
 		// ADF lets code combine with a link only: Jira refuses bold code
 		if (out.some((m) => m.type === 'code')) out = out.filter((m) => m.type === 'code' || m.type === 'link');
 		return out.length ? out : undefined;
@@ -191,7 +209,7 @@ export function toAdf(doc: Pm): Adf | null {
 		const type = BACK_NODES[n.type];
 		if (!type) return null;
 		if (type === 'text') return n.text ? { type, text: n.text, ...(marks(n.marks) ? { marks: marks(n.marks) } : {}) } : null;
-		if (type === 'mention') return { type, attrs: { id: n.attrs?.id, text: `@${n.attrs?.label ?? ''}` } };
+		if (type === 'mention') return { type, attrs: { ...n.attrs?.adf?.attrs, id: n.attrs?.id, text: `@${n.attrs?.label ?? ''}` } };
 		const out: Adf = { type };
 		if (type === 'heading') out.attrs = { level: n.attrs?.level ?? 1 };
 		if (type === 'orderedList' && (n.attrs?.start ?? 1) !== 1) out.attrs = { order: n.attrs!.start };
@@ -201,7 +219,10 @@ export function toAdf(doc: Pm): Adf | null {
 			const a = { ...n.attrs?.adf, ...(n.attrs?.colspan > 1 && { colspan: n.attrs!.colspan }), ...(n.attrs?.rowspan > 1 && { rowspan: n.attrs!.rowspan }), ...(n.attrs?.colwidth && { colwidth: n.attrs!.colwidth }) };
 			if (Object.keys(a).length) out.attrs = a;
 		}
-		if ((type === 'paragraph' || type === 'heading') && n.attrs?.adf?.marks) out.marks = n.attrs.adf.marks;
+		if (type !== 'table' && type !== 'tableHeader' && type !== 'tableCell') {
+			if (n.attrs?.adf?.attrs) out.attrs = { ...n.attrs.adf.attrs, ...out.attrs };
+			if (n.attrs?.adf?.marks) out.marks = n.attrs.adf.marks;
+		}
 		let content = (n.content ?? []).map(node).filter((c): c is Adf => !!c);
 		// the empty paragraph Tiptap needs before a list item's code block or media is not Jira's
 		if (type === 'listItem' && content.length > 1 && content[0].type === 'paragraph' && !content[0].content) content = content.slice(1);

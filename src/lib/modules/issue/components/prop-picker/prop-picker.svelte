@@ -4,7 +4,7 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { assign, each, editable, issues, moveToStatus, people, prioritize, searchPeople, setLabels, transitionsOf } from '#lib/modules/issue/model/index.ts';
+	import { assign, each, editable, issues, moveAllToStatus, people, prioritize, searchPeople, setLabels, transitionsOf } from '#lib/modules/issue/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
@@ -34,7 +34,10 @@
 	});
 
 	/** Does it to each; one notice of what Jira refused. */
-	const run = (fn: (key: string) => Promise<unknown>) => each([...keys], fn).then((failed) => failed && onerror(new Error(failed)));
+	const report = (failed: string) => {
+		if (failed) onerror(new Error(failed));
+	};
+	const run = (fn: (key: string) => Promise<unknown>) => each([...keys], fn).then(report, onerror);
 
 	// a label is on when every one of them has it
 	const labels = $derived([...new Set(Object.values($issues).flatMap((i) => i.labels))].sort());
@@ -56,7 +59,7 @@
 		current={same((i) => i.status.id)}
 		options={(statuses ?? []).map((s) => ({ id: s.id, label: s.name, value: s }))}
 		placeholder={statuses ? `Move${many} to…` : 'Loading statuses…'}
-		onpick={(s: Status) => run((k) => ($issues[k]?.status.name === s.name ? Promise.resolve() : moveToStatus(k, s.name)))}
+		onpick={(s: Status) => moveAllToStatus([...keys], s.name).then(report, onerror)}
 		{onclose}
 	>
 		{#snippet icon(s: Status)}<StatusIcon cat={s.cat} name={s.name} />{/snippet}

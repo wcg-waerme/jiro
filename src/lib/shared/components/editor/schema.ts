@@ -24,7 +24,11 @@ function file(f: File): DOMOutputSpec {
 /** How an opaque atom shows (`view`, made by toPm). Its `adf` is what goes back to Jira. */
 function show(v: View | null, inline: boolean): DOMOutputSpec {
 	const tag = inline ? 'span' : 'div';
-	if (v?.files?.length) return [tag, { class: 'adf-files', contenteditable: 'false' }, ...v.files.map(file)];
+	if (v?.files?.length) {
+		const files = v.files.map(file);
+		if (v.caption) files.push(['span', { class: 'adf-caption' }, v.caption]);
+		return [tag, { class: 'adf-files', contenteditable: 'false', ...(v.width && { style: 'width: ' + v.width + '%' }) }, ...files];
+	}
 	if (v?.href) return ['a', { href: v.href, target: '_blank', rel: 'noreferrer' }, v.text || v.href];
 	return [tag, { class: `adf-opaque adf-${v?.kind ?? 'text'}`, contenteditable: 'false', title: inline ? null : 'Edit this in Jira' }, v?.text || (v?.kind ?? '')];
 }
@@ -54,8 +58,10 @@ const AdfMarks = Mark.create({
 /** Keeps the ADF extras Tiptap has no use for (a table's layout, a cell's background, a paragraph's alignment). */
 const AdfAttrs = Extension.create({
 	name: 'adfAttrs',
-	addGlobalAttributes: () => [{ types: ['table', 'tableCell', 'tableHeader', 'paragraph', 'heading'], attributes: { adf: { default: null, rendered: false } } },
-		{ types: ['taskList', 'taskItem'], attributes: { adf: { default: null, rendered: false, keepOnSplit: false } } }]
+	addGlobalAttributes: () => [{
+		types: ['table', 'tableRow', 'tableCell', 'tableHeader', 'link', 'mention', 'paragraph', 'heading', 'blockquote', 'bulletList', 'listItem', 'orderedList', 'codeBlock', 'horizontalRule', 'taskList', 'taskItem'],
+		attributes: { adf: { default: null, rendered: false, keepOnSplit: false } }
+	}]
 });
 
 /** Jira's panel (info, note, warning, error, success): its blocks, edited as any; its type and colour kept. */
@@ -110,7 +116,7 @@ export type Person = { id: string; label: string };
 /** `people`: the `@` suggestion's search and menu; without it mentions show but can't be typed. */
 export const extensions = (placeholder = '', people?: Partial<SuggestionOptions<Person>>) => [
 	StarterKit.configure({ link: { autolink: true, openOnClick: false, defaultProtocol: 'https' }, trailingNode: false }),
-	TableKit.configure({ table: { resizable: false } }),
+	TableKit.configure({ table: { renderWrapper: true } }),
 	TaskList,
 	// the editor's own view of an item names its type too, as the static HTML of a comment does: the CSS finds both
 	// Jira's task items hold inline text and subtasks. Don't offer block transforms we cannot serialize.

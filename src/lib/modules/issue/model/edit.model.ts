@@ -1,12 +1,13 @@
 // Changes to issues: shown at once, sent to Jira (or queued), put back when Jira refuses; and creating issues.
 import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { api, attachment, dur, JiraError, type Attachment, type Comment, type Issue, type Item, type Link, type LinkType, type Ref, type Rich, type Transition, type User } from '#lib/shared/jira/api.ts';
+import { api, attachment, dur, JiraError, type Attachment, type Comment, type Issue, type Item, type Link, type LinkType, type Ref, type Rich, type Sprint, type Transition, type User } from '#lib/shared/jira/api.ts';
 import { change, editor, rebuild, type Change, type Opt } from '#lib/shared/jira/fields.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { editable, editableOf, issues, mediaIdOf, open, path, put, type Editable } from './issue.model.ts';
+import { editable, editableOf, issues, mediaIdOf, open, path, put, sprintChange, sprintField, type Editable } from './issue.model.ts';
 import type { Group, Grouping } from './grouping.ts';
-import { send } from './queue.model.ts';
+import { queue, send } from './queue.model.ts';
+import { sprints } from '#lib/modules/views/model/sprints.model.ts';
 
 /**
  * The change that takes another back, as data: it outlives a reload (kept in SQLite). An issue's old value by what it
@@ -22,6 +23,7 @@ export type Step =
 	| { do: 'status'; key: string; id: string; name: string }
 	| { do: 'estimate'; key: string; seconds: number }
 	| { do: 'watch'; key: string; on: boolean }
+	| { do: 'sprint'; key: string; sprint: Sprint | null }
 	| { do: 'unlink'; key: string; other: string; label: string }
 	| { do: 'link'; key: string; label: string; issue: Ref }
 	| { do: 'all'; steps: Step[] };
@@ -79,6 +81,8 @@ async function apply(s: Step): Promise<unknown> {
 			return estimate(s.key, s.seconds);
 		case 'watch':
 			return watch(s.key, s.on);
+		case 'sprint':
+			return toSprint(s.key, s.sprint);
 		case 'unlink': {
 			// Jira's id came with the issue fetched again after linking
 			if (!issues.get()[s.key]?.links) await open(s.key);
@@ -142,11 +146,27 @@ async function choice(key: string, field: string, name: string | null) {
  */
 export type Asking = { key: string; to: string; fields: Array<[string, Editable]>; answer: (fields: Record<string, unknown> | null) => void };
 export const asking = atom<Asking | null>(null);
-// one form at a time. ponytail: a move of many issues asks for each; give the rest the first answer if that bites
-let asked: Promise<unknown> = Promise.resolve();
-function ask(a: Omit<Asking, 'answer'>) {
+// Only one form can be open. A bulk move owns its answers, including cancellations, across all four-worker rounds.
+// Standalone transitions can share an open form, but never an answer from an earlier action.
+type Answers = Map<string, Promise<Record<string, unknown> | null>>;
+type Move = { answers: Answers; cancelled: number };
+let asked = Promise.resolve();
+const waiting: Answers = new Map();
+function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
+	const project = issues.get()[a.key].project?.key || a.key.replace(/-\d+$/, '');
+	const fields = [...a.fields].sort(([x], [y]) => x.localeCompare(y)).map(([id, f]) => [
+		id, f.name, f.schema, f.required, f.options?.map(({ id, name }) => [id, name]).sort(([x], [y]) => x.localeCompare(y))
+	]);
+	const same = JSON.stringify([project, target, a.to, fields]);
+	const answers = move?.answers ?? waiting;
+	const previous = answers.get(same);
+	if (previous) return previous;
 	const next = asked.then(() => new Promise<Record<string, unknown> | null>((answer) => asking.set({ ...a, answer: (v) => (asking.set(null), answer(v)) })));
-	asked = next;
+	answers.set(same, next);
+	const done = () => {
+		if (!move) waiting.delete(same);
+	};
+	asked = next.then(done, done);
 	return next;
 }
 
@@ -173,7 +193,7 @@ async function wanted(key: string, t: Transition, e: unknown): Promise<Array<[st
  * Moves the issue to the transition's status at once, then tells Jira; Jira's refusal puts it back and throws. One that
  * wants the transition's screen filled is asked of the user (`asking`), and the move made again with the answer.
  */
-export async function transition(key: string, t: Transition, fields?: Record<string, unknown>): Promise<void> {
+export async function transition(key: string, t: Transition, fields?: Record<string, unknown>, move?: Move): Promise<void> {
 	const before = issues.get()[key];
 	const label = `Moving to ${t.to.name}`;
 	put({ ...before, status: t.to, transitions: undefined });
@@ -185,8 +205,10 @@ export async function transition(key: string, t: Transition, fields?: Record<str
 		put(before);
 		const want = fields ? [] : await wanted(key, t, e);
 		if (!want.length) throw e;
-		const filled = await ask({ key, to: t.to.name, fields: want });
-		return filled ? transition(key, t, filled) : undefined;
+		const filled = await ask({ key, to: t.to.name, fields: want }, t.to.id, move);
+		if (filled) return transition(key, t, filled);
+		if (move) move.cancelled++;
+		return;
 	}
 	await open(key, true);
 }
@@ -219,6 +241,7 @@ export async function moveToGroup(key: string, by: Grouping, g: Group) {
 		if (!t) throw new Error(`${key} can’t go from ${i.status.name} to ${g.label}`);
 		return transition(key, t);
 	}
+	if (by === 'sprint') return toSprint(key, g.sprint ?? null);
 	if (by === 'assignee') return assign(key, g.id === '-' ? null : g.issues[0].assignee);
 	if (by === 'priority' || by === 'type') {
 		const field = by === 'priority' ? 'priority' : 'issuetype';
@@ -269,18 +292,32 @@ export function setLabels(key: string, labels: string[]): Promise<void> {
  */
 export function setField(key: string, id: string, name: string, c: Change): Promise<void> {
 	const i = was(key);
+	if (id === sprintField.get()) {
+		const target = Object.values(sprints.get()).flat().find((s) => s.id === c.body);
+		const local = c.body == null || target ? sprintChange(i, target ?? null) : { props: { ...i.props, [id]: { name, items: c.items } } };
+		return edit(key, local, { fields: { [id]: c.body } }, `Changing ${name}`, false, { do: 'sprint', key, sprint: i.sprint ?? null }).then(() => {
+			// A JQL suggestion from a different board has no state. Read it back instead of guessing.
+			if (!target && c.body != null && !queue.get().some((w) => w.key === key)) return open(key, true);
+		});
+	}
 	const old = i.props?.[id]?.items ?? [];
 	const { [id]: _, ...rest } = i.props ?? {};
 	return edit(key, { props: c.items.length ? { ...rest, [id]: { name, items: c.items } } : rest }, { fields: { [id]: c.body } }, `Changing ${name}`, false, { do: 'field', key, id, name, items: old });
 }
 
 /** Shows the comment at once, marked pending, until Jira has it (queued: until it is sent). */
-export async function comment(key: string, body: Rich) {
+export async function comment(key: string, body: Rich, queued?: () => void) {
 	const pending: Comment = { id: `pending-${Date.now()}`, author: me.get()!.user, body, created: new Date().toISOString(), pending: true };
-	const i = issues.get()[key];
-	put({ ...i, comments: [...(i.comments ?? []), pending] });
+	const show = () => {
+		queued?.();
+		const i = issues.get()[key];
+		if (i) put({ ...i, comments: [...(i.comments ?? []), pending] });
+	};
+	const cloud = me.get()!.kind === 'cloud';
+	// Once the composer shows a pending Cloud comment, reloading must be safe.
+	if (!cloud) show();
 	try {
-		if (!(await send(key, 'POST', `${path(key, true)}/comment`, { body }, 'Commenting'))) return;
+		if (!(await send(key, 'POST', `${path(key, true)}/comment`, { body }, 'Commenting', cloud ? show : undefined))) return;
 	} catch (e) {
 		const now = issues.get()[key];
 		put({ ...now, comments: now.comments?.filter((c) => c.id !== pending.id) });
@@ -418,11 +455,38 @@ export async function watch(key: string, on: boolean) {
 	}
 }
 
+/** Moves the issue to a sprint (only its own: Jira takes it out of the open one it was in), or to the backlog: null. */
+export async function toSprint(key: string, s: Sprint | null) {
+	const before = issues.get()[key];
+	const old = before.sprint ?? null;
+	if (old?.id === s?.id) return;
+	put({ ...before, ...sprintChange(before, s) });
+	const label = s ? `Moving to ${s.name}` : 'Moving to the backlog';
+	const forget = remember(key, label, { do: 'sprint', key, sprint: old });
+	try {
+		await send(key, 'POST', s ? `agile/1.0/sprint/${s.id}/issue` : 'agile/1.0/backlog/issue', { issues: [key] }, label);
+	} catch (e) {
+		forget();
+		put({ ...issues.get()[key], ...sprintChange(issues.get()[key], old) });
+		throw e;
+	}
+}
+
 /** Moves the issue to the status called `name`, by the transition its workflow has into it. */
-export async function moveToStatus(key: string, name: string) {
+export async function moveToStatus(key: string, name: string, move?: Move) {
 	const t = (await transitionsOf(key)).find((t) => t.to.name === name);
 	if (!t) throw new Error(`${key} can’t go to ${name}`);
-	await transition(key, t);
+	await transition(key, t, undefined, move);
+}
+
+/** Move the marked issues together. Report cancellations separately from changes refused by Jira. */
+export async function moveAllToStatus(keys: string[], name: string): Promise<string> {
+	const move: Move = { answers: new Map(), cancelled: 0 };
+	const failed = await each(keys, async (key) => {
+		if (issues.get()[key]?.status.name !== name) await moveToStatus(key, name, move);
+	});
+	const cancelled = move.cancelled ? `${move.cancelled} of ${keys.length} cancelled` : '';
+	return [failed, cancelled].filter(Boolean).join(' · ');
 }
 
 /**

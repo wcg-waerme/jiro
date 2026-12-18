@@ -34,10 +34,22 @@ async function migrate(sql: Database) {
 	await sql.exec`PRAGMA user_version = 2`;
 }
 
-// a tab shows one site: every read and write below is that site's rows
+// Only the active login is indexed by host. A stale tab cannot overwrite another user's queue or cache.
+type Account = { site: string; user: { id: string } };
+const scope = (a: Account) => JSON.stringify([a.site, a.user.id]);
 let site = '';
-/** The site whose rows are read and written; set before anything else. */
-export const use = (s: string) => (site = s);
+export async function use(account: Account) {
+	site = scope(account);
+	const sql = await database();
+	if (!sql) return;
+	// Migrate the original host-only cache once, to its recorded owner.
+	const key = account.site;
+	await sql.transaction(async (tx) => {
+		await tx.exec`UPDATE OR IGNORE kv SET site = ${site} WHERE site = ${key} AND key != 'me'`;
+		await tx.exec`UPDATE OR IGNORE issues SET site = ${site} WHERE site = ${key}`;
+		await tx.exec`UPDATE OR IGNORE lists SET site = ${site} WHERE site = ${key}`;
+	});
+}
 
 // one statement for any number of issues: one message to the worker
 const upsert = (sql: Database, issues: Array<{ key: string }>) =>
@@ -77,12 +89,45 @@ export async function everySite<T>(key: string): Promise<T[]> {
 	const rows = sql ? await sql.select<{ value: string }>`SELECT value FROM kv WHERE key = ${key}`.catch(() => []) : [];
 	return rows.map((r) => JSON.parse(r.value));
 }
+// The caller holds the cross-tab queue lock. A failed read must never be treated as an empty queue.
+export async function writeQueue(entries: unknown[]) {
+	const sql = await database();
+	if (sql) await sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, 'queue', ${JSON.stringify(entries)})`;
+}
+
+export async function readQueue<T>(): Promise<T[] | undefined> {
+	const sql = await database();
+	if (!sql) return;
+	const [row] = await sql.select<{ value: string }>`SELECT value FROM kv WHERE site = ${site} AND key = 'queue'`;
+	return row ? JSON.parse(row.value) : [];
+}
 export const set = (key: string, value: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`);
 export const putIssues = (issues: Array<{ key: string }>) => run((sql) => upsert(sql, issues));
 export const dropIssues = (keys: string[]) => run((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
 export const putList = (view: string, list: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
 /** Issues and lists only: an Issue that gained fields since they were kept. */
 export const clearIssues = () => run((sql) => sql.transaction(async (tx) => (await tx.exec`DELETE FROM issues WHERE site = ${site}`, await tx.exec`DELETE FROM lists WHERE site = ${site}`)));
-/** All of the site's rows: signed out of it. */
-export const clear = () =>
-	run((sql) => sql.transaction(async (tx) => (await tx.exec`DELETE FROM kv WHERE site = ${site}`, await tx.exec`DELETE FROM issues WHERE site = ${site}`, await tx.exec`DELETE FROM lists WHERE site = ${site}`)));
+// When the user changes, keep the old account's unsent work only. Its queue stays in its own scope
+// even if the next user signs out before the original account returns.
+export async function login(next: Account, previous?: Account) {
+	if (previous && previous.user.id !== next.user.id) await use(previous);
+	const sql = await database();
+	if (!sql) throw new Error('Could not open local storage. Check your browser settings and try again.');
+	await sql.transaction(async (tx) => {
+		if (previous && previous.user.id !== next.user.id) {
+			await tx.exec`DELETE FROM kv WHERE site = ${scope(previous)} AND key != 'queue'`;
+			await tx.exec`DELETE FROM issues WHERE site = ${scope(previous)}`;
+			await tx.exec`DELETE FROM lists WHERE site = ${scope(previous)}`;
+		}
+		await tx.exec`INSERT OR REPLACE INTO kv VALUES (${next.site}, 'me', ${JSON.stringify(next)})`;
+	});
+}
+
+/** Sign-out clears only this account's cache. */
+export const clear = (account: Account) =>
+	run((sql) => sql.transaction(async (tx) => {
+		await tx.exec`DELETE FROM kv WHERE site = ${account.site} AND key = 'me' AND json_extract(value, '$.user.id') = ${account.user.id}`;
+		await tx.exec`DELETE FROM kv WHERE site = ${site}`;
+		await tx.exec`DELETE FROM issues WHERE site = ${site}`;
+		await tx.exec`DELETE FROM lists WHERE site = ${site}`;
+	}));
