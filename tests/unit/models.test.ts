@@ -2,6 +2,8 @@
 // database here (db.ts), so the cache writes do nothing.
 import { expect, test } from 'bun:test';
 import { change } from '#lib/shared/jira/fields.ts';
+import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
+import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
 import { api, JiraError, normalize, useSite } from '#lib/shared/jira/api.ts';
 import { asking, assign, attach, comment, create, flush, issues, moveAllToStatus, notice, open, prioritize, queue, setField, setLabels, transition } from '#lib/modules/issue/model/index.ts';
 import { BUILTIN, chooseField, fieldsFor, lists, rank, ranked, reviewerField, startField, sync } from '#lib/modules/views/model/index.ts';
@@ -153,6 +155,7 @@ test('offline: writes queue and keep showing; back online they go in order, a re
 test('attach: the files go as a form; each comes back with its media id from the redirect', async () => {
 	let form: FormData | undefined;
 	jiraSays = (method, url, body) => {
+		if (url.endsWith('A-1?fields=project')) return ok(raw('A-1', 'now'));
 		if (url.endsWith('/attachments')) return (form = body), ok([{ id: 7, filename: 'a.png', mimeType: 'image/png', size: 3 }]);
 		if (url.includes('/attachment/content/7')) return new Response('x', { headers: { 'X-Jira-Location': 'https://api.media.atlassian.com/file/3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6/binary?token=t' } });
 	};
@@ -469,5 +472,146 @@ test('bulk transition screens omit optional edits and require a separate text an
 	} finally {
 		stop();
 		jiraSays = undefined;
+	}
+});
+
+const workflow = { id: '90', hasScreen: true, name: 'Close', to: { id: '9', name: 'Done', cat: 'done' as const } };
+const account = { user: { id: 'agent', name: 'Agent' }, site: 'https://workflow.invalid', kind: 'cloud' as const };
+function workflowScreen(service = true, required = true) {
+	me.set(account);
+	const issue = raw('A-91', 'now');
+	if (service) issue.fields.project.projectTypeKey = 'service_desk';
+	issues.set({ [issue.key]: normalize(issue) });
+	const state = {
+		agent: true, loseResponse: false, needsReason: false, issue,
+		writes: [] as unknown[], read: () => draftsFor(account.site, account.user.id)!.get(),
+		close() {
+			jiraSays = undefined;
+			forgetDrafts(account.site, account.user.id);
+		}
+	};
+	jiraSays = (method, url, body) => {
+		if (url.includes('transitionId=')) return Response.json({ transitions: [{ id: workflow.id, fields: {
+			comment: { name: 'Reason', required, operations: ['add'] },
+			customfield_55: { name: 'Next review', required: true, schema: { type: 'date' } }
+		} }] });
+		if (url.includes('mypermissions?')) return Response.json({ permissions: {
+			SERVICEDESK_AGENT: { havePermission: state.agent }, ADD_COMMENTS: { havePermission: true }
+		} });
+		if (url.endsWith('request/A-91')) return Response.json({ issueKey: issue.key, serviceDeskId: '4' });
+		if (url.includes('/issue/A-91?')) return Response.json({ ...issue, names: {}, schema: {} });
+		if (method === 'POST') {
+			state.writes.push(body);
+			if (state.loseResponse) throw new TypeError('Network interrupted');
+			if (url.endsWith('request/A-91/comment')) return Response.json({ id: 'c1', public: body.public });
+			if (state.needsReason && !body.update) return Response.json({ errors: { comment: 'Please explain.' } }, { status: 400 });
+			return new Response(null, { status: 204 });
+		}
+	};
+	return state;
+}
+
+const review = { customfield_55: '2027-01-21' };
+test('an optional internal note uses JSM only after the move, never the transition comment field', async () => {
+	const state = workflowScreen(true, false);
+	try {
+		const moving = transition('A-91', workflow);
+		await until(() => !!asking.get());
+		asking.get()!.answer(review, { audience: 'internal', text: 'Confidential' });
+		await moving;
+		expect(state.writes).toEqual([{ transition: { id: '90' }, fields: review }, { public: false, body: 'Confidential' }]);
+		expect(updateLocks.get()).toBe(0);
+	} finally { state.close(); }
+});
+
+test('the model blocks a required private workflow comment and raw comment fields before any write', async () => {
+	const state = workflowScreen();
+	try {
+		const moving = transition('A-91', workflow);
+		await until(() => !!asking.get());
+		asking.get()!.answer(review, { audience: 'internal', text: 'Confidential' });
+		await expect(moving).rejects.toThrow('internal note in Jira');
+		await expect(transition('A-91', workflow, { comment: 'Confidential' })).rejects.toThrow('workflow comment');
+		expect(state.writes).toEqual([]);
+	} finally { state.close(); }
+});
+
+test('a public workflow reply rechecks agent rights and never replays an unconfirmed transition', async () => {
+	const state = workflowScreen();
+	try {
+		const move = async (agent: boolean, text: string) => {
+			const moving = transition('A-91', workflow);
+			await until(() => !!asking.get());
+			expect(asking.get()?.comment?.required).toBe(true);
+			state.agent = agent;
+			asking.get()!.answer(review, { audience: 'public', text });
+			await moving;
+		};
+		await expect(move(false, 'First')).rejects.toThrow('Nothing was sent');
+		expect(state.writes).toEqual([]);
+		state.agent = true;
+		state.loseResponse = true;
+		await expect(move(true, 'Second')).rejects.toThrow('Check the issue');
+		expect(state.writes).toEqual([{
+			transition: { id: '90' }, fields: review, update: { comment: [{ add: { body: 'Second' } }] }
+		}]);
+		expect(state.read()).toEqual({ 'A-91:jsm:public': 'Second\nFirst' });
+		expect(issues.get()['A-91'].status.id).toBe('1');
+		expect(queue.get()).toEqual([]);
+		expect(updateLocks.get()).toBe(0);
+	} finally { state.close(); }
+});
+
+test('an ordinary workflow validator can request a comment without discarding already completed fields', async () => {
+	const state = workflowScreen(false, false);
+	state.needsReason = true;
+	try {
+		const moving = transition('A-91', workflow);
+		await until(() => !!asking.get());
+		asking.get()!.answer(review);
+		await until(() => !!asking.get());
+		expect(asking.get()?.fields).toEqual([]);
+		expect(asking.get()?.comment?.required).toBe(true);
+		expect(asking.get()?.refusal).toBe('Please explain.');
+		asking.get()!.answer({}, { audience: 'ordinary', text: 'Reviewed' });
+		await moving;
+		expect(state.writes).toEqual([{ transition: { id: '90' }, fields: review }, {
+			transition: { id: '90' }, fields: review, update: { comment: [{ add: { body: 'Reviewed' } }] }
+		}]);
+	} finally { state.close(); }
+});
+
+test('moving an issue to a service project invalidates its open ordinary comment form', async () => {
+	const state = workflowScreen(false);
+	try {
+		const moving = transition('A-91', workflow);
+		await until(() => !!asking.get());
+		state.issue.fields.project.projectTypeKey = 'service_desk';
+		asking.get()!.answer(review, { audience: 'ordinary', text: 'Do not publish to customers' });
+		await expect(moving).rejects.toThrow('Nothing was sent');
+		expect(state.writes).toEqual([]);
+		expect(state.read()).toEqual({ 'A-91': {
+			type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Do not publish to customers' }] }]
+		} });
+	} finally { state.close(); }
+});
+
+test('bulk moves cannot publish a required comment on behalf of several requests', async () => {
+	const state = workflowScreen();
+	const keys = ['A-91', 'A-92'];
+	issues.set(Object.fromEntries(keys.map((key) => [key, { ...normalize(state.issue), key, transitions: [workflow] }])));
+	const missing: string[][] = [];
+	const stop = asking.listen((q) => {
+		if (!q) return;
+		missing.push(q.missing);
+		queueMicrotask(() => q.answer(null));
+	});
+	try {
+		expect(await moveAllToStatus(keys, 'Done')).toContain('2 of 2 cancelled');
+		expect(missing).toEqual([['Reason'], ['Reason']]);
+		expect(state.writes).toEqual([]);
+	} finally {
+		stop();
+		state.close();
 	}
 });

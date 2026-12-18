@@ -60,7 +60,7 @@
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
 	import { WebLinks } from '#lib/modules/issue/components/web-links/index.ts';
 	import { RequestComposer } from '#lib/modules/issue/components/request-composer/index.ts';
-	import { projectKind, requestAccess, requestAudiences, sameSession, type RequestAccess, type RequestAudience } from '#lib/modules/issue/model/index.ts';
+	import { projectKind, requestAccess, requestAudiences, sameSession, sendCustomerDocument, type RequestAccess, type RequestAudience } from '#lib/modules/issue/model/index.ts';
 
 	let {
 		issue,
@@ -330,25 +330,34 @@
 
 	// one of my comments edited in place: its document (Cloud) or wiki markup (Server/DC) while it is
 	// ponytail: only my own comments; Jira lets admins edit anyone's, ask Jira's permissions if that's wanted
-	const mine = (c: Comment) => ordinary && !c.pending && !!c.author && c.author.id === $me?.user.id;
-	let editing = $state<{ id: string; doc?: Pm; initial: Pm; draft: string } | null>(null);
+	const mine = (c: Comment) => !c.pending && !!c.author && c.author.id === $me?.user.id;
+	const editableReply = (c: Comment) => !ordinary && rich && access === 'agent' && mine(c) &&
+		audienceOf(c) === 'public' && typeof c.body === 'object' && c.body?.type === 'doc';
+	let editing = $state<{ id: string; doc?: Pm; initial: Pm; draft: string; customer?: Adf } | null>(null);
 	let editUploads = $state(0);
 	let savingEdit = $state(false);
 	function startEdit(c: Comment) {
-		editing = { id: c.id, initial: toPm(typeof c.body === 'string' ? null : c.body, issue.attachments), draft: text(c.body) };
+		if (!mine(c) || (!ordinary && !editableReply(c))) return;
+		const customer = !ordinary && c.body && typeof c.body !== 'string' ? c.body : undefined;
+		editing = { id: c.id, customer, initial: toPm(typeof c.body === 'string' ? null : c.body, issue.attachments), draft: text(c.body) };
 	}
 	// a long comment folds to its first 12rem, a short one (under 16rem) never: unfolding it would save little scrolling
 	const heights = $state<Record<string, number>>({});
 	const unfolded = $state<Record<string, boolean>>({});
 	const long = (id: string) => (heights[id] ?? 0) > 16 * rem();
 	async function saveEdit() {
-		if (!ordinary || !editing || editUploads || savingEdit) return;
+		if (!editing || editUploads || savingEdit) return;
 		const body: Rich = rich ? (editing.doc ? toAdf(editing.doc) : null) : editing.draft.trim();
 		if (!body) return;
 		const atSave = rich ? editing.doc : editing.draft;
 		savingEdit = true;
 		try {
-			await editComment(issue.key, editing.id, body);
+			if (editing.customer) {
+				if (ordinary || !account || typeof body === 'string') return;
+				await sendCustomerDocument(issue, account, body, { id: editing.id, original: editing.customer });
+				if (sameSession(account)) await open(issue.key, true);
+			} else if (ordinary) await editComment(issue.key, editing.id, body);
+			else return;
 			if (editing && !editUploads && (rich ? editing.doc : editing.draft) === atSave) editing = null;
 		} catch (e) {
 			onerror(e);
@@ -470,7 +479,7 @@
 	let attaching = $state(false);
 	let dragging = $state(false);
 	async function addFiles(files: File[]) {
-		if (!files.length || !loaded || !rich || attaching) return;
+		if (!ordinary || !files.length || !loaded || !rich || attaching) return;
 		attaching = true;
 		try {
 			await attach(issue.key, files);
@@ -483,16 +492,16 @@
 	function dragOver(e: DragEvent) {
 		if (!e.dataTransfer?.types.includes('Files')) return;
 		const inline = !!(e.target as Element).closest('[contenteditable=true]');
-		dragging = loaded && rich && !attaching && !inline && (ordinary || !reply?.contains(e.target as Node));
+		dragging = ordinary && loaded && rich && !attaching && !inline;
 		if (e.defaultPrevented) return;
 		e.preventDefault(); // a drop elsewhere must never navigate away from an unfinished draft
-		e.dataTransfer.dropEffect = inline || dragging ? 'copy' : 'none';
+		e.dataTransfer.dropEffect = (inline && ordinary) || dragging ? 'copy' : 'none';
 	}
 	function dropFiles(e: DragEvent) {
 		dragging = false;
 		if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
 		e.preventDefault();
-		if (!ordinary && reply?.contains(e.target as Node)) return;
+		if (!ordinary) return;
 		if (!(e.target as Element).closest('[contenteditable=true]')) addFiles([...e.dataTransfer.files]);
 	}
 	async function upload(files: File[]): Promise<Pm[]> {
@@ -758,7 +767,7 @@
 				{#if !loaded}
 					{@render skeleton(4)}
 				{:else if description}
-					<Editor class="-mx-2 rounded-md px-2 py-1" content={description} placeholder="Add description…" people={findPeople} {upload} onsave={(d) => describe(issue.key, toAdf(d)).then(() => true, (e) => (onerror(e), false))} />
+					<Editor class="-mx-2 rounded-md px-2 py-1" content={description} placeholder="Add description…" people={findPeople} upload={ordinary ? upload : undefined} onsave={(d) => describe(issue.key, toAdf(d)).then(() => true, (e) => (onerror(e), false))} />
 				{:else if issue.description}
 					<!-- Server/DC's wiki markup; wiki.ts escapes it and links only http(s) -->
 					<div class="tiptap">{@html wiki(text(issue.description))}</div>
@@ -813,9 +822,9 @@
 				{/if}
 			</div>
 
-			{#if loaded && (rich || !issue.subtasks?.length)}
+			{#if loaded && ((rich && ordinary) || (!ordinary && access === 'agent') || !issue.subtasks?.length)}
 				<div class="mx-auto -mb-4 flex w-full max-w-[46rem] flex-wrap items-center gap-x-3 text-control text-text-muted">
-					{#if rich}
+					{#if rich && ordinary}
 						<input
 							bind:this={fileInput}
 							type="file"
@@ -830,6 +839,10 @@
 						/>
 						<button class="flex h-control items-center gap-1.5 rounded-md px-1 hover:bg-hover hover:text-text pointer-coarse:min-h-11" disabled={attaching} onclick={() => fileInput?.click()}>
 							<Paperclip class="size-icon-sm" />{attaching ? 'Attaching…' : 'Attach to issue'}
+						</button>
+					{:else if !ordinary && access === 'agent'}
+						<button class="flex min-h-control items-center gap-1.5 rounded-md px-1 hover:bg-hover hover:text-text pointer-coarse:min-h-11" onclick={focusReply}>
+							<Paperclip class="size-icon-sm" />Attach in message
 						</button>
 					{/if}
 					{#if !issue.subtasks?.length}
@@ -977,10 +990,10 @@
 								<Avatar user={c.author} class="size-5 text-[0.5625rem]" />
 								<span class="min-w-0 truncate font-medium text-text">{c.author?.name ?? 'Someone'}</span>
 								<span class="shrink-0 text-small text-text-faint" title={new Date(c.created).toLocaleString()}>{c.pending ? 'sending…' : ago(c.created)}</span>
-								{#if mine(c) && !editing}
+								{#if !editing && ((ordinary && mine(c)) || editableReply(c))}
 									<span class="ml-auto flex gap-0.5 opacity-0 group-hover/comment:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-										<button class="grid size-7 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text pointer-coarse:size-11" aria-label="Edit comment" title="Edit" onclick={() => startEdit(c)}><PenLine class="size-icon-sm" /></button>
-										<button class="grid size-7 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-danger pointer-coarse:size-11" aria-label="Delete comment" title="Delete" onclick={() => remove(c)}><Trash2 class="size-3.5" /></button>
+										<button class="grid size-7 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text pointer-coarse:size-11" aria-label={ordinary ? 'Edit comment' : 'Edit customer reply'} title="Edit" onclick={() => startEdit(c)}><PenLine class="size-icon-sm" /></button>
+										{#if ordinary}<button class="grid size-7 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-danger pointer-coarse:size-11" aria-label="Delete comment" title="Delete" onclick={() => remove(c)}><Trash2 class="size-3.5" /></button>{/if}
 									</span>
 								{/if}
 							</div>
@@ -989,12 +1002,15 @@
 								<span class="self-start rounded-md bg-accent-tint px-1.5 py-0.5 text-small text-text-muted">
 									{audience === 'public' ? 'Visible to customers' : audience === 'internal' ? 'Internal note' : 'Visibility unknown'}
 								</span>
+								{#if mine(c) && !editableReply(c)}
+									<a class="self-start text-small text-link hover:underline" href="{site}/browse/{issue.key}?focusedCommentId={encodeURIComponent(c.id)}" target="_blank" rel="noreferrer">Open comment in Jira</a>
+								{/if}
 							{/if}
-							{#if ordinary && editing?.id === c.id}
+							{#if editing?.id === c.id && (ordinary ? !editing.customer : editing.customer && editableReply(c))}
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions: Esc from the editor inside it -->
 								<form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), saveEdit())} onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && (e.stopPropagation(), !editUploads && !savingEdit && (editing = null))}>
 									{#if rich}
-										<div class="rounded-md border px-1 ring-within"><Editor class="min-h-12" content={editing.initial} bind:doc={editing.doc} bind:uploading={editUploads} people={findPeople} {upload} onsubmit={saveEdit} /></div>
+										<div class="rounded-md border px-1 ring-within"><Editor class="min-h-12" content={editing.initial} bind:doc={editing.doc} bind:uploading={editUploads} people={findPeople} upload={ordinary ? upload : undefined} onsubmit={saveEdit} /></div>
 									{:else}
 										<!-- svelte-ignore a11y_autofocus -->
 										<textarea class="field-sizing-content min-h-12 resize-none rounded-md border bg-transparent px-1 text-text" aria-label="Comment" autofocus bind:value={editing.draft} onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), saveEdit())}></textarea>

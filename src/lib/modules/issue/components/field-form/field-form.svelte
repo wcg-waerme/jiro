@@ -6,14 +6,15 @@
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { change, editor } from '#lib/shared/jira/fields.ts';
-	import { issues, people, searchPeople, type Editable } from '#lib/modules/issue/model/index.ts';
+	import { issues, people, searchPeople, type ScreenField } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 
-	let { fields, prefix, class: cls = '' }: { fields: Array<[string, Editable]>; /** Starts the controls' ids. */ prefix: string; class?: string } = $props();
+	let { fields, prefix, class: cls = '' }: { fields: Array<[string, ScreenField]>; /** Starts the controls' ids. */ prefix: string; class?: string } = $props();
 
 	const rich = $derived($me?.kind === 'cloud');
 	/** The values of choices, dates, numbers and text, as their controls give them. */
 	let typed = $state<Record<string, string>>({});
+	const child = $state<Record<string, string>>({});
 	const multiple = $state<Record<string, string[]>>({});
 	/** Those of people and labels, by field id: picked as the issue page picks them. */
 	let picked = $state<Record<string, User | string[] | null>>({});
@@ -39,7 +40,10 @@
 			if (f.schema.type === 'datetime') out[id] = new Date(v).toISOString().replace('Z', '+0000');
 			else if (kind === 'user') out[id] = change.user(userOf(id), rich).body;
 			else if (kind === 'labels') out[id] = change.labels(labelsOf(id)).body;
-			else if (kind === 'option') out[id] = change.option(opt).body;
+			else if (kind === 'option') {
+				const sub = f.children?.[v]?.find((o) => o.id === child[id]);
+				out[id] = sub ? { id: v, child: { id: sub.id } } : change.option(opt).body;
+			}
 			else if (kind === 'options') out[id] = change.options((f.options ?? []).filter((o) => multiple[id].includes(o.id))).body;
 			else if (kind === 'date' || kind === 'number' || kind === 'text') out[id] = change[kind](v).body;
 		}
@@ -63,12 +67,21 @@
 				{#each f.options ?? [] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
 			</select>
 		{:else if kind === 'option'}
-			<select id="{prefix}-{id}" class={control} bind:value={typed[id]} required={f.required}>
+			<select id="{prefix}-{id}" class={control} bind:value={typed[id]} required={f.required} onchange={() => child[id] = ''}>
 				<option value=""></option>
 				{#each f.options ?? [] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
 			</select>
+			{#if f.children?.[typed[id]]?.length}
+				<label for="{prefix}-{id}-child" class="truncate text-small text-text-muted">{f.name} detail</label>
+				<select id="{prefix}-{id}-child" class={control} bind:value={child[id]}>
+					<option value=""></option>
+					{#each f.children[typed[id]] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
+				</select>
+			{/if}
 		{:else if f.schema.type === 'datetime'}
 			<input id="{prefix}-{id}" class={control} type="datetime-local" bind:value={typed[id]} required={f.required} />
+		{:else if kind === 'text' && (id === 'description' || id === 'environment' || f.schema.custom?.endsWith(':textarea'))}
+			<textarea id="{prefix}-{id}" class="min-h-20 rounded-md border bg-card p-2" bind:value={typed[id]} required={f.required}></textarea>
 		{:else if kind === 'date' || kind === 'number' || kind === 'text'}
 			<input id="{prefix}-{id}" class={control} type={kind} step="any" bind:value={typed[id]} required={f.required} />
 		{:else if kind === 'user'}
@@ -80,7 +93,7 @@
 				<span class="truncate">{labelsOf(id).join(', ') || 'Pick labels'}</span>
 			</button>
 		{:else}
-			<!-- ponytail: Jira's special fields (teams, sprints, cascades) aren't set here; Jira says so if it minds -->
+			<!-- Jira's special fields (teams, sprints) aren't set here. -->
 			<span id="{prefix}-{id}" class="text-small text-text-faint">Set it in Jira</span>
 		{/if}
 	{/each}

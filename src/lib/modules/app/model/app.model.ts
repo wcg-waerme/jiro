@@ -6,6 +6,7 @@ import { kept } from '#lib/shared/helpers/ui.ts';
 import { accounts, me } from '#lib/modules/session/model/session.model.ts';
 import { choices, fieldMeta, issues, known, restoreEditable, seen, sprintField } from '#lib/modules/issue/model/issue.model.ts';
 import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
+import { requestFiles } from '#lib/modules/issue/model/service-request.ts';
 import { queue } from '#lib/modules/issue/model/queue.model.ts';
 import { undos } from '#lib/modules/issue/model/edit.model.ts';
 import { mrFieldIds, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
@@ -110,11 +111,12 @@ export async function signOut() {
 	const pending = await db.readQueue();
 	const drafts = draftsFor(site, active.user.id)?.get() ?? {};
 	if (active !== me.get()) return;
-	if ((pending?.length || queue.get().length || Object.values(drafts).some(Boolean))
+	if ((pending?.length || queue.get().length || Object.keys(requestFiles.get()).length || Object.values(drafts).some(Boolean))
 		&& !confirm('This account has unsent drafts or changes in this browser. Sign out and discard them?')) return;
 	const response = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site, sessionId }) });
 	if (!response.ok) throw new Error('Could not sign out. Please try again.');
 	forgetDrafts(site, active.user.id);
+	if (me.get() === active) requestFiles.set({});
 	await db.clear(active);
 	localStorage.setItem(loginKey(site), crypto.randomUUID());
 	// ponytail: the pictures the service worker keeps go for every site; per site, by the proxy's /api/jira/<host>/, if

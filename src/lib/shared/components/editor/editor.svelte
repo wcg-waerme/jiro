@@ -31,6 +31,7 @@
 		upload,
 		uploading = $bindable(0),
 		onsave,
+		onchange,
 		onsubmit,
 		class: cls = ''
 	}: {
@@ -41,6 +42,8 @@
 		/** Attaches pasted or dropped files and answers the nodes that show them, put in at the cursor. */
 		upload?: (files: File[]) => Promise<Pm[]>;
 		uploading?: number;
+		/** A user edit, never initial hydration or a refreshed document. */
+		onchange?: (doc: Pm) => void;
 		onsave?: (doc: Pm) => Promise<boolean>;
 		onsubmit?: () => void;
 		class?: string;
@@ -157,6 +160,7 @@
 			},
 			onUpdate: ({ editor: e }) => {
 				doc = e.getJSON();
+				onchange?.(doc);
 				clearTimeout(timer);
 				timer = setTimeout(() => { if (!formatting?.transient()) save(); }, 800);
 			},

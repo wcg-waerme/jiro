@@ -1,13 +1,14 @@
 // Changes to issues: shown at once, sent to Jira (or queued), put back when Jira refuses; and creating issues.
 import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
+import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { api, attachment, dur, JiraError, type Attachment, type Comment, type Issue, type Item, type Link, type LinkType, type Ref, type Rich, type Sprint, type Transition, type User } from '#lib/shared/jira/api.ts';
 import { change, editor, rebuild, type Change, type Opt } from '#lib/shared/jira/fields.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { editable, editableOf, issues, mediaIdOf, open, path, put, sprintChange, sprintField, type Editable } from './issue.model.ts';
 import type { Group, Grouping } from './grouping.ts';
 import { queue, send } from './queue.model.ts';
-import { postRequestComment, projectKind, requestAccess, sameSession, type RequestAudience } from './service-request.ts';
+import { ordinaryCommentTarget, postRequestComment, projectKind, requestAccess, sameSession, type RequestAudience } from './service-request.ts';
 import { restoreDraft } from './drafts.model.ts';
 import { sprints } from '#lib/modules/views/model/sprints.model.ts';
 
@@ -142,14 +143,20 @@ async function choice(key: string, field: string, name: string | null) {
 	return opt;
 }
 
-type Message = { audience: RequestAudience; text: string };
+type Message = { audience: RequestAudience | 'ordinary'; text: string };
+type Delivery =
+	| { audience: 'public' | 'ordinary'; text: string; together: true }
+	| { audience: RequestAudience; text: string; together: false };
 type Answer = { fields: Record<string, unknown>; message?: Message };
+export type ScreenField = Editable & { children?: Record<string, Opt[]> };
 export type Asking = {
 	key: string;
 	to: string;
-	fields: Array<[string, Editable]>;
+	fields: Array<[string, ScreenField]>;
 	missing: string[];
 	canReply: boolean;
+	comment?: { name: string; required: boolean };
+	refusal?: string;
 	shared: boolean;
 	answer: (fields: Record<string, unknown> | null, message?: Message) => void;
 };
@@ -170,7 +177,9 @@ function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
 	const answers = move?.answers;
 	const previous = answers?.get(same);
 	if (previous) return previous;
+	const account = me.get();
 	const next = asked.then(() => new Promise<Answer | null>((resolve) => {
+		if (!sameSession(account)) return resolve(null);
 		asking.set({ ...a, answer: (fields, message) => {
 			asking.set(null);
 			resolve(fields && { fields, message });
@@ -181,8 +190,8 @@ function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
 	return next;
 }
 
-// Keep populated fields unchanged unless explicitly replaced. Never submit an
-// unscoped comment through the Jira transition endpoint on a service request.
+// Jira exposes comments as an "add" operation, not a field value. Treat an
+// unknown operation as unavailable even if a workflow validator demands one.
 async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
 	const r = await api('GET', `${path(issue.key)}/transitions?transitionId=${encodeURIComponent(t.id)}&expand=transitions.fields`).catch((e) => {
 		throw refusal ?? e;
@@ -192,6 +201,7 @@ async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
 		throw refusal ?? new Error('Transition unavailable. Refresh the issue or open it in Jira.');
 	const fields: Asking['fields'] = [];
 	const missing: string[] = [];
+	let comment: Asking['comment'];
 	const named = refusal?.fields ?? {};
 	const populated = (id: string) => {
 		if (id === 'resolution') return false;
@@ -201,18 +211,48 @@ async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
 		return !!issue.props?.[id]?.items.length || (Object.hasOwn(issue, id) && !!issue[id as keyof Issue]);
 	};
 	for (const [id, raw] of Object.entries<any>(step.fields ?? {})) {
-		const f = editableOf(raw);
+		if (id === 'comment') {
+			const name = raw.name || 'Comment';
+			const required = !!raw.required || Object.hasOwn(named, id);
+			if (Array.isArray(raw.operations) && raw.operations.includes('add')) comment = { name, required };
+			else if (required) missing.push(name);
+			continue;
+		}
+		const f: ScreenField = editableOf(raw);
 		f.required = Object.hasOwn(named, id) || (!!f.required && !populated(id));
 		if (refusal && !f.required) continue;
+		if (f.schema.type === 'option-with-child' || f.schema.custom?.endsWith(':cascadingselect')) {
+			f.schema.type = 'option';
+			f.children = Object.fromEntries((raw.allowedValues ?? []).map((parent: any) => [
+				String(parent.id), editableOf({ allowedValues: parent.children }).options ?? []
+			]));
+		}
 		const kind = editor(f.schema);
-		const unsupported = id === 'comment' || (raw.operations && !raw.operations.includes('set'))
+		const unsupported = (raw.operations && !raw.operations.includes('set'))
 			|| (f.schema.type !== 'datetime' && (!kind || kind === 'team' || kind === 'sprint'))
 			|| ((kind === 'option' || kind === 'options') && !f.options?.length);
 		if (unsupported) {
 			if (f.required) missing.push(f.name || id);
 		} else fields.push([id, f]);
 	}
-	return { fields, missing };
+	for (const id of Object.keys(named)) {
+		if (!Object.hasOwn(step.fields ?? {}, id)) missing.push(id === 'comment' ? 'Comment' : id);
+	}
+	return { fields, missing, comment };
+}
+
+// Never rely on the UI to enforce the audience boundary. Internal notes only
+// go to JSM's dedicated endpoint with an explicit public:false.
+function delivery(question: Omit<Asking, 'answer'>, message?: Message): Delivery | undefined {
+	if (message?.text.trim()) {
+		const { audience, text } = message;
+		if (question.comment && (audience === 'ordinary' && !question.canReply || audience === 'public' && question.canReply))
+			return { audience, text, together: true };
+		if (question.canReply && !question.comment?.required && (audience === 'internal' || audience === 'public'))
+			return { audience, text, together: false };
+	}
+	if (question.comment?.required) throw new Error('This move requires a comment. Add an internal note in Jira.');
+	if (message) throw new Error('Choose a valid audience and enter a message.');
 }
 
 /** A known transition screen comes first. Some workflows only reveal validators on a 400. */
@@ -220,71 +260,107 @@ export async function transition(key: string, t: Transition, fields?: Record<str
 	const before = issues.get()[key];
 	const account = me.get();
 	const bulk = !!move && !move.single;
-	const service = before.project?.type === 'service_desk';
-	const resolved = !bulk && account && before.project?.key && projectKind(before) === 'unknown'
+	const kind = before.project?.key ? projectKind(before) : 'unknown';
+	const resolved = !bulk && account && before.project?.key && kind === 'unknown'
 		? await requestAccess(before, account) : null;
+	const ordinary = kind === 'ordinary' || resolved === 'ordinary';
+	const service = kind === 'service' || resolved === 'agent';
 	const current = () => sameSession(account) && issues.get()[key]?.status.id === before.status.id;
 	const label = `Moving to ${t.to.name}`;
-	let message: Message | undefined;
+	let message: Delivery | undefined;
 	async function prompt(refusal?: JiraError) {
 		const form = await screen(before, t, refusal);
 		// Avoid stamping the first issue's optional values or free text on a whole selection.
 		if (bulk) form.fields = form.fields.filter(([, f]) => f.required);
-		const shared = bulk && !form.missing.length && form.fields.every(([, f]) => editor(f.schema) === 'option');
-		const canReply = !!(!bulk && !form.missing.length && (resolved === 'agent' || (service && account && await requestAccess(before, account) === 'agent')));
+		const canReply = !!(!bulk && !form.missing.length && service && account && await requestAccess(before, account) === 'agent');
+		if (form.comment && (bulk || (!ordinary && !(canReply && account?.kind === 'cloud')))) {
+			if (form.comment.required) form.missing.push(form.comment.name);
+			form.comment = undefined;
+		}
 		if (!current()) throw new Error('Issue or session changed. Refresh and try again.');
-		if (!form.fields.length && !form.missing.length) {
+		if (refusal && fields) {
+			// A validator may reject an optional field after the user completed the rest.
+			form.fields = form.fields.filter(([id]) => !Object.hasOwn(fields!, id) || Object.hasOwn(refusal.fields, id));
+		}
+		if (!form.fields.length && !form.missing.length && !form.comment) {
 			if (refusal) throw refusal;
 			if (!canReply) return true;
 		}
-		const answer = await ask({ key, to: t.to.name, ...form, canReply, shared }, t.to.id, move);
+		const shared = bulk && !fields && !form.missing.length && form.fields.every(([, f]) => !f.children && editor(f.schema) === 'option');
+		const question = { key, to: t.to.name, ...form, canReply, shared, refusal: refusal?.message };
+		const answer = await ask(question, t.to.id, move);
 		if (!answer || form.missing.length) {
 			if (move) move.cancelled++;
 			return false;
 		}
-		fields = answer.fields;
-		if (canReply) message = answer.message;
+		fields = { ...fields, ...answer.fields };
+		message = delivery(question, answer.message);
 		return true;
 	}
 
-	const preflight = !fields && (service || resolved === 'agent' || t.hasScreen === true);
+	const preflight = !fields && (service || t.hasScreen === true);
 	if (preflight && !await prompt()) return;
 	const restore = () => {
-		if (message && sameSession(account)) restoreDraft(account.site, account.user.id, `${key}:jsm:${message.audience}`, message.text);
+		if (!message || !sameSession(account)) return;
+		const ordinary = message.audience === 'ordinary';
+		const slot = ordinary ? key : `${key}:jsm:${message.audience}`;
+		restoreDraft(account.site, account.user.id, slot, ordinary && account.kind === 'cloud' ? {
+			type: 'doc', content: message.text.split(/\r?\n/).map((text) => ({
+				type: 'paragraph', content: text ? [{ type: 'text', text }] : []
+			}))
+		} : message.text);
 	};
+	let retried = false;
 	for (;;) {
-		if (!current()) {
-			restore();
-			throw new Error('Issue or session changed. Refresh and try again.');
-		}
-		const snapshot = issues.get()[key];
-		put({ ...snapshot, status: t.to, transitions: undefined });
-		const forget = remember(key, label, { do: 'status', key, id: before.status.id, name: before.status.name });
+		const release = message && holdUpdate();
 		try {
-			const url = `${path(key)}/transitions`;
-			const body = { transition: { id: t.id }, ...(fields && Object.keys(fields).length && { fields }) };
-			if (message) {
-				// No deferred status update followed by an early reply, or blind replay after a timeout.
+			if (!current()) throw new Error('Issue or session changed. Refresh and try again.');
+			if (fields && Object.hasOwn(fields, 'comment')) throw new Error('Use the workflow comment control.');
+			if (message && account) {
+				const allowed = message.audience === 'ordinary' ? await ordinaryCommentTarget(key)
+					: await requestAccess(before, account) === 'agent';
+				if (!allowed) throw new Error('Could not verify the comment audience. Nothing was sent.');
 				if (queue.get().some((p) => p.key === key)) throw new Error('Wait for pending edits to sync before moving with a message.');
-				await api('POST', url, body);
-			} else if (!await send(key, 'POST', url, body, label)) return;
+				if (!current()) throw new Error('Issue or session changed. Refresh and try again.');
+			}
+			const snapshot = issues.get()[key];
+			put({ ...snapshot, status: t.to, transitions: undefined });
+			const forget = remember(key, label, { do: 'status', key, id: before.status.id, name: before.status.name });
+			try {
+				const url = `${path(key)}/transitions`;
+				const body = {
+					transition: { id: t.id },
+					...(fields && Object.keys(fields).length && { fields }),
+					...(message?.together ? { update: { comment: [{ add: { body: message.text } }] } } : {})
+				};
+				// Never queue or replay a transition with a message, even on a timeout.
+				if (message) await api('POST', url, body);
+				else if (!await send(key, 'POST', url, body, label)) return;
+			} catch (e) {
+				forget();
+				const issue = issues.get()[key];
+				if (sameSession(account) && issue?.status.id === t.to.id) put({ ...issue, status: snapshot.status, transitions: snapshot.transitions });
+				if (message && (!(e instanceof JiraError) || e.status >= 500))
+					throw new Error('Jira did not confirm the move. Check the issue before trying again.');
+				if (message || retried || !sameSession(account) || !(e instanceof JiraError) || e.status !== 400) throw e;
+				retried = true;
+				if (!await prompt(e)) return;
+				continue;
+			}
+			if (message && !message.together && account) {
+				try {
+					await postRequestComment(before, account, message.audience, message.text);
+				} catch (e) {
+					if (sameSession(account)) await open(key, true).catch(() => {});
+					throw new Error(`${key} moved. ${(e as Error).message} Check the request before resending.`);
+				}
+			}
 			break;
 		} catch (e) {
-			forget();
-			const issue = issues.get()[key];
-			if (sameSession(account) && issue?.status.id === t.to.id) put({ ...issue, status: snapshot.status, transitions: snapshot.transitions });
 			restore();
-			if (fields || !sameSession(account) || !(e instanceof JiraError) || e.status !== 400) throw e;
-			if (!await prompt(e)) return;
-		}
-	}
-	if (message && account) {
-		try {
-			await postRequestComment(before, account, message.audience, message.text);
-		} catch (e) {
-			restore();
-			if (sameSession(account)) await open(key, true).catch(() => {});
-			throw new Error(`${key} moved. ${(e as Error).message} Check the request before resending.`);
+			throw e;
+		} finally {
+			release?.();
 		}
 	}
 	if (sameSession(account)) await open(key, true);
@@ -425,15 +501,25 @@ export const deleteComment = (key: string, id: string) => rewrite(key, (all) => 
 
 /** Attaches files to the issue (a paste, a drop) and answers them, each with its media id on Cloud. Not queued offline. */
 export async function attach(key: string, files: File[]): Promise<Attachment[]> {
-	const form = new FormData();
-	for (const f of files) form.append('file', f, f.name);
-	const cloud = me.get()?.kind === 'cloud';
-	const added = await Promise.all(
-		(await api<any[]>('POST', `${path(key)}/attachments`, form)).map(attachment).map(async (a) => ({ ...a, mediaId: cloud ? await mediaIdOf(a.id) : undefined }))
-	);
-	const i = issues.get()[key];
-	if (i) put({ ...i, attachments: [...(i.attachments ?? []), ...added] });
-	return added;
+	const owner = me.get();
+	const release = holdUpdate();
+	try {
+		if (!owner || !await ordinaryCommentTarget(key) || !sameSession(owner))
+			throw new Error('Check the audience before attaching files. Reopen the issue.');
+		const form = new FormData();
+		for (const f of files) form.append('file', f, f.name);
+		const uploaded = await api<any[]>('POST', path(key) + '/attachments', form);
+		if (!sameSession(owner)) throw new Error('Session changed. Check the files in Jira.');
+		const added = await Promise.all(uploaded.map(attachment).map(async (a) => ({
+			...a, mediaId: owner.kind === 'cloud' ? await mediaIdOf(a.id) : undefined
+		})));
+		if (!sameSession(owner)) throw new Error('Session changed. Check the files in Jira.');
+		const i = issues.get()[key];
+		if (i) put({ ...i, attachments: [...(i.attachments ?? []), ...added] });
+		return added;
+	} finally {
+		release();
+	}
 }
 
 /** Takes the file off the issue at once; Jira's refusal (only its author or an admin may) puts it back and throws. */

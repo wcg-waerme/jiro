@@ -7,7 +7,8 @@ async function serviceDesk(page: Page) {
 	issue.fields.project.projectTypeKey = 'service_desk';
 	const api = { agent: true, request: true, refuse: false, loseResponse: false, posts: [] as { public: boolean; body: string }[] };
 	await page.route(/\/api\/2\/mypermissions\?/, (route) => route.fulfill({ json: { permissions: {
-		ADD_COMMENTS: { havePermission: true }, SERVICEDESK_AGENT: { havePermission: api.agent }
+		ADD_COMMENTS: { havePermission: true }, SERVICEDESK_AGENT: { havePermission: api.agent },
+		CREATE_ATTACHMENTS: { havePermission: true }, EDIT_OWN_COMMENTS: { havePermission: true }
 	} } }));
 	await page.route(/\/servicedeskapi\/request\/DEMO-1(?:\/comment)?(?:\?.*)?$/, (route) => {
 		const req = route.request();
@@ -161,6 +162,7 @@ test('the chosen Jira transition asks before moving and sends only the selected 
 	} }]);
 	await page.reload();
 	await expect(page.locator('aside [data-status-button]')).toContainText('Done');
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('Never send this to the customer');
 	await expect(page.locator('aside article').filter({ hasText: 'We fixed it' })).toContainText('Visible to customers');
 });
 
@@ -205,4 +207,168 @@ test('signing out warns about unsent notes and cancelling preserves the draft', 
 	expect(await prompt).toContain('unsent');
 	await page.locator('main [data-key="DEMO-1"]').click();
 	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('Not sent');
+});
+
+test('files stay with their audience, wait for send and use only temporary JSM uploads', async ({ page }) => {
+	await page.setViewportSize({ width: 382, height: 580 });
+	const { api, jira, start } = await serviceDesk(page);
+	const uploads: string[] = [];
+	const deliveries: unknown[] = [];
+	await page.route('**/servicedeskapi/servicedesk/4/attachTemporaryFile', async (route) => {
+		const payload = route.request().postDataBuffer()?.toString() ?? '';
+		uploads.push(payload.match(/filename="([^"]+)"/)?.[1] ?? '');
+		await route.fulfill({ json: { temporaryAttachments: [{ temporaryAttachmentId: 'tmp-' + uploads.length }] } });
+	});
+	await page.route('**/servicedeskapi/request/DEMO-1/attachment', async (route) => {
+		const message = route.request().postDataJSON();
+		deliveries.push(message);
+		return route.fulfill({ status: 201, json: {
+			comment: { id: String(deliveries.length), public: message.public }, attachments: { values: [{ filename: uploads.at(-1) }], isLastPage: true }
+		} });
+	});
+	await start();
+	const picker = page.getByLabel('Request attachments');
+	const button = (name: string) => page.getByRole('button', { name, exact: true });
+	const file = (name: string) => ({ name, buffer: Buffer.from('Synthetic'), mimeType: 'text/plain' });
+	await expect(button('Attach to issue')).toHaveCount(0);
+	await page.getByLabel('Internal note', { exact: true }).fill('Diagnostic');
+	await picker.setInputFiles([file('private.txt'), file('old.txt')]);
+	await button('Remove old.txt').click();
+	await button('Reply to customer').click();
+	await expect(page.getByText('private.txt')).toHaveCount(0);
+	await expect(button('Send reply')).toBeDisabled();
+	await page.getByLabel('Customer reply').evaluate((el) => {
+		const data = new DataTransfer();
+		data.items.add(new File(['Synthetic'], 'answer.txt', { type: 'text/plain' }));
+		el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+	});
+	await expect(button('Remove answer.txt')).toBeVisible();
+	expect(uploads).toEqual([]);
+	await button('Send reply').click();
+	await expect(button('Remove private.txt')).toBeVisible();
+	await button('Save internal note').click();
+	await expect(button('Remove private.txt')).toHaveCount(0);
+	expect(uploads).toEqual(['answer.txt', 'private.txt']);
+	expect(deliveries).toEqual([
+		{ public: true, temporaryAttachmentIds: ['tmp-1'] },
+		{ public: false, temporaryAttachmentIds: ['tmp-2'], additionalComment: { body: 'Diagnostic' } }
+	]);
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('a formatted customer reply survives reload and can be edited only with verified public visibility', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	const issue = jira.issues[0];
+	const author = { accountId: 'me', displayName: 'Agent' };
+	const saved = { id: '471', author, created: new Date().toISOString(), jsdPublic: true, body: {} as any };
+	const writes: string[] = [];
+	let visible = true;
+	await page.route('**/servicedeskapi/request/DEMO-1/comment/471', (r) => r.fulfill({ json: { id: '471', author, public: visible } }));
+	await page.route(/\/api\/3\/issue\/DEMO-1\/comment(?:\/471)?$/, (r) => {
+		const req = r.request();
+		if (req.method() !== 'GET') {
+			writes.push(req.method());
+			saved.body = req.postDataJSON().body;
+			if (req.method() === 'POST') issue.fields.comment.comments.push(saved);
+			issue.fields.updated = new Date().toISOString();
+		}
+		return r.fulfill({ json: saved });
+	});
+	await start();
+	const button = (name: string) => page.getByRole('button', { name, exact: true });
+	const editor = page.locator('aside form [contenteditable=true]');
+	await button('Reply to customer').click();
+	await page.getByLabel('Customer reply').fill('Service restored');
+	await button('Format reply').click();
+	await expect(editor).toContainText('Service restored');
+	await editor.click();
+	await page.keyboard.press('ControlOrMeta+a');
+	await page.keyboard.press('ControlOrMeta+b');
+	await expect(editor.locator('strong')).toHaveText('Service restored');
+	await page.reload();
+	await expect(page.getByLabel('Internal note', { exact: true })).toHaveValue('');
+	await page.getByRole('button', { name: /^Reply to customer/ }).click();
+	await expect(editor.locator('strong')).toHaveText('Service restored');
+	await button('Send reply').click();
+	await expect(button('Edit customer reply')).toHaveCount(1);
+	expect(saved.body.content[0].content[0].marks).toEqual([{ type: 'strong' }]);
+	await button('Edit customer reply').click();
+	await editor.click();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('End');
+	await page.keyboard.type(' today');
+	visible = false;
+	await page.locator('aside article').getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(page.getByText(/visibility changed/)).toBeVisible();
+	expect(writes).toEqual(['POST']);
+	visible = true;
+	await page.locator('aside article').getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(editor).toHaveCount(0);
+	await page.reload();
+	await expect(page.locator('aside article').filter({ hasText: 'Service restored today' })).toContainText('Visible to customers');
+	expect(writes).toEqual(['POST', 'PUT']);
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('opening a second composer cannot erase or resurrect a formatted reply from the first tab', async ({ page, context }) => {
+	const { start } = await serviceDesk(page);
+	await start();
+	const other = await context.newPage();
+	await serviceDesk(other);
+	await other.goto(page.url());
+	const reply = (p: Page) => p.getByRole('button', { name: /^Reply to customer/ });
+	const editor = (p: Page) => p.locator('aside form [contenteditable=true]');
+	await reply(other).click();
+	await reply(page).click();
+	await page.getByRole('button', { name: 'Format reply' }).click();
+	await editor(page).fill('Unsaved response');
+	await other.getByRole('button', { name: /Format reply/ }).click();
+	await expect(editor(other)).toHaveText('Unsaved response');
+	await page.reload();
+	await reply(page).click();
+	await expect(editor(page)).toHaveText('Unsaved response');
+	await editor(page).fill('');
+	await other.getByRole('button', { name: /^Internal note/ }).click();
+	await reply(other).click();
+	await expect(editor(other)).toHaveText('');
+	await page.reload();
+	await reply(page).click();
+	await expect(page.getByLabel('Customer reply')).toHaveValue('');
+});
+
+test('staged files stay scoped to the request through preview, full view, closing and discarding', async ({ page }) => {
+	const { api, jira } = await serviceDesk(page);
+	await signIn(page);
+	const preview = async () => {
+		await page.locator('main [data-key="DEMO-1"]').hover();
+		await page.keyboard.press('Space');
+		await page.getByLabel('Request attachments').waitFor({ state: 'attached' });
+	};
+	const file = { name: 'unsent.txt', buffer: Buffer.from('local file'), mimeType: 'text/plain' };
+	const remove = page.getByRole('button', { name: 'Remove unsent.txt' });
+	await preview();
+	await page.getByLabel('Request attachments').setInputFiles(file);
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(remove).toHaveCount(0);
+	await expect(page.getByText('Unsent files · DEMO-1')).toBeVisible();
+	await preview();
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Issue actions' }).click();
+	await page.getByRole('button', { name: 'Open full' }).click();
+	await expect(page).toHaveURL(/\/mine\/DEMO-1$/);
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Back to list' }).click();
+	await page.getByText('Unsent files · DEMO-1').click();
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Back to list' }).click();
+	page.once('dialog', (d) => d.accept());
+	await page.getByRole('button', { name: 'Discard unsent files for DEMO-1' }).click();
+	await expect(page.getByText('Unsent files · DEMO-1')).toHaveCount(0);
+	await preview();
+	await expect(remove).toHaveCount(0);
+	expect(api.posts).toHaveLength(0);
+	expect(jira.writes).toHaveLength(0);
 });
