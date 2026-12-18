@@ -12,6 +12,8 @@
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
 	import IssueMark from './issue-mark.svelte';
+	import IssueBranch from './issue-branch.svelte';
+	import SubgroupHeading from './subgroup-heading.svelte';
 	import { linked, loadMr, mrsOf } from '#lib/modules/issue/model/index.ts';
 
 	let {
@@ -64,7 +66,7 @@
 		e.preventDefault();
 		const key = drag;
 		drag = over = null;
-		if (key) onmove?.(key, g);
+		if (key && !g.readOnly) onmove?.(key, g);
 	}
 
 	// a group folded or unfolded by hand; untouched, a Done one (the category, or a status in it) starts folded
@@ -85,7 +87,10 @@
 	let grown = $state(ROWS);
 	const limit = $derived.by(() => {
 		let n = 0;
-		for (const g of groups) if (!folded(g)) for (const i of g.issues) if (n++, i.key === selected) return Math.max(grown, n + ROWS);
+		for (const g of groups) {
+			if (folded(g) || !g.issues.length) n++;
+			else for (const i of g.issues) if (n++, i.key === selected) return Math.max(grown, n + ROWS);
+		}
 		return grown;
 	});
 	/** How many rows of each group render; -1: not the group yet. */
@@ -144,13 +149,17 @@
 				</div>
 				{#if !folded(g)}
 					{#each g.issues.slice(0, room[n]) as i (i.key)}
+						{@const head = g.heads?.get(i.key)}
+						{@const depth = g.depth?.get(i.key)}
+						{#if head}<div class="pl-4"><SubgroupHeading {head} /></div>{/if}
 						<button
 							class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-12 @max-[34rem]:h-auto @max-[34rem]:min-h-14 @max-[34rem]:gap-1.5 @max-[34rem]:px-2 @max-[34rem]:py-2 @max-[34rem]:[contain-intrinsic-size:auto_3.5rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
 							data-key={i.key}
+							data-depth={depth}
 							aria-current={selected === i.key ? 'true' : undefined}
 							aria-pressed={onmark ? checked.has(i.key) : undefined}
 							aria-keyshortcuts={onmark ? 'X' : undefined}
-							draggable={!!onmove && !touch}
+							draggable={!!onmove && !touch && !g.readOnly}
 							ondragstart={(e) => (e.dataTransfer!.setData('text/plain', `${i.key} ${i.summary}`), requestAnimationFrame(() => (drag = i.key)))}
 							ondragend={() => (drag = over = null)}
 							onclick={(e) => click(e, i)}
@@ -159,6 +168,7 @@
 							{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 max-md:-my-3 max-md:py-3 {onprop ? 'hover:bg-selected' : ''}" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
 							{#if has('key')}<span class="shrink-0 truncate text-text-muted tabular-nums @max-[34rem]:hidden" style:width="{keyWidth}ch">{i.key}</span>{/if}
 							<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected pointer-coarse:size-11 max-md:size-11" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>
+							{#if depth && i.parent}<IssueBranch {depth} parent={i.parent.key} />{/if}
 							{#if has('type')}<JiraIcon url={i.typeIcon} title={i.type} />{/if}
 							<!-- the title and the chips give way together, as Linear's: the longer the more; a chip down to its icon, its
 							     text clipped, the title down to a few words -->

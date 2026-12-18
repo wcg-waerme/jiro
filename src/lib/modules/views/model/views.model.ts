@@ -2,7 +2,7 @@
 // renders from the cache at once and syncs with Jira behind it.
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { and, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
+import { and, splitQuery, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import { fail, me, offline, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
 import { issues, open, seen, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
@@ -203,7 +203,7 @@ export const projects = computed(issues, (all) => {
 export const searched = atom('');
 
 // JQL reads as JQL by its operators; anything else is Jira's text search, as a prefix (the palette's way)
-const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?empty\b|\bin\s*\(/i;
+const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?(?:empty|null)\b|\bin\s*\(|^\s*\(*\s*(?:\w+|cf\[\d+\]|"[^"]+"|'[^']+')\s+(?:was|changed)\b/i;
 
 /**
  * Search's fields, Jira's basic search: values of each, any of them; all fields. A person (Assignee, Reporter,
@@ -243,31 +243,10 @@ function jqlName(f: Field) {
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // `name in (…)`, its list may hold a quoted ")" or a call (currentUser()); or `name = value`, one value: quoted, a call
 // or a word (`!=` is no choice); a person's `name is EMPTY` too, the same as `in (EMPTY)`
+const literal = String.raw`(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\w+\(\)|[\w.-]+)`;
 const clauseOf = (name: string, person = false) =>
-	new RegExp(`(?<![\\w\\[])${escape(name)}\\s*(?:\\s+in\\s*\\(((?:"(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[^)"])*)\\)|=\\s*("(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[\\w.-]+)${person ? '|\\s+is\\s+(EMPTY)\\b' : ''})`, 'i');
+	new RegExp(String.raw`${escape(name)}\s*(?:\s+in\s*\((\s*${literal}(?:\s*,\s*${literal})*\s*)\)|=\s*(${literal})${person ? '|\\s+is\\s+(EMPTY)\\b' : ''})`, 'i');
 // Only edit whole, top-level conjuncts. Quoted text, nested expressions and ORs belong to the user.
-function splitQuery(s: string) {
-	let depth = 0, start = 0, or = false;
-	const terms: string[] = [];
-	let order = '';
-	for (const match of s.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\(|\)|\b(?:AND|OR|ORDER\s+BY)\b/gi)) {
-		const t = match[0].toUpperCase();
-		if (t === '(') depth++;
-		else if (t === ')') depth--;
-		else if (!depth && t === 'OR') or = true;
-		else if (!depth && t === 'AND') {
-			terms.push(s.slice(start, match.index).trim());
-			start = match.index + t.length;
-		} else if (!depth && t.startsWith('ORDER')) {
-			order = s.slice(match.index + t.length).trim();
-			s = s.slice(0, match.index);
-			break;
-		}
-	}
-	const where = s.trim();
-	terms.push(s.slice(start).trim());
-	return { where, order, or, terms: or ? [where] : terms.filter(Boolean) };
-}
 function fieldClause(q: string, f: Field, name: string) {
 	const { terms, order, or } = splitQuery(q);
 	const re = clauseOf(name, PERSON.includes(f));
@@ -285,8 +264,8 @@ export function valuesOf(q: string, f: Field): string[] {
 	const name = jqlName(f);
 	const m = name && fieldClause(q, f, name).match;
 	if (!m) return [];
-	return [...(m[1] ?? m[2] ?? m[3]).matchAll(/"((?:[^"\\]|\\.)*)"|([^,\s][^,]*)/g)]
-		.map((x) => (x[1] !== undefined ? x[1].replace(/\\(.)/g, '$1') : x[2].trim()))
+	return [...(m[1] ?? m[2] ?? m[3]).matchAll(new RegExp(literal, 'g'))]
+		.map(([v]) => /^["']/.test(v) ? v.slice(1, -1).replace(/\\(["'\\])/g, '$1') : v)
 		.map((v) => (PERSON.includes(f) && /^currentUser\(\)$/i.test(v) ? 'me' : PERSON.includes(f) && /^EMPTY$/i.test(v) ? 'none' : v));
 }
 
@@ -577,6 +556,9 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 		if (!current()) return;
 		const cached = issues.get();
 		const keys = stale(cached, light.map((r) => ({ key: r.key, updated: r.fields.updated })));
+		// Old entries do not identify service desks. An empty string means this Jira did not supply the kind.
+		const changed = new Set(keys);
+		for (const { key } of light) if (!changed.has(key) && cached[key]?.project.type === undefined) keys.push(key);
 		// v12 cache entries have no sprint, even on an otherwise unchanged issue.
 		if (view.board?.type === 'scrum' && sprintField.get()) {
 			const seen = new Set(keys);
@@ -587,7 +569,10 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 		for (let i = 0; i < keys.length; i += 100) {
 			for (const r of await search(kind, `key in (${keys.slice(i, i + 100).join(',')})`, fields)) {
 				// comments and transitions stay from the last time it was opened, until it is opened again
-				fresh[r.key] = { ...issues.get()[r.key], ...normalize(r) };
+				const previous = issues.get()[r.key];
+				const incoming = normalize(r);
+				fresh[r.key] = { ...previous, parent: null, ...incoming };
+				if (previous && incoming.status.id !== previous.status.id) fresh[r.key].transitions = undefined;
 				sprintOf(fresh[r.key], r);
 				if (team) fresh[r.key].team = r.fields[team]?.name || r.fields[team]?.title || r.fields[team]?.value || null;
 				if (start) fresh[r.key].start = r.fields[start]?.slice(0, 10) || null;

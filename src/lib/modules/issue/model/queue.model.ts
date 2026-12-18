@@ -2,6 +2,7 @@
 import { atom } from 'nanostores';
 import { toPm, type Adf } from '#lib/shared/jira/adf.ts';
 import { restoreDraft } from './drafts.model.ts';
+import { ordinaryCommentTarget, projectKind, sameSession } from './service-request.ts';
 import * as db from '#lib/shared/db/db.ts';
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
 import { fail, me, unreachable } from '#lib/modules/session/model/session.model.ts';
@@ -9,6 +10,7 @@ import { fail, me, unreachable } from '#lib/modules/session/model/session.model.
 import { issues, open } from './issue.model.ts';
 
 const MARKER = 'jiro.submission';
+const COMMENT = /^api\/[23]\/issue\/[^/]+\/comment(?:\/[^/]+)?$/;
 type Submission = { id: string; author: string; known: string[]; attempted: boolean };
 
 /** A write awaiting confirmation, including a comment still in flight. */
@@ -18,12 +20,6 @@ export const queue = atom<Pending[]>([]);
 export const notice = atom('');
 
 let posting: Promise<boolean> | undefined;
-
-// Refreshing a profile can replace the Me object without starting a new session.
-function sameSession(session: Me | null): session is Me {
-	const now = me.get();
-	return !!session && now?.site === session.site && now.user.id === session.user.id && now.sessionId === session.sessionId;
-}
 
 // The PWA and another tab can share the same SQLite queue. Always reload it under the same
 // account lock before replacing it, including on the very first direct comment submission.
@@ -44,6 +40,14 @@ async function remove(write: Pending) {
 	await db.writeQueue(queue.get());
 }
 
+// The issue can move to another project while an editor or a queued write is open.
+// Recheck the live target and session immediately before any ordinary comment write.
+async function checkComment(key: string, session: Me | null) {
+	if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+	if (!await ordinaryCommentTarget(key)) throw new JiraError('Could not verify an ordinary Jira comment. Check the audience in Jira.', 400);
+	if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+}
+
 // Record the first attempt before it can reach Jira. Replays wait for this
 // request while the page is alive, and verify its marker after a reload.
 async function postComment(write: Pending, session: Me | null, queued?: () => void): Promise<boolean> {
@@ -56,6 +60,7 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
 	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
 	queued?.();
 	try {
+		await checkComment(write.key, session);
 		await api(write.method, write.path, write.body, { keepalive: true });
 	} catch (e) {
 		if (unreachable(e)) return false;
@@ -75,6 +80,9 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
  * change, to send when Jira answers again. True when Jira has it now.
  */
 export async function send(key: string, method: string, path: string, body: unknown, label: string, queued?: () => void): Promise<boolean> {
+	// Service requests use their own visibility-aware, online-only endpoint.
+	if (path.startsWith('servicedeskapi/') || (COMMENT.test(path) && issues.get()[key]?.project && projectKind(issues.get()[key]) === 'service'))
+		throw new JiraError('Choose an audience in the service request.', 400);
 	// One id per press of Send. Capture what was already there before the first POST,
 	// never on replay: after a reload the cached comments might include this submission.
 	let submission: Submission | undefined;
@@ -88,6 +96,7 @@ export async function send(key: string, method: string, path: string, body: unkn
 	const direct = !submission && !queue.get().length && !posting;
 	const attempt = async () => {
 		try {
+			if (COMMENT.test(path)) await checkComment(key, session);
 			await api(method, path, body, { keepalive: method === 'POST' && path.endsWith('/comment') });
 			return true;
 		} catch (e) {
@@ -208,6 +217,11 @@ async function drain() {
 			}
 			if (!sameSession(session) || !queue.get().includes(w)) break;
 			try {
+				// Pre-upgrade comments carry no audience. Check the live ticket, not the
+				// local cache, before replaying a Jira comment after a move or a reload.
+				if (w.path.startsWith('servicedeskapi/')) throw new JiraError('Choose an audience in the service request.', 400);
+				if (COMMENT.test(w.path)) await checkComment(w.key, session);
+				if (!sameSession(session) || !queue.get().includes(w)) break;
 				await api(w.method, w.path, w.body);
 			} catch (e) {
 				if (unreachable(e)) break;

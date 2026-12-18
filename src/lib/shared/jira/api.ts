@@ -16,6 +16,7 @@ export type Comment = {
   body: Rich;
   created: string;
   pending?: boolean;
+  jsdPublic?: boolean;
 };
 /** One edit from the issue's changelog: who changed which fields, from what to what. */
 export type Change = {
@@ -27,7 +28,7 @@ export type Change = {
 };
 /** A file attached to the issue; its description and comments show it by name (ADF `media`). */
 export type Attachment = File & { size: number; created: string; author: User | null };
-export type Transition = { id: string; name: string; to: Status };
+export type Transition = { id: string; name: string; to: Status; hasScreen?: boolean };
 /** Another issue as a parent, subtask or link shows it. */
 export type Ref = { key: string; summary: string; status: Status; type: string; typeIcon?: string };
 /** A link to another issue, `label` from this issue's side ("blocks", "is blocked by"); `id`: Jira's, to remove it. */
@@ -58,7 +59,7 @@ export type Issue = {
   assignee: User | null;
   reporter: User | null;
   /** `avatar`: Jira's URL of the project's icon, only through the proxy (Cloud serves it signed in). */
-  project: { key: string; name: string; avatar?: string };
+  project: { key: string; name: string; avatar?: string; type?: string };
   labels: string[];
   created: string;
   updated: string;
@@ -119,11 +120,33 @@ export type View = {
   release?: { project: string; start: string | null; date: string | null; released: boolean };
 };
 
+// Keep keywords in strings, keys and nested expressions intact when combining filters.
+export function splitQuery(s: string) {
+  let depth = 0, start = 0, or = false;
+  const terms: string[] = [];
+  let order = '';
+  for (const match of s.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\(|\)|(?<![^\s)])(?:AND|OR|ORDER\s+BY)(?![^\s(])/gi)) {
+    const t = match[0].toUpperCase();
+    if (t === '(') depth++;
+    else if (t === ')') depth--;
+    else if (!depth && t === 'OR') or = true;
+    else if (!depth && t === 'AND') {
+      terms.push(s.slice(start, match.index).trim());
+      start = match.index + t.length;
+    } else if (!depth && t.startsWith('ORDER')) {
+      order = s.slice(match.index + t.length).trim();
+      s = s.slice(0, match.index);
+      break;
+    }
+  }
+  const where = s.trim();
+  terms.push(s.slice(start).trim());
+  return { where, order, or, terms: or ? [where] : terms.filter(Boolean) };
+}
 /** `jql` narrowed by `extra`, its ORDER BY kept at the end. */
 export function and(jql: string, extra: string) {
-  const [, where = "", order = ""] =
-    jql.match(/^([\s\S]*?)((?:^|\s)ORDER\s+BY\s[\s\S]*)?$/i) ?? [];
-  return `${where.trim() ? `(${where.trim()}) AND ` : ""}(${extra})${order && ` ${order.trim()}`}`;
+  const { where, order } = splitQuery(jql);
+  return (where ? '(' + where + ') AND ' : '') + '(' + extra + ')' + (order ? ' ORDER BY ' + order : '');
 }
 
 const LISTED = [
@@ -205,6 +228,7 @@ const comment = (c: any): Comment => ({
   author: user(c.author),
   body: c.body ?? null,
   created: c.created,
+  ...(typeof c.jsdPublic === "boolean" && { jsdPublic: c.jsdPublic }),
 });
 
 const ref = (r: any): Ref => ({
@@ -284,6 +308,7 @@ export function normalize(raw: any): Issue {
     project: {
       key: f.project?.key ?? "",
       name: f.project?.name ?? "",
+      type: f.project?.projectTypeKey ?? "",
       avatar: f.project?.avatarUrls?.["32x32"],
     },
     labels: f.labels ?? [],
@@ -338,6 +363,7 @@ export function normalize(raw: any): Issue {
       id: t.id,
       name: t.name,
       to: status(t.to),
+      hasScreen: t.hasScreen,
     }));
   return issue;
 }
@@ -408,7 +434,7 @@ export async function api<T = any>(
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) {
     const text =
-      data.error ??
+      (typeof data.error === 'string' ? data.error : data.errorMessage) ??
       [...(data.errorMessages ?? []), ...Object.values(data.errors ?? {})].join(
         ". ",
       );

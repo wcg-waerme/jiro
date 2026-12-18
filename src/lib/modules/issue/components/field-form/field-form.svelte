@@ -14,6 +14,7 @@
 	const rich = $derived($me?.kind === 'cloud');
 	/** The values of choices, dates, numbers and text, as their controls give them. */
 	let typed = $state<Record<string, string>>({});
+	const multiple = $state<Record<string, string[]>>({});
 	/** Those of people and labels, by field id: picked as the issue page picks them. */
 	let picked = $state<Record<string, User | string[] | null>>({});
 	let picking = $state<{ what: 'user' | 'labels'; id: string; anchor: Box; owner: Element } | null>(null);
@@ -30,32 +31,46 @@
 	export function body(): Record<string, unknown> {
 		const out: Record<string, unknown> = {};
 		for (const [id, f] of fields) {
-			const v = typed[id] ?? '';
+			const v = String(typed[id] ?? '');
 			const kind = editor(f.schema);
 			const opt = f.options?.find((o) => o.id === v) ?? null;
-			if (kind === 'user') out[id] = change.user(userOf(id), rich).body;
+			// An untouched optional control must never clear a value already on the issue.
+			if (kind === 'user' ? !userOf(id) : kind === 'labels' ? !labelsOf(id).length : kind === 'options' ? !multiple[id]?.length : !v.trim()) continue;
+			if (f.schema.type === 'datetime') out[id] = new Date(v).toISOString().replace('Z', '+0000');
+			else if (kind === 'user') out[id] = change.user(userOf(id), rich).body;
 			else if (kind === 'labels') out[id] = change.labels(labelsOf(id)).body;
 			else if (kind === 'option') out[id] = change.option(opt).body;
-			else if (kind === 'options') out[id] = change.options(opt ? [opt] : []).body;
+			else if (kind === 'options') out[id] = change.options((f.options ?? []).filter((o) => multiple[id].includes(o.id))).body;
 			else if (kind === 'date' || kind === 'number' || kind === 'text') out[id] = change[kind](v).body;
 		}
 		return out;
 	}
 
-	const control = 'h-control rounded-md border bg-card px-2 text-text';
+	export function missing() {
+		const values = body();
+		return fields.find(([id, f]) => f.required && !(id in values))?.[1].name;
+	}
+
+	const control = 'h-control min-w-0 w-full rounded-md border bg-card px-2 text-text pointer-coarse:min-h-11';
 </script>
 
-<div class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 {cls}">
+<div class="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-[8rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 {cls}">
 	{#each fields as [id, f] (id)}
 		{@const kind = editor(f.schema)}
-		<label class="truncate text-small text-text-muted" for="{prefix}-{id}" title={f.name}>{f.name}</label>
-		{#if kind === 'option' || kind === 'options'}
-			<select id="{prefix}-{id}" class={control} bind:value={typed[id]} required>
+		<label class="truncate text-small text-text-muted" for="{prefix}-{id}" title={f.name}>{f.name}{#if f.required}<span aria-hidden="true"> *</span>{/if}</label>
+		{#if kind === 'options'}
+			<select id="{prefix}-{id}" class="min-h-20 rounded-md border bg-card px-2" multiple bind:value={multiple[id]} required={f.required}>
+				{#each f.options ?? [] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
+			</select>
+		{:else if kind === 'option'}
+			<select id="{prefix}-{id}" class={control} bind:value={typed[id]} required={f.required}>
 				<option value=""></option>
 				{#each f.options ?? [] as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
 			</select>
+		{:else if f.schema.type === 'datetime'}
+			<input id="{prefix}-{id}" class={control} type="datetime-local" bind:value={typed[id]} required={f.required} />
 		{:else if kind === 'date' || kind === 'number' || kind === 'text'}
-			<input id="{prefix}-{id}" class={control} type={kind} step="any" bind:value={typed[id]} required />
+			<input id="{prefix}-{id}" class={control} type={kind} step="any" bind:value={typed[id]} required={f.required} />
 		{:else if kind === 'user'}
 			<button id="{prefix}-{id}" type="button" class="flex h-control items-center gap-1.5 justify-self-start rounded-md border px-2 text-control hover:bg-hover" onclick={(e) => pick('user', e, id)}>
 				<Avatar user={userOf(id)} />{userOf(id)?.name ?? 'Pick someone'}

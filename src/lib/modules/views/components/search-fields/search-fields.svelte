@@ -1,5 +1,7 @@
 <script lang="ts">
 	import X from '@lucide/svelte/icons/x';
+	import ListTree from '@lucide/svelte/icons/list-tree';
+	import RuleBuilder from './rule-builder.svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import UsersRound from '@lucide/svelte/icons/users-round';
 	import type { Cat, User } from '#lib/shared/jira/api.ts';
@@ -12,7 +14,8 @@
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { choices, findTeams, issues, people as known, searchPeople } from '#lib/modules/issue/model/index.ts';
 	import type { Opt } from '#lib/shared/jira/fields.ts';
-	import { catalog, criteria, loadCatalog, reviewerField, searched, searchFor, teamField, valuesOf, withValues, type Criteria } from '#lib/modules/views/model/index.ts';
+	import { asJql, catalog, criteria, loadCatalog, reviewerField, searched, searchFor, teamField, valuesOf, withValues, type Criteria } from '#lib/modules/views/model/index.ts';
+	import { parseRules } from '#lib/modules/views/model/rules.ts';
 
 	/** `q`: the text the fields read their values from and write theirs into (Search's, or a filter's draft). */
 	let { q, onchange }: { q: string; onchange: (q: string) => void } = $props();
@@ -41,6 +44,13 @@
 
 	// `first`: what was chosen when it opened, listed on top; kept as it was, so rows don't jump while ticking
 	let open = $state<{ field: Field; anchor: Box; owner: Element; first: string[] } | null>(null);
+	let trigger = $state<HTMLButtonElement>();
+	export function showRules() {
+		if (trigger) rules = { owner: trigger, anchor: trigger.getBoundingClientRect() };
+	}
+	let rules = $state<{ owner: HTMLButtonElement; anchor: Box } | null>(null);
+	// A partial expression or an advanced query must stay intact even when a quick filter is clicked.
+	const editable = $derived(!!parseRules(asJql(q)));
 	const cached = $derived(Object.values($issues));
 
 	// an option, and what draws beside it as elsewhere in Jiro: a project's avatar, a type's icon, a status, a person, a
@@ -76,13 +86,20 @@
 	});
 
 	const named = (f: Field, v: string) => options[f].find((o) => o.id === v)?.label ?? v;
+	function suggestions(field: string) {
+		const key = field.toLowerCase();
+		if (key === 'statuscategory') return ['To Do', 'In Progress', 'Done'].map((id) => ({ id, label: id }));
+		if (!Object.hasOwn(options, key)) return [];
+		return options[key as Field].filter((o) => !PERSON.includes(key as Field) || (o.id !== 'none' && o.id !== 'me'));
+	}
 	// the fields write their JQL into Search's text and read what is chosen back from it: the text is the one truth,
 	// edited by hand or by a field
-	const chosen = (f: Field) => valuesOf(q, f);
+	const chosen = (f: Field) => editable ? valuesOf(q, f) : [];
 	const mine = $derived(chosen('assignee').includes('me'));
 	const any = $derived(fields.some(([f]) => chosen(f).length));
 
 	function toggle(f: Field, v: string) {
+		if (!editable) return;
 		const now = chosen(f);
 		onchange(withValues(q, f, now.includes(v) ? now.filter((x) => x !== v) : [...now, v]));
 	}
@@ -99,8 +116,12 @@
 </script>
 
 <div class="flex items-center gap-1.5 overflow-x-auto px-3 pb-2 md:flex-wrap">
+	<button class="flex h-control shrink-0 items-center gap-1.5 rounded-md border px-2 text-control text-text-muted hover:bg-hover hover:text-text aria-expanded:bg-accent-tint aria-expanded:text-text"
+		bind:this={trigger} aria-haspopup="dialog" aria-expanded={!!rules} onclick={() => rules ? (rules = null) : showRules()}>
+		<ListTree class="size-icon-sm" />Rules
+	</button>
 	<button class="flex h-control shrink-0 items-center gap-1.5 rounded-md border px-2 text-control {mine ? 'bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}"
-		aria-label="Assigned to me" aria-pressed={mine} onclick={() => toggle('assignee', 'me')}>
+		aria-label="Assigned to me" aria-pressed={mine} disabled={!editable} onclick={() => toggle('assignee', 'me')}>
 		<Avatar user={$me?.user ?? null} class="size-4 text-[0.4375rem]" />Me
 	</button>
 	{#each fields as [f, name] (f)}
@@ -108,6 +129,7 @@
 		<button
 			class="flex h-control max-w-64 shrink-0 items-center gap-1 rounded-md border px-2 text-control max-md:px-3 {values.length ? 'bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}"
 			aria-label={name}
+			disabled={!editable}
 			onclick={(e) => show(f, e)}
 		>
 			<span class="truncate">{name}{values.length ? `: ${values.map((v) => named(f, v)).join(', ')}` : ''}</span>
@@ -121,6 +143,10 @@
 	{/each}
 	{#if any}<button class="h-control shrink-0 rounded-md px-2 text-control text-text-faint hover:bg-hover hover:text-text" onclick={clear}>Clear</button>{/if}
 </div>
+
+{#if rules}
+	<RuleBuilder {...rules} {q} {suggestions} {onchange} onclose={() => (rules = null)} />
+{/if}
 
 {#if open}
 	{@const f = open.field}

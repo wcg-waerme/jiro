@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ListTree from '@lucide/svelte/icons/list-tree';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import CircleDashed from '@lucide/svelte/icons/circle-dashed';
 	import Folder from '@lucide/svelte/icons/folder';
@@ -32,6 +33,7 @@
 		persons,
 		chosen,
 		facets,
+		onrules,
 		onclose
 	}: {
 		anchor: Box;
@@ -43,12 +45,13 @@
 		persons: Array<{ id: string; user: User | null; count: number }>;
 		chosen: string[];
 		facets: string[];
+		onrules?: () => void;
 		onclose: () => void;
 	} = $props();
 
 	type Kind = 'person' | 's' | 't' | 'l' | 'm' | 'y' | 'j' | 'r' | 'v';
 	/** An entry: clear all, a kind to open, a person, or a facet (a status, priority, type, label, team, project, reporter or reviewer). */
-	type F = { kind: 'clear' } | { kind: 'open'; to: Kind } | { kind: 'person'; id: string; user: User | null } | { kind: 'facet'; id: string; cat?: Cat; icon?: string; name?: string; user?: User };
+	type F = { kind: 'rules' } | { kind: 'clear' } | { kind: 'open'; to: Kind } | { kind: 'person'; id: string; user: User | null } | { kind: 'facet'; id: string; cat?: Cat; icon?: string; name?: string; user?: User };
 	type Option = { id: string; label: string; value: F };
 
 	const KINDS: Array<[Kind, string]> = [
@@ -111,7 +114,8 @@
 		// typed at the top: the kinds and every value, the picker keeps the ones that match
 		const self = values.person.find((v) => v.id === `p:${$me?.user.id}`);
 		const shortcut = self && !chosen.includes($me!.user.id) ? [{ ...self, label: 'Assigned to me' }] : [];
-		return query.trim() ? [...kinds, ...KINDS.flatMap(([k]) => values[k])] : [...clear, ...kinds, ...shortcut];
+		const rules: Option[] = onrules ? [{ id: 'rules', label: 'Refine with rules in Search', value: { kind: 'rules' } }] : [];
+		return query.trim() ? [...rules, ...kinds, ...KINDS.flatMap(([k]) => values[k])] : [...clear, ...kinds, ...shortcut, ...rules];
 	});
 
 	function go(to: Kind | null) {
@@ -120,7 +124,8 @@
 	}
 
 	function pick(f: F) {
-		if (f.kind === 'open') go(f.to);
+		if (f.kind === 'rules') onrules?.();
+		else if (f.kind === 'open') go(f.to);
 		else if (f.kind === 'clear') {
 			choose(view, []);
 			setFacets(view, []);
@@ -144,7 +149,8 @@
 	{onclose}
 >
 	{#snippet icon(f: F)}
-		{#if f.kind === 'clear'}<X class="size-4 text-text-muted" />
+		{#if f.kind === 'rules'}<ListTree class="size-icon text-text-muted" />
+		{:else if f.kind === 'clear'}<X class="size-4 text-text-muted" />
 		{:else if f.kind === 'open'}
 			{@const Icon = { person: UserIcon, s: CircleDashed, t: Shapes, l: Tag, m: Users, y: SignalHigh, j: Folder, r: UserPen, v: UserCheck }[f.to]}
 			<Icon class="size-icon text-text-muted" />

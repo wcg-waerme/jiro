@@ -58,6 +58,9 @@
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
+	import { WebLinks } from '#lib/modules/issue/components/web-links/index.ts';
+	import { RequestComposer } from '#lib/modules/issue/components/request-composer/index.ts';
+	import { projectKind, requestAccess, requestAudiences, sameSession, type RequestAccess, type RequestAudience } from '#lib/modules/issue/model/index.ts';
 
 	let {
 		issue,
@@ -231,6 +234,37 @@
 
 	// the composer starts with what was left in it, here or in another tab
 	const account = me.get();
+	const kind = $derived(projectKind(issue));
+	let access = $state<RequestAccess | 'checking'>('checking');
+	let retry = $state(0);
+	let hasRequestDraft = $state(false);
+	const ordinary = $derived(kind === 'ordinary' || (kind === 'unknown' && access === 'ordinary'));
+	$effect(() => {
+		retry;
+		if (kind === 'ordinary' || !account) return;
+		access = 'checking';
+		let active = true;
+		requestAccess(untrack(() => issue), account).then((value) => {
+			if (active && sameSession(account)) access = value;
+		});
+		return () => (active = false);
+	});
+
+	// JSM can omit the visibility flag in Jira's ordinary comment list.
+	const unlabelled = $derived(ordinary ? '' : (issue.comments ?? []).filter((c) => c.jsdPublic == null && !c.pending).map((c) => c.id).join(','));
+	let audiences = $state<Record<string, RequestAudience>>({});
+	$effect(() => {
+		if (!account || !unlabelled || access === 'checking') return;
+		let active = true;
+		requestAudiences(untrack(() => issue.key), account, unlabelled.split(',')).then((result) => {
+			if (active && sameSession(account)) audiences = result;
+		}).catch(() => { /* Visibility stays unknown. */ });
+		return () => (active = false);
+	});
+	const audienceOf = (c: Comment) => c.jsdPublic == null ? audiences[c.id] : c.jsdPublic ? 'public' : 'internal';
+
+	// An older queued comment can return to this issue without an audience.
+	// Keep it separate for manual review, never seed a customer reply with it.
 	const drafts = draftsFor(account?.site, account?.user.id);
 	const left = untrack(() => drafts?.get()[issue.key]);
 	let draft = $state(typeof left === 'string' ? left : '');
@@ -239,7 +273,7 @@
 	let back = $state<Pm>(left && typeof left === 'object' ? (left as Pm) : { type: 'doc', content: [{ type: 'paragraph' }] });
 	$effect(() => {
 		// the editor hands its document over once mounted
-		if (!drafts || $me?.site !== account?.site || $me?.user.id !== account?.user.id || (rich && !doc)) return;
+		if (!ordinary || !drafts || $me?.site !== account?.site || $me?.user.id !== account?.user.id || (rich && !doc)) return;
 		const now = rich ? doc && toAdf(doc) && doc : draft.trim() && draft;
 		const key = untrack(() => issue.key);
 		drafts.setKey(key, now ? $state.snapshot(now) : undefined);
@@ -270,7 +304,7 @@
 	}
 	let preparing = $state(false);
 	function send() {
-		if (replyUploads || preparing) return;
+		if (!ordinary || replyUploads || preparing) return;
 		const body: Rich = rich ? (doc ? toAdf(doc) : null) : draft.trim();
 		if (!body) return;
 		const key = issue.key;
@@ -296,7 +330,7 @@
 
 	// one of my comments edited in place: its document (Cloud) or wiki markup (Server/DC) while it is
 	// ponytail: only my own comments; Jira lets admins edit anyone's, ask Jira's permissions if that's wanted
-	const mine = (c: Comment) => !c.pending && !!c.author && c.author.id === $me?.user.id;
+	const mine = (c: Comment) => ordinary && !c.pending && !!c.author && c.author.id === $me?.user.id;
 	let editing = $state<{ id: string; doc?: Pm; initial: Pm; draft: string } | null>(null);
 	let editUploads = $state(0);
 	let savingEdit = $state(false);
@@ -308,7 +342,7 @@
 	const unfolded = $state<Record<string, boolean>>({});
 	const long = (id: string) => (heights[id] ?? 0) > 16 * rem();
 	async function saveEdit() {
-		if (!editing || editUploads || savingEdit) return;
+		if (!ordinary || !editing || editUploads || savingEdit) return;
 		const body: Rich = rich ? (editing.doc ? toAdf(editing.doc) : null) : editing.draft.trim();
 		if (!body) return;
 		const atSave = rich ? editing.doc : editing.draft;
@@ -449,7 +483,7 @@
 	function dragOver(e: DragEvent) {
 		if (!e.dataTransfer?.types.includes('Files')) return;
 		const inline = !!(e.target as Element).closest('[contenteditable=true]');
-		dragging = loaded && rich && !attaching && !inline;
+		dragging = loaded && rich && !attaching && !inline && (ordinary || !reply?.contains(e.target as Node));
 		if (e.defaultPrevented) return;
 		e.preventDefault(); // a drop elsewhere must never navigate away from an unfinished draft
 		e.dataTransfer.dropEffect = inline || dragging ? 'copy' : 'none';
@@ -458,6 +492,7 @@
 		dragging = false;
 		if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
 		e.preventDefault();
+		if (!ordinary && reply?.contains(e.target as Node)) return;
 		if (!(e.target as Element).closest('[contenteditable=true]')) addFiles([...e.dataTransfer.files]);
 	}
 	async function upload(files: File[]): Promise<Pm[]> {
@@ -827,6 +862,7 @@
 					{:else}
 						<button class="-ml-2 flex h-control items-center gap-1.5 self-start rounded-md px-2 text-control text-text-faint hover:bg-hover hover:text-text" onclick={addLink}><Plus class="size-icon-sm" />Link an issue</button>
 					{/each}
+					<WebLinks {issue} {onerror} />
 				</section>
 			{/if}
 		</div>
@@ -908,7 +944,28 @@
 						<ArrowDownUp class="size-icon-sm" />{$newest ? 'Newest first' : 'Oldest first'}
 					</button>
 				</h2>
-				{@render composer()}
+				{#if ordinary}
+					{@render composer()}
+				{:else}
+					{#if draft || toAdf(back)}
+						<details class="rounded-md border p-2 text-small">
+							<summary>Unsent Jira comment · review before copying</summary>
+							{#if draft}<p class="whitespace-pre-wrap">{draft}</p>
+							{:else}<fieldset disabled class="tiptap min-w-0">{@html html(toAdf(back), issue.attachments)}</fieldset>{/if}
+						</details>
+					{/if}
+					{#if account && access === 'agent'}
+						<RequestComposer {issue} {account} {onerror} newest={$newest} bind:form={reply} bind:hasDraft={hasRequestDraft} />
+					{:else if access === 'checking'}
+						<p class="text-small text-text-muted">Checking comment access…</p>
+					{:else}
+						<div class="flex flex-wrap items-center gap-2 text-small text-text-muted" role="status">
+							{access === 'denied' ? 'No agent access to this request.' : 'Could not verify comment access.'}
+							<button class="min-h-control rounded-md border px-2 hover:bg-hover pointer-coarse:min-h-11" onclick={() => retry++}>Retry</button>
+							<a class="text-link hover:underline" href="{site}/browse/{issue.key}" target="_blank" rel="noreferrer">Open request in Jira</a>
+						</div>
+					{/if}
+				{/if}
 				{#if !loaded}
 					{@render skeleton(3)}
 				{:else if $feed === 'activity' && !$newest}{@render created()}{/if}
@@ -927,7 +984,13 @@
 									</span>
 								{/if}
 							</div>
-							{#if editing?.id === c.id}
+							{#if !ordinary}
+								{@const audience = audienceOf(c)}
+								<span class="self-start rounded-md bg-accent-tint px-1.5 py-0.5 text-small text-text-muted">
+									{audience === 'public' ? 'Visible to customers' : audience === 'internal' ? 'Internal note' : 'Visibility unknown'}
+								</span>
+							{/if}
+							{#if ordinary && editing?.id === c.id}
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions: Esc from the editor inside it -->
 								<form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), saveEdit())} onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && (e.stopPropagation(), !editUploads && !savingEdit && (editing = null))}>
 									{#if rich}
@@ -981,10 +1044,10 @@
 			</section>
 		</div>
 	</div>
-	{#if compact && !editing && showReplyLink}
+	{#if compact && !editing && reply && showReplyLink}
 		<div class="shrink-0 border-t px-3 pt-1 pb-[calc(var(--page-bottom)+0.25rem)] group-has-[[contenteditable=true]:focus,textarea:focus,[aria-label=Formatting]:focus-within]/detail:hidden">
 			<button class="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-text-muted hover:bg-hover" onclick={focusReply}>
-				<MessageSquare class="size-icon-sm" />{(rich ? doc && toAdf(doc) : draft.trim()) ? 'Continue draft' : 'Add a comment…'}
+				<MessageSquare class="size-icon-sm" />{(ordinary ? (rich ? doc && toAdf(doc) : draft.trim()) : hasRequestDraft) ? 'Continue draft' : 'Add a comment…'}
 			</button>
 		</div>
 	{/if}

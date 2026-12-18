@@ -1,0 +1,208 @@
+import { expect, test, type Page } from '@playwright/test';
+import { fakeJira, signIn } from './jira.ts';
+
+async function serviceDesk(page: Page) {
+	const jira = await fakeJira(page);
+	const issue = jira.issues[0];
+	issue.fields.project.projectTypeKey = 'service_desk';
+	const api = { agent: true, request: true, refuse: false, loseResponse: false, posts: [] as { public: boolean; body: string }[] };
+	await page.route(/\/api\/2\/mypermissions\?/, (route) => route.fulfill({ json: { permissions: {
+		ADD_COMMENTS: { havePermission: true }, SERVICEDESK_AGENT: { havePermission: api.agent }
+	} } }));
+	await page.route(/\/servicedeskapi\/request\/DEMO-1(?:\/comment)?(?:\?.*)?$/, (route) => {
+		const req = route.request();
+		if (!api.request) return route.fulfill({ json: {}, status: 404 });
+		if (req.url().endsWith('/DEMO-1')) return route.fulfill({ json: { issueKey: 'DEMO-1', serviceDeskId: '4' } });
+		if (req.method() === 'GET') return route.fulfill({ json: { start: 0, isLastPage: true, values: [{ id: 'c1', public: true }] } });
+		expect(req.url()).toMatch(/\/DEMO-1\/comment$/);
+		const payload = req.postDataJSON();
+		api.posts.push(payload);
+		if (api.refuse) return route.fulfill({ json: { errorMessage: 'Request has closed' }, status: 403 });
+		const id = 'jsm-' + api.posts.length;
+		const body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: payload.body }] }] };
+		issue.fields.comment.comments.push({ id, body, created: new Date().toISOString(), author: { accountId: 'me', displayName: 'Agent' }, jsdPublic: payload.public } as any);
+		issue.fields.updated = new Date().toISOString();
+		if (api.loseResponse) return route.abort('connectionreset');
+		return route.fulfill({ status: 201, json: { id, ...payload } });
+	});
+	const start = async () => {
+		await signIn(page);
+		await page.locator('main [data-key="DEMO-1"]').click();
+	};
+	return { api, jira, start };
+}
+
+test('service requests keep internal and customer drafts separate and show confirmed visibility after reload', async ({ page }) => {
+	await page.setViewportSize({ width: 382, height: 580 });
+	const { api, jira, start } = await serviceDesk(page);
+	await start();
+	const note = page.getByRole('textbox', { name: 'Internal note' });
+	const customer = page.getByRole('textbox', { name: 'Customer reply' });
+	const change = page.getByRole('button', { name: 'Reply to customer' });
+	const article = (text: string) => page.locator('aside article').filter({ hasText: text });
+	await expect(article('Looks good to me')).toContainText('Visible to customers');
+	await note.fill('Check our service logs');
+	await change.click();
+	await expect(customer).toHaveValue('');
+	await customer.fill('Thanks for reporting this');
+	await expect(page.getByText('Draft in this browser')).toBeVisible();
+	await page.reload();
+	await expect(note).toHaveValue('Check our service logs');
+	await page.getByRole('button', { name: 'Save internal note' }).click();
+	await expect(article('Check our service logs')).toContainText('Internal note');
+	await expect(note).toHaveValue('');
+	await change.click();
+	await expect(customer).toHaveValue('Thanks for reporting this');
+	await page.getByRole('button', { name: 'Send reply' }).click();
+	await expect(article('Thanks for reporting this')).toContainText('Visible to customers');
+	await expect(note).toHaveValue('');
+	await page.reload();
+	await expect(article('Check our service logs')).toContainText('Internal note');
+	await expect(article('Thanks for reporting this')).toContainText('Visible to customers');
+	await change.click();
+	await expect(customer).toHaveValue('');
+	expect(api.posts).toEqual([{ public: false, body: 'Check our service logs' }, { public: true, body: 'Thanks for reporting this' }]);
+	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toEqual([]);
+});
+
+test('missing request or agent permission never falls back to generic comments', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	api.request = false;
+	await start();
+	await expect(page.getByText('No agent access to this request.')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Comment', exact: true })).toHaveCount(0);
+	api.request = true;
+	api.agent = false;
+	await page.reload();
+	await expect(page.getByText('No agent access to this request.')).toBeVisible();
+	api.agent = true;
+	await page.getByRole('button', { name: 'Retry', exact: true }).click();
+	const note = page.getByRole('textbox', { name: 'Internal note' });
+	await note.fill('Private draft');
+	api.agent = false;
+	await note.press('Control+Enter');
+	await expect(page.getByText(/Nothing was sent/)).toBeVisible();
+	await expect(note).toHaveValue('Private draft');
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('refused and unconfirmed JSM replies retain their draft without replay', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	await start();
+	const change = page.getByRole('button', { name: 'Reply to customer' });
+	const reply = page.getByRole('textbox', { name: 'Customer reply' });
+	await change.click();
+	await reply.fill('Confirm the date');
+	api.refuse = true;
+	await reply.press('Control+Enter');
+	await expect(page.locator('aside form [role=alert]')).toBeVisible();
+	await expect(reply).toHaveValue('Confirm the date');
+	api.refuse = false;
+	api.loseResponse = true;
+	await reply.press('Control+Enter');
+	await expect(page.getByText(/Check the request before sending again/)).toBeVisible();
+	await page.reload();
+	await expect(page.locator('aside article').filter({ hasText: 'Confirm the date' })).toHaveCount(1);
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('');
+	await change.click();
+	await expect(reply).toHaveValue('Confirm the date');
+	expect(api.posts).toHaveLength(2);
+	expect(jira.writes).toEqual([]);
+});
+
+async function moveRequest(page: Page, extra = {}) {
+	const { api, jira, start } = await serviceDesk(page);
+	const fields = {
+		customfield_561: { name: 'Next review', required: true, schema: { type: 'datetime' }, operations: ['set'] },
+		customfield_562: { name: 'Next audit', required: false, schema: { type: 'date' } },
+		customfield_563: { name: 'Locations', schema: { type: 'array', items: 'option' }, allowedValues: [{ id: 'a', value: 'A' }, { id: 'b', value: 'B' }] },
+		...extra
+	};
+	await page.route('**/issue/DEMO-1/transitions?**', (route) => route.fulfill({ json: { transitions: [
+		{ id: '2', fields: {} }, { id: '3', hasScreen: true, fields }
+	] } }));
+	await start();
+	const move = async () => {
+		await expect(page.locator('aside [data-status-button]')).toContainText('Open');
+		await page.keyboard.press('s');
+		await page.getByRole('option', { name: /Done/ }).click();
+		const form = page.getByRole('dialog', { name: 'Move DEMO-1 to Done' });
+		await expect(form).toBeVisible();
+		return form;
+	};
+	return { api, jira, move };
+}
+
+test('the chosen Jira transition asks before moving and sends only the selected audience after confirmation', async ({ page }) => {
+	await page.setViewportSize({ width: 382, height: 580 });
+	const { api, jira, move } = await moveRequest(page);
+	const first = await move();
+	await first.getByRole('button', { name: 'Move', exact: true }).click();
+	await expect(first).toBeVisible();
+	await first.getByRole('button', { name: 'Cancel' }).click();
+	await expect(first).toBeHidden();
+	const form = await move();
+	const value = '2027-01-21T11:35';
+	await form.getByLabel('Next review').fill(value);
+	await form.getByLabel('Locations').selectOption(['a', 'b']);
+	await form.getByLabel('After the move').selectOption('internal');
+	await form.getByLabel('Internal note').fill('Never send this to the customer');
+	await form.getByLabel('After the move').selectOption('public');
+	await expect(form.getByLabel('Customer reply')).toHaveValue('');
+	await form.getByLabel('Customer reply').fill('We fixed it');
+	expect(jira.writes).toEqual([]);
+	expect(api.posts).toEqual([]);
+	await form.getByRole('button', { name: 'Move and send reply' }).click();
+	await expect.poll(() => api.posts).toEqual([{ public: true, body: 'We fixed it' }]);
+	expect(jira.writes.map((w) => w.body)).toEqual([{ transition: { id: '3' }, fields: {
+		customfield_561: await page.evaluate((v) => new Date(v).toISOString().replace('Z', '+0000'), value),
+		customfield_563: [{ id: 'a' }, { id: 'b' }]
+	} }]);
+	await page.reload();
+	await expect(page.locator('aside [data-status-button]')).toContainText('Done');
+	await expect(page.locator('aside article').filter({ hasText: 'We fixed it' })).toContainText('Visible to customers');
+});
+
+test('refusals keep notes private, including when only the move succeeded', async ({ page }) => {
+	const { api, jira, move } = await moveRequest(page);
+	for (const attempt of [1, 2]) {
+		const form = await move();
+		await form.getByLabel('Next review').fill('2027-01-21T11:35');
+		await form.getByLabel('After the move').selectOption('internal');
+		await form.getByLabel('Internal note').fill('Private ' + attempt);
+		jira.refuse = attempt === 1 ? { status: 400, body: { errorMessages: ['Blocked by workflow'] } } : null;
+		api.refuse = true;
+		await form.getByRole('button', { name: 'Move and save note' }).click();
+		await expect(page.locator('aside').getByLabel('Internal note', { exact: true })).toHaveValue(attempt === 1 ? 'Private 1' : 'Private 2\nPrivate 1');
+		if (attempt === 1) expect(api.posts).toEqual([]);
+	}
+	await expect(page.getByRole('alert')).toContainText('DEMO-1 moved');
+	await page.reload();
+	await expect(page.locator('aside [data-status-button]')).toContainText('Done');
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('Private 2\nPrivate 1');
+	expect(api.posts).toEqual([{ public: false, body: 'Private 2' }]);
+});
+
+test('a mandatory workflow comment requiring an atomic transition stays in Jira', async ({ page }) => {
+	const { api, jira, move } = await moveRequest(page, { comment: { name: 'Justification', required: true, schema: { type: 'string' } } });
+	const form = await move();
+	await expect(form.getByRole('alert')).toContainText('Justification');
+	await expect(form.getByRole('link', { name: 'Open in Jira' })).toHaveAttribute('href', /\/browse\/DEMO-1$/);
+	await expect(form.getByRole('button', { name: /Move/ })).toHaveCount(0);
+	expect(jira.writes).toEqual([]);
+	expect(api.posts).toEqual([]);
+});
+
+test('signing out warns about unsent notes and cancelling preserves the draft', async ({ page }) => {
+	const { start } = await serviceDesk(page);
+	await start();
+	await page.getByRole('textbox', { name: 'Internal note' }).fill('Not sent');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	await page.locator('[popovertarget="workspace"]').click();
+	const prompt = page.waitForEvent('dialog').then(async (dialog) => { await dialog.dismiss(); return dialog.message(); });
+	await page.getByRole('button', { name: 'Sign out of demo' }).click({ noWaitAfter: true });
+	expect(await prompt).toContain('unsent');
+	await page.locator('main [data-key="DEMO-1"]').click();
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('Not sent');
+});
