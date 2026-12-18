@@ -1,6 +1,7 @@
 // Jira's REST API through the /api/jira proxy. Lists use API v2 on both Cloud and Server/DC. An opened issue's rich text
 // comes from v3 on Cloud (ADF document trees, edited in Tiptap) and v2 on Server/DC (wiki markup, kept as plain text).
 import type { Adf, File } from "./adf.ts";
+import { holdUpdate } from "#lib/shared/helpers/update-lock.ts";
 
 export type Kind = "cloud" | "server";
 /** ADF on Cloud, wiki markup on Server/DC. */
@@ -410,6 +411,15 @@ export async function api<T = any>(
   body?: unknown,
   options?: { keepalive: boolean },
 ): Promise<T> {
+  const release = method === "GET" || (method === "POST" && /^api\/[23]\/search(?:\/jql)?$/.test(path)) ? undefined : holdUpdate();
+  try {
+    return await call<T>(method, path, body, options);
+  } finally {
+    release?.();
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown, options?: { keepalive: boolean }): Promise<T> {
   const form = body instanceof FormData;
   if (Date.now() < quiet) throw new JiraError("Jira asked for a pause: trying again shortly", 429);
   const payload = body === undefined ? undefined : form ? body : JSON.stringify(body);

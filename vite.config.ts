@@ -13,6 +13,7 @@ export default defineConfig({
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
 			adapter: adapter(),
+			version: { pollInterval: 60_000 },
 			// the service worker answers every route offline with the one page it kept as '/': relative paths (../_app)
 			// would point a deeper route's at files that aren't there
 			paths: { relative: false }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { error, me, offline } from '#lib/modules/session/model/session.model.ts';
-import { projectKind, requestAccess, postRequestComment, requestAudiences, ordinaryCommentTarget } from '#lib/modules/issue/model/service-request.ts';
+import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
+import { sendCustomerDocument, projectKind, requestAccess, postRequestComment, requestAudiences, ordinaryCommentTarget } from '#lib/modules/issue/model/service-request.ts';
 import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
 import { issues, open } from '#lib/modules/issue/model/issue.model.ts';
 import { flush, notice, queue, send } from '#lib/modules/issue/model/queue.model.ts';
@@ -174,4 +175,92 @@ test('normal comments and edits check the live target before the first write, ev
 	} finally {
 		issues.set(saved);
 	}
+});
+
+const agentRights = { ...permissions, CREATE_ATTACHMENTS: { havePermission: true }, EDIT_OWN_COMMENTS: { havePermission: true } };
+const document = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Example' }] }] };
+
+test('partial uploads, an access change and a desk change never publish any files', async () => {
+	const files = ['first', 'second'].map((name) => new File([name], name + '.txt'));
+	for (const scenario of ['no permission', 'partial', 'duplicate', 'desk', 'session', 'revoked']) {
+		let uploads = 0, deliveries = 0;
+		me.set(account);
+		globalThis.fetch = (async (url: string, init?: RequestInit) => {
+			if (url.includes('/mypermissions?')) return json({
+				permissions: scenario === 'no permission' || (scenario === 'revoked' && uploads) ? permissions : agentRights
+			});
+			if (url.endsWith(request)) return json({ issueKey: ticket.key, serviceDeskId: scenario === 'desk' && uploads ? '2' : '9' });
+			if (url.endsWith('servicedeskapi/servicedesk/9/attachTemporaryFile') && init?.body instanceof FormData) {
+				uploads++;
+				if (scenario === 'session') me.set({ ...account, sessionId: 'other' });
+				if (scenario === 'partial' && uploads === 2) return json({ temporaryAttachments: [] });
+				return json({ temporaryAttachments: [{ temporaryAttachmentId: scenario === 'duplicate' ? '1' : String(uploads) }] });
+			}
+			deliveries++;
+			return json({}, 403);
+		}) as typeof fetch;
+		await expect(postRequestComment(ticket, account, 'internal', 'Do not publish', files)).rejects.toThrow();
+		expect(uploads).toBe(scenario === 'no permission' ? 0 : scenario === 'session' ? 1 : 2);
+		expect(deliveries).toBe(0);
+		expect(updateLocks.get()).toBe(0);
+		expect(queue.get()).toEqual([]);
+	}
+});
+
+test('missing or contradictory attachment confirmation leaves an actionable error and never retries', async () => {
+	let deliveries = 0;
+	let response: unknown;
+	globalThis.fetch = (async (url: string) => {
+		if (url.includes('/mypermissions?')) return json({ permissions: agentRights });
+		if (url.endsWith('/attachTemporaryFile')) return json({ temporaryAttachments: [{ temporaryAttachmentId: '1' }] });
+		if (!url.endsWith(request + '/attachment')) return authorized(url);
+		deliveries++;
+		return json(response, 201);
+	}) as typeof fetch;
+	const sendFiles = () => postRequestComment(ticket, account, 'internal', '', [new File(['test'], 'test.txt')]);
+	response = { comment: { id: '1', public: true }, attachments: { values: [{}] } };
+	await expect(sendFiles()).rejects.toThrow('visible to customers');
+	response = { comment: { id: '2', public: false }, attachments: { values: [] } };
+	await expect(sendFiles()).rejects.toThrow('Check the attachments');
+	response = { attachments: { values: [{}] } };
+	await expect(sendFiles()).rejects.toThrow('Check the request');
+	expect(deliveries).toBe(3);
+	expect(queue.get()).toEqual([]);
+});
+
+test('only an unchanged public reply by this agent can be edited, never a private or stale copy', async () => {
+	const edit = { id: '10', original: document };
+	let writes = 0;
+	for (const scenario of ['denied', 'unknown', 'internal', 'wrong author', 'changed', 'other comment']) {
+		globalThis.fetch = (async (url: string, init?: RequestInit) => {
+			if (init?.method !== 'GET') writes++;
+			if (url.includes('/mypermissions?')) return json({ permissions: scenario === 'denied' ? permissions : agentRights });
+			if (!url.endsWith('/comment/10')) return authorized(url);
+			const author = { accountId: scenario === 'wrong author' ? 'someone' : 'agent' };
+			return json({
+				id: scenario === 'other comment' ? '11' : '10', author,
+				public: scenario === 'unknown' ? undefined : scenario !== 'internal',
+				body: scenario === 'changed' ? { ...document, content: [] } : document
+			});
+		}) as typeof fetch;
+		await expect(sendCustomerDocument(ticket, account, document, edit)).rejects.toThrow();
+	}
+	expect(writes).toBe(0);
+	expect(updateLocks.get()).toBe(0);
+});
+
+test('a successful platform write still needs customer visibility confirmation from JSM', async () => {
+	let writes = 0;
+	globalThis.fetch = (async (url: string, init?: RequestInit) => {
+		if (init?.method === 'POST') {
+			writes++;
+			return json({ id: '82', jsdPublic: true }, 201);
+		}
+		if (url.endsWith(request + '/comment/82')) return json({ id: '82', public: false });
+		return authorized(url);
+	}) as typeof fetch;
+	await expect(sendCustomerDocument(ticket, account, document)).rejects.toThrow('internal');
+	expect(writes).toBe(1);
+	expect(queue.get()).toEqual([]);
+	expect(updateLocks.get()).toBe(0);
 });

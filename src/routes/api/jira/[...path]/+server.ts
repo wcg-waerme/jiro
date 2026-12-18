@@ -38,6 +38,9 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 				// a video seeks by ranges
 				...(request.headers.has('Range') ? { Range: request.headers.get('Range')! } : {}),
 				...(body?.byteLength ? { 'Content-Type': request.headers.get('Content-Type') ?? 'application/json' } : {}),
+				// JSM's temporary file endpoint requires explicit opt-in on some sites.
+				...(/^servicedeskapi\/servicedesk\/\d+\/attachTemporaryFile$/.test(params.path) && request.method === 'POST'
+					? { 'X-ExperimentalApi': 'opt-in' } : {}),
 				// Jira's XSRF check refuses API writes without it
 				'X-Atlassian-Token': 'no-check'
 			},
