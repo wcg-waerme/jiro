@@ -1,4 +1,16 @@
 <script lang="ts">
+	import Calendar from '@lucide/svelte/icons/calendar';
+	import CalendarPlus from '@lucide/svelte/icons/calendar-plus';
+	import CircleDashed from '@lucide/svelte/icons/circle-dashed';
+	import CircleUser from '@lucide/svelte/icons/circle-user';
+	import Clock from '@lucide/svelte/icons/clock';
+	import Flag from '@lucide/svelte/icons/flag';
+	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
+	import Hash from '@lucide/svelte/icons/hash';
+	import Shapes from '@lucide/svelte/icons/shapes';
+	import Tag from '@lucide/svelte/icons/tag';
+	import UserPen from '@lucide/svelte/icons/user-pen';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import ChartColumn from '@lucide/svelte/icons/chart-column';
 	import ChartGantt from '@lucide/svelte/icons/chart-gantt';
 	import Columns3 from '@lucide/svelte/icons/columns-3';
@@ -16,11 +28,15 @@
 		mode,
 		group,
 		onsave,
+		saving,
+		onrefresh,
+		onmore,
+		count,
 		onclose
-	}: { anchor: Box; owner: Element; /** The view's id. */ view: string; mode: Mode; /** The view's grouping when its Display has none. */ group: Grouping; /** Save as a view of this name. */ onsave: (name: string) => void; onclose: () => void } = $props();
+	}: { anchor: Box; owner: Element; /** The view's id. */ view: string; mode: Mode; /** The view's grouping when its Display has none. */ group: Grouping; /** Save as a view of this name. */ onsave: (name: string) => void; saving: boolean; count: number; onrefresh: () => void; onmore?: () => void; onclose: () => void } = $props();
 
 	const display = $derived($displays[view] ?? {});
-	const show = $derived(shownProps(display));
+	const show = $derived(shownProps({ ...display, mode }));
 	const primary = $derived(mode === 'board' ? 'status' : display.group ?? group);
 	const secondary = $derived(mode === 'board' ? display.boardSubgroup : display.subgroup);
 	const order = $derived(display.order ?? 'jira');
@@ -37,7 +53,14 @@
 	const row = 'flex items-center justify-between gap-2 text-text-muted';
 	// both selects as wide as each other
 	const sel = 'h-control min-w-0 w-44 max-w-[63%] truncate rounded-md border bg-card pl-2 text-text hover:bg-hover pointer-coarse:min-h-11';
-	const chip = (on: boolean) => `h-chip rounded-md border px-2.5 text-control ${on ? 'border-transparent bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}`;
+	const properties = {
+		key: ['Key', Hash], status: ['Status', CircleDashed], priority: ['Priority', Flag], type: ['Type', Shapes],
+		labels: ['Labels', Tag], assignee: ['Assignee', CircleUser], reporter: ['Reporter', UserPen],
+		due: ['Due date', Calendar], created: ['Created', CalendarPlus], updated: ['Updated', Clock]
+	} as const;
+	const hint = $derived(mode === 'board' ? 'Nest matching children under their parent in each Jira column.' :
+		primary === 'none' ? 'Nest matching children under their parent.' : 'Nest matching children within groups. Use No grouping for the full tree.');
+	const chip = (on: boolean) => `inline-flex h-chip items-center gap-1.5 rounded-md border px-2 text-small ${on ? 'border-transparent bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}`;
 	let name = $state('');
 </script>
 
@@ -83,33 +106,38 @@
 					</select>
 				</label>
 			{/if}
-			<label class="{row} min-h-control pointer-coarse:min-h-11">
-				Show hierarchy
-				<input class="size-icon accent-accent" type="checkbox" checked={!!display.hierarchy} onchange={(e) => setDisplay(view, { hierarchy: e.currentTarget.checked })} />
+			<span class="sr-only" id="nesting-hint">{hint}</span>
+			<label class="{row} min-h-control pointer-coarse:min-h-11" data-tip={hint}>
+				Nest child issues
+				<input class="size-icon accent-accent" type="checkbox" aria-describedby="nesting-hint" checked={!!display.hierarchy} onchange={(e) => setDisplay(view, { hierarchy: e.currentTarget.checked })} />
 			</label>
-			{#if display.hierarchy && primary !== 'none'}
-				<p class="text-small text-text-muted">{mode === 'board' ? 'Parents and children stay in their Jira columns.' : 'Children nest within groups. Choose No grouping for the full tree.'}</p>
-			{/if}
-			<p class="text-small text-text-muted">Layout for this session. Jira saves the filter query.</p>
 		</div>
 	{/if}
+	{#if mode !== 'insights'}
 	<div class="flex flex-col gap-2 border-t pt-3">
-		<span class="text-text-muted">Properties</span>
+		<span class="text-small font-medium text-text-muted">Display properties</span>
 		<div class="flex flex-wrap gap-1">
 			{#each PROPS.filter((p) => mode !== 'timeline' || TIMELINE_PROPS.includes(p)) as p (p)}
+				{@const [label, Icon] = properties[p]}
 				<button
-					class="{chip(show.includes(p))} capitalize"
+					class={chip(show.includes(p))}
 					aria-pressed={show.includes(p)}
-					onclick={() => setDisplay(view, { show: show.includes(p) ? show.filter((x) => x !== p && x !== 'mrs') : [...show.filter((x) => x !== 'mrs'), p] })}>{p}</button
+					onclick={() => setDisplay(view, { show: show.includes(p) ? show.filter((x) => x !== p && x !== 'mrs') : [...show.filter((x) => x !== 'mrs'), p] })}><Icon class="size-3.5" />{label}</button
 				>
 			{/each}
-			{#if mode !== 'timeline'}<button class={chip(show.includes('mrs'))} aria-pressed={show.includes('mrs')} onclick={() => setDisplay(view, { mrs: !show.includes('mrs') })}>Merge requests</button>{/if}
+			{#if mode !== 'timeline'}<button class={chip(show.includes('mrs'))} aria-pressed={show.includes('mrs')} onclick={() => setDisplay(view, { mrs: !show.includes('mrs') })}><GitPullRequest class="size-3.5" />Merge requests</button>{/if}
 		</div>
 	</div>
-	<!-- Save a favourite Jira filter under Filters. -->
+	{/if}
+	<div class="flex items-center justify-between border-t pt-2 text-small text-text-muted md:hidden">
+		{#if onmore}<button class="h-control px-2" onclick={onmore}>{count}+ · Load more</button>
+		{:else}<span>{count} {count === 1 ? 'issue' : 'issues'}</span>{/if}
+		<button class="flex h-control items-center gap-1.5 px-2" onclick={() => { onclose(); onrefresh(); }}><RefreshCw class="size-icon-sm" />Sync</button>
+	</div>
+	<!-- A regular Jira filter, without adding it to Favorites. -->
 	<form class="flex gap-1.5 border-t pt-3" onsubmit={(e) => (e.preventDefault(), onsave(name.trim()))}>
-		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" placeholder="Save as filter…" bind:value={name} />
-		<button class="h-control rounded-md bg-accent px-3 text-control font-medium text-on-accent disabled:bg-hover disabled:text-text-faint" disabled={!name.trim()}>Save</button>
+		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" aria-label="Save as filter" title="Save the query in Jira. Display options stay on this device." placeholder="Save as filter…" bind:value={name} />
+		<button class="h-control rounded-md bg-accent px-3 text-control font-medium text-on-accent disabled:bg-hover disabled:text-text-faint" disabled={saving || !name.trim()}>Save</button>
 	</form>
 </div>
 </Popover>

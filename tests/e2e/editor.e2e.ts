@@ -11,6 +11,36 @@ async function comment(page: Page) {
 	return { editor, form, jira };
 }
 
+test('formatting follows focus and leaves the submit button under the mouse', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const issue = page.locator('aside');
+	const bar = issue.getByRole('group', { name: 'Formatting', exact: true });
+	const form = issue.locator('form');
+	const editor = form.locator('.tiptap');
+	await expect(editor).toBeAttached();
+	await expect(bar).toHaveCount(0);
+	await issue.locator('.tiptap').first().click();
+	await expect(bar).toHaveCount(1);
+	await page.keyboard.press('Tab');
+	await expect(bar.getByRole('button', { name: 'Checklist' })).toBeFocused();
+	await editor.click();
+	await expect(bar).toHaveCount(1);
+	await page.keyboard.type('First draft');
+	await form.getByRole('button', { name: 'Link', exact: true }).click();
+	await expect(page.getByRole('textbox', { name: 'Link URL' })).toBeFocused();
+	await expect(bar).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(editor).toBeFocused();
+	const send = form.getByRole('button', { name: 'Comment', exact: true });
+	await send.hover();
+	await page.mouse.down();
+	await expect(bar).toBeVisible();
+	await page.mouse.up();
+	await expect.poll(() => jira.writes.at(-1)?.body.body.content[0].content[0].text).toBe('First draft');
+});
+
 test('slash commands format the comment and stay out of Jira', async ({ page }) => {
 	const { editor, jira } = await comment(page);
 	await page.keyboard.type('/h2');

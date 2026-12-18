@@ -12,7 +12,7 @@ const text = ['~', '!~'];
 const dates = /^(created|updated|due|duedate|resolved|resolutiondate|lastviewed)$/i;
 
 const common: Record<string, string> = {
-	project: 'Project', issuetype: 'Type', status: 'Status', statusCategory: 'Status category', priority: 'Priority',
+	project: 'Space', issuetype: 'Type', status: 'Status', statusCategory: 'Status category', priority: 'Priority',
 	assignee: 'Assignee', reporter: 'Reporter', labels: 'Labels', key: 'Key', parent: 'Parent', sprint: 'Sprint',
 	resolution: 'Resolution', component: 'Component', fixVersion: 'Fix version', created: 'Created', updated: 'Updated',
 	duedate: 'Due date', resolved: 'Resolved', text: 'Text', summary: 'Title', description: 'Description',
@@ -25,7 +25,7 @@ export function operators(field: string, type?: string): string[] {
 	if (/^(text|comment)$/i.test(field)) return text;
 	if (/^(summary|description)$/i.test(field) || type === 'string') return [...text, ...empty];
 	if (/^(key|issuekey|issue)$/i.test(field)) return [...equality, ...compare];
-	if (/^parent$/i.test(field)) return equality;
+	if (/^(parent|statuscategory)$/i.test(field)) return equality;
 	if (dates.test(field) || type === 'date' || type === 'datetime') return ['=', '!=', ...compare, ...equality.slice(2), ...empty];
 	if (/^(priority|fixversion)$/i.test(field) || type === 'number') return [...equality, ...compare, ...empty];
 	if (/^cf\[/i.test(field) && !type) return [...equality, ...empty, ...compare, ...text];

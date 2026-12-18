@@ -51,6 +51,7 @@
 
 	let formatting = $state<Formatting>();
 	let picker = $state<HTMLInputElement>();
+	let choosing = $state(false);
 	let host: HTMLDivElement;
 	let editor = $state.raw<Editor>();
 	// the document as Jira has it, as far as this editor knows: saved only when the editor's differs from it
@@ -110,6 +111,14 @@
 		return true;
 	}
 
+	function picked() {
+		if (!picker) return;
+		choosing = false;
+		files(picker.files);
+		picker.value = '';
+		editor?.commands.focus();
+	}
+
 	onMount(() => {
 		editor = new Editor({
 			element: host,
@@ -146,6 +155,7 @@
 			content,
 			editorProps: {
 				handleKeyDown: (_v, e) => {
+					if (e.isComposing) return false;
 					if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && onsubmit) {
 						if (!uploading && !formatting?.transient()) {
 							save();
@@ -174,7 +184,7 @@
 	$effect(() => {
 		const e = editor;
 		const next = content;
-		if (!e || e.isFocused || untrack(() => uploading || formatting?.editing()) || JSON.stringify(e.getJSON()) !== baseline) return;
+		if (!e || e.isFocused || untrack(() => choosing || uploading || formatting?.editing()) || JSON.stringify(e.getJSON()) !== baseline) return;
 		e.commands.setContent(next, { emitUpdate: false });
 		baseline = JSON.stringify(e.getJSON());
 	});
@@ -184,16 +194,20 @@
 		editor?.destroy();
 	});
 
-	const at = $derived(menu?.clientRect?.());
+	// Anchor to the live mention. Focusing a reply reveals the toolbar and can scroll the line
+	// between measuring its rectangle and the very next paint.
+	const id = $props.id();
+	const mention = '--mention-' + id;
+	const at = $derived(menu?.decorationNode ? mention : menu?.clientRect?.());
 </script>
 
 <div class="group/editor min-w-0">
-	<div bind:this={host} class="{cls} {uploading ? 'opacity-60' : ''}" aria-busy={uploading > 0}></div>
+	<div bind:this={host} style:--mention={mention} class="[&_[data-decoration-id]]:[anchor-name:var(--mention)] {cls} {uploading ? 'opacity-60' : ''}" aria-busy={uploading > 0}></div>
 	{#if editor}
 		{#if upload}
-			<input bind:this={picker} type="file" multiple hidden aria-label="Insert attachments" onchange={(e) => { files(e.currentTarget.files); e.currentTarget.value = ''; }} />
+			<input bind:this={picker} type="file" multiple hidden aria-label="Insert attachments" onchange={picked} oncancel={picked} />
 		{/if}
-		<Formatting bind:this={formatting} {editor} visible={!!onsubmit} attach={upload && (() => picker?.click())} />
+		<Formatting bind:this={formatting} {editor} {choosing} attach={upload && (() => { choosing = true; picker?.click(); })} />
 	{/if}
 </div>
 

@@ -53,7 +53,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
 	style:cursor={cursor}
-	class="group absolute inset-y-0 z-10 w-2 touch-none outline-none {edge === 'right' ? '-right-1' : '-left-1'} {cls}"
+	class="group absolute inset-y-0 z-10 w-2 touch-none select-none outline-none pointer-coarse:w-6 pointer-coarse:before:absolute pointer-coarse:before:inset-y-[calc(50%-0.75rem)] pointer-coarse:before:left-1/2 pointer-coarse:before:w-1 pointer-coarse:before:-translate-x-1/2 pointer-coarse:before:rounded-full pointer-coarse:before:bg-text-faint {edge === 'right' ? '-right-1 pointer-coarse:-right-3' : '-left-1 pointer-coarse:-left-3'} {cls}"
 	role="separator"
 	aria-orientation="vertical"
 	aria-label={label}
@@ -66,6 +66,7 @@
 	onpointermove={move}
 	onpointerup={up}
 	onpointercancel={up}
+	onlostpointercapture={up}
 	ondblclick={() => set(initial)}
 	onkeydown={key}
 >

@@ -103,7 +103,10 @@ export async function fakeJira(page: Page) {
 		pipeline: 'failed',
 		/** The fields pinned in Jira's issue view, per project key: its preference, a JSON list as text. */
 		pinned: {} as Record<string, string[]>,
-		/** The user's favourite filters. */
+		/** Saving and favoriting a filter are independent in Jira. */
+		favoriteFilters: new Set<string>(),
+		sessionId: 'demo-login' as string | undefined,
+		favoritePreferences: new Map<string, string>(),
 		filters: [] as Array<{ id: string; name: string; jql: string }>,
 		/** A Scrum board on DEMO, when a test gives it one: its sprints, any state. */
 		scrum: false,
@@ -116,7 +119,7 @@ export async function fakeJira(page: Page) {
 	const json = (route: Route, data: unknown, status = 200) => route.fulfill({ status, json: data });
 
 	// signs in to the site asked for: demo.atlassian.net has the issues, any other none
-	await page.route('**/api/login', (route) => json(route, { user: { id: ME.accountId, name: ME.displayName }, sessionId: 'demo-login', site: route.request().postDataJSON()?.site || 'https://demo.atlassian.net', kind: 'cloud' }));
+	await page.route('**/api/login', (route) => json(route, { user: { id: ME.accountId, name: ME.displayName }, sessionId: jira.sessionId, site: route.request().postDataJSON()?.site || 'https://demo.atlassian.net', kind: 'cloud' }));
 	await page.route('**/api/logout', (route) => json(route, {}));
 	// GitLab through Jiro's proxy: no token until one is given, then DEMO-1's MR with its pipeline
 	await page.route('**/api/gitlab/**', (route) => {
@@ -152,6 +155,19 @@ export async function fakeJira(page: Page) {
 		}
 
 		if (path === 'api/3/mypreferences') {
+			if (url.searchParams.get('key') === 'jiro.favorites.v1') {
+				if (req.headers()['x-jiro-session'] !== jira.sessionId) return json(route, {}, 401);
+				if (method === 'PUT') {
+					if (jira.refuse) return json(route, jira.refuse.body, jira.refuse.status);
+					const value = req.postData()!;
+					if (!req.headers()['content-type']?.startsWith('text/plain') || value.length > 255) return json(route, {}, 400);
+					jira.writes.push({ method, path, body: value });
+					jira.favoritePreferences.set(host, value);
+					return route.fulfill({ status: 204 });
+				}
+				const saved = jira.favoritePreferences.get(host);
+				return saved ? route.fulfill({ body: saved, contentType: 'text/plain' }) : json(route, {}, 404);
+			}
 			const pins = jira.pinned[url.searchParams.get('key')!.split('.').at(-1)!];
 			return pins ? route.fulfill({ body: JSON.stringify(pins), contentType: 'text/plain' }) : json(route, { errorMessages: ['No preference'] }, 404);
 		}
@@ -183,6 +199,7 @@ export async function fakeJira(page: Page) {
 			if (path === 'api/2/filter') {
 				const f = { id: String(500 + jira.filters.length), name: body.name, jql: body.jql };
 				jira.filters.push(f);
+				if (body.favourite) jira.favoriteFilters.add(f.id);
 				return json(route, { ...f, favourite: body.favourite });
 			}
 			const edited = method === 'PUT' ? path.match(/^api\/2\/filter\/(\d+)$/)?.[1] : undefined;
@@ -209,8 +226,12 @@ export async function fakeJira(page: Page) {
 				jira.sprints.push(made);
 				return json(route, made, 201);
 			}
-			const unfav = path.match(/^api\/2\/filter\/(\d+)\/favourite$/)?.[1];
-			if (unfav) jira.filters = jira.filters.filter((f) => f.id !== unfav);
+			const star = path.match(/^api\/2\/filter\/(\d+)\/favourite$/)?.[1];
+			if (star) {
+				if (method === 'PUT') jira.favoriteFilters.add(star);
+				else if (method === 'DELETE') jira.favoriteFilters.delete(star);
+				return json(route, { id: star, favourite: jira.favoriteFilters.has(star) });
+			}
 			else if (path.endsWith('/transitions') && i) i.fields.status = Object.values(STATUS).find((s) => s.id === body.transition.id)!;
 			else if (path.endsWith('/comment') && i) {
 				i.fields.comment.comments.push({ id: `c${Date.now()}`, author: ME, body: body.body, properties: body.properties, created: new Date().toISOString() } as any);
@@ -298,7 +319,8 @@ export async function fakeJira(page: Page) {
 		if (path === 'api/2/issuetype' || path === 'api/2/status' || path === 'api/2/priority') return json(route, []);
 		if (path === 'api/2/field') return json(route, [{ id: 'customfield_1', name: 'Team', schema: { type: 'team' } }, { id: 'customfield_3', name: 'Start date', schema: { type: 'date' } }, { id: 'customfield_9', name: 'Reviewer', schema: { type: 'user' } }, { id: 'customfield_6', name: 'Sprint', custom: true, schema: { type: 'array', items: 'json', custom: 'com.pyxis.greenhopper.jira:gh-sprint' } }]);
 		if (path === 'api/2/issueLinkType') return json(route, { issueLinkTypes: LINK_TYPES });
-		if (path === 'api/2/filter/favourite') return json(route, jira.filters);
+		if (path === 'api/2/filter/my') return json(route, jira.filters.map((f) => ({ ...f, favourite: jira.favoriteFilters.has(f.id) })));
+		if (path === 'api/2/filter/favourite') return json(route, jira.filters.filter((f) => jira.favoriteFilters.has(f.id)));
 		if (path === 'agile/1.0/board') return json(route, { values: jira.scrum ? [{ id: 7, name: 'DEMO board', type: 'scrum' }] : [] });
 		if (path === 'agile/1.0/board/7/configuration')
 			return json(route, { filter: { id: '70' }, columnConfig: { columns: Object.values(STATUS).map((st) => ({ name: st.name, statuses: [{ id: st.id }] })) } });

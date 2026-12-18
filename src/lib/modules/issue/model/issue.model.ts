@@ -357,4 +357,4 @@ export function look(issue: Issue) {
 }
 
 /** Updated since the user last looked; never opened is not unread (it would make every issue so). */
-export const unread = (s: Record<string, string>, i: Issue) => !!s[i.key] && s[i.key] < i.updated;
+export const unread = (s: Record<string, string>, i: Issue) => !!s[i.key] && s[i.key] !== i.updated && Date.parse(s[i.key]) < Date.parse(i.updated);

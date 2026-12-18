@@ -8,18 +8,21 @@
 
 <script lang="ts">
 	import { tick } from 'svelte';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Shapes from '@lucide/svelte/icons/shapes';
 	import { toAdf, type Pm } from '#lib/shared/jira/adf.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import type { User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
+	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
 	import { change, type Opt } from '#lib/shared/jira/fields.ts';
 	import { create, createFields, findPeople, issues, issueTypes, people, searchPeople, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { FieldForm } from '#lib/modules/issue/components/field-form/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
-	import { projects } from '#lib/modules/views/model/index.ts';
+	import { catalog, loadCatalog, projects } from '#lib/modules/views/model/index.ts';
 
 	let {
 		project: wanted,
@@ -54,11 +57,34 @@
 	let assignee = $state<User | null>(null);
 	let priority = $state<Opt | null>(null);
 	let labels = $state<string[]>([]);
-	let picking = $state<{ what: 'assignee' | 'priority' | 'labels'; anchor: Box; owner: Element } | null>(null);
-	const pick = (what: 'assignee' | 'priority' | 'labels', e: MouseEvent) => {
-		const el = e.currentTarget as Element;
+	type Property = 'space' | 'type' | 'assignee' | 'priority' | 'labels';
+	let picking = $state<{ what: Property; anchor: Box; owner: HTMLButtonElement } | null>(null);
+	const pick = (what: Property, e: MouseEvent) => {
+		const el = e.currentTarget as HTMLButtonElement;
+		if (what === 'space') void loadCatalog();
 		picking = picking?.owner === el ? null : { what, anchor: el.getBoundingClientRect(), owner: el };
 	};
+	function closePicker() {
+		picking?.owner.focus({ preventScroll: true });
+		picking = null;
+	}
+	// The cached spaces first, then Search's catalog (including spaces with no issue cached yet).
+	const spaces = $derived.by(() => {
+		const byKey = new Map<string, Opt>();
+		for (const p of $projects) {
+			const id = p.id.slice(2);
+			byKey.set(id, { id, name: p.name, icon: p.avatar });
+		}
+		for (const p of $catalog?.projects ?? []) {
+			if (!byKey.has(p.key)) byKey.set(p.key, { id: p.key, name: p.name, icon: p.avatar });
+		}
+		if (project && !byKey.has(project)) byKey.set(project, { id: project, name: project });
+		return [...byKey.values()];
+	});
+	const spaceLabel = (s: Opt) => s.name === s.id ? s.name : `${s.name} (${s.id})`;
+	const space = $derived(spaces.find((s) => s.id === project));
+	const selectedType = $derived(types.find((t) => t.id === type));
+	const icons = $derived(new Map(Object.values($issues).map((i) => [i.type, i.typeIcon])));
 	const toggleLabel = (l: string) => (labels = labels.includes(l) ? labels.filter((x) => x !== l) : [...labels, l]);
 	const knownLabels = $derived([...new Set([...labels, ...Object.values($issues).flatMap((i) => i.labels)])].sort());
 	let error = $state('');
@@ -74,6 +100,23 @@
 
 	$effect(() => {
 		dialog?.showModal();
+	});
+	// Safari can pan the visual viewport as well as shrink it when the keyboard opens.
+	$effect(() => {
+		const el = dialog;
+		const viewport = window.visualViewport;
+		if (!el || !viewport) return;
+		const fit = () => {
+			el.style.setProperty('--visible-top', viewport.offsetTop + 'px');
+			el.style.setProperty('--visible-height', viewport.height + 'px');
+		};
+		fit();
+		viewport.addEventListener('resize', fit);
+		viewport.addEventListener('scroll', fit);
+		return () => {
+			viewport.removeEventListener('resize', fit);
+			viewport.removeEventListener('scroll', fit);
+		};
 	});
 	$effect(() => {
 		if (!project) project = $projects[0]?.id.slice(2) ?? '';
@@ -154,30 +197,44 @@
 		title?.scrollIntoView({ block: 'nearest' });
 	}
 
-	const control = 'min-w-0 max-w-[45%] h-control rounded-md border bg-card px-2 text-text';
+	const control = 'flex min-w-0 max-w-[45%] h-control items-center gap-1.5 rounded-md border bg-card px-2 text-control text-text enabled:hover:bg-hover aria-expanded:bg-accent-tint pointer-coarse:min-h-11 max-md:max-w-none';
 </script>
+
+{#snippet typeIcon(t: Opt | undefined)}
+	{@const url = t?.icon || (t && icons.get(t.name))}
+	{#if url}
+		{#key url}<JiraIcon {url} title="" />{/key}
+	{:else}
+		<Shapes class="size-icon-sm shrink-0 text-text-muted" />
+	{/if}
+{/snippet}
 
 <dialog
 	bind:this={dialog}
-	class="m-auto mt-[10vh] max-h-[80vh] w-170 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-surface p-0 max-md:m-0 max-md:h-dvh max-md:max-h-none max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] text-text shadow-2xl backdrop:bg-black/30 open:flex"
+	class="m-auto w-170 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-surface p-0 max-md:m-0 max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 text-text shadow-2xl backdrop:bg-black/30 open:flex"
 	aria-label="New issue"
 	{onclose}
 	oncancel={(e) => { if (busy) e.preventDefault(); }}
 >
 	<form bind:this={form} aria-busy={busy} class="flex min-h-0 flex-1 flex-col" onsubmit={submit}>
-		<div inert={busy} class="flex shrink-0 items-center gap-2 px-4 pt-3">
-			<select class={control} aria-label="Project" bind:value={project} disabled={!!parent}>
-				{#each $projects as p (p.id)}<option value={p.id.slice(2)}>{p.name}</option>{/each}
-				{#if project && !$projects.some((p) => p.id.slice(2) === project)}<option value={project}>{project}</option>{/if}
-			</select>
-			<select class={control} aria-label="Type" bind:value={type} disabled={!types.length}>
-				{#each types as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
-			</select>
-			<span class="ml-auto truncate text-small text-text-faint">{#if parent}Sub-issue of <span class="text-text-muted">{parent}</span>{:else}New issue{#if into}{' '}in <span class="text-text-muted">{into}</span>{/if}{/if}</span>
+		<div inert={busy} class="flex shrink-0 items-center gap-2 px-4 pt-3 max-md:flex-wrap">
+			<button type="button" class="{control} max-md:flex-[1.25]" aria-label={space ? 'Space, ' + spaceLabel(space) : 'Space'} disabled={!!parent}
+				aria-haspopup="dialog" aria-expanded={picking?.what === 'space'} onclick={(e) => pick('space', e)}>
+				{#key project}<ProjectIcon name={space?.name ?? project} avatar={space?.icon} />{/key}
+				<span class="truncate">{space?.name ?? 'Space'}</span>
+				{#if !parent}<ChevronDown class="ml-auto size-3 shrink-0 text-text-faint" />{/if}
+			</button>
+			<button type="button" class="{control} max-md:flex-1" aria-label={selectedType ? 'Type, ' + selectedType.name : 'Type'} disabled={!types.length}
+				aria-haspopup="dialog" aria-expanded={picking?.what === 'type'} onclick={(e) => pick('type', e)}>
+				{@render typeIcon(selectedType)}
+				<span class="truncate">{selectedType?.name ?? 'Type'}</span>
+				<ChevronDown class="ml-auto size-3 shrink-0 text-text-faint" />
+			</button>
+			<span class="ml-auto truncate text-small text-text-faint {parent || into ? 'max-md:w-full' : 'max-md:hidden'}">{#if parent}Sub-issue of <span class="text-text-muted">{parent}</span>{:else}New issue{#if into}{' '}in <span class="text-text-muted">{into}</span>{/if}{/if}</span>
 		</div>
 		<div inert={busy} class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 py-3">
 			<!-- svelte-ignore a11y_autofocus -->
-			<input bind:this={title} class="bg-transparent py-1 text-[1.125rem] font-medium outline-none placeholder:text-text-faint" placeholder="Issue title" aria-label="Title" autofocus bind:value={summary} required onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), (e.metaKey || e.ctrlKey) && submit())} />
+			<input bind:this={title} class="bg-transparent py-1 text-[1.125rem] font-medium outline-none placeholder:text-text-faint" placeholder="Issue title" aria-label="Title" autofocus bind:value={summary} required onkeydown={(e) => !e.isComposing && e.key === 'Enter' && (e.preventDefault(), (e.metaKey || e.ctrlKey) && submit())} />
 			{#key created}
 			{#if rich}
 				<Editor class="min-h-24 py-1" content={{ type: 'doc', content: [{ type: 'paragraph' }] }} bind:doc people={findPeople} placeholder="Add description…" onsubmit={submit} />
@@ -187,7 +244,7 @@
 					placeholder="Add description…"
 					aria-label="Description"
 					bind:value={draft}
-					onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && submit(e)}
+					onkeydown={(e) => !e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && submit(e)}
 				></textarea>
 			{/if}
 			{/key}
@@ -227,13 +284,24 @@
 					<input type="checkbox" class="size-4 accent-accent" bind:checked={more} disabled={busy} />Create more
 				</label>
 				<button type="button" disabled={busy} class="h-control rounded-md border px-3 hover:bg-hover pointer-coarse:min-h-11 max-md:order-first max-md:-ml-3 max-md:border-0 max-md:text-text-muted" onclick={() => dialog?.close()}>Cancel</button>
-				<button class="h-control rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11 max-md:px-2" disabled={busy || loading || !summary.trim() || !type} title="⌘↩">{busy ? 'Creating…' : 'Create issue'}</button>
+				<button class="h-control shrink-0 rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11 max-md:px-2" disabled={busy || loading || !summary.trim() || !type} title="⌘↩"
+					aria-label={busy ? 'Creating…' : 'Create issue'}>{#if busy}Creating…{:else}Create<span class="max-md:hidden"> issue</span>{/if}</button>
 			</div>
 		</div>
 	</form>
 
 	<!-- inside the dialog: a modal one makes the rest of the page inert -->
-	{#if picking?.what === 'assignee'}
+	{#if picking?.what === 'space'}
+		<Picker anchor={picking.anchor} owner={picking.owner} current={project} placeholder="Space…"
+			options={spaces.map((s) => ({ id: s.id, label: spaceLabel(s), value: s }))} onpick={(s: Opt) => (project = s.id)} onclose={closePicker}>
+			{#snippet icon(s: Opt)}<ProjectIcon name={s.name} avatar={s.icon} />{/snippet}
+		</Picker>
+	{:else if picking?.what === 'type'}
+		<Picker anchor={picking.anchor} owner={picking.owner} current={type} placeholder="Type…"
+			options={types.map((t) => ({ id: t.id, label: t.name, value: t }))} onpick={(t: Opt) => (type = t.id)} onclose={closePicker}>
+			{#snippet icon(t: Opt)}{@render typeIcon(t)}{/snippet}
+		</Picker>
+	{:else if picking?.what === 'assignee'}
 		<Picker
 			anchor={picking.anchor}
 			owner={picking.owner}
@@ -264,3 +332,19 @@
 		/>
 	{/if}
 </dialog>
+
+<style>
+	dialog {
+		top: var(--visible-top, 0px);
+		margin-top: calc(var(--visible-height, 100vh) * 0.1);
+		max-height: calc(var(--visible-height, 100vh) * 0.8);
+	}
+	@media (max-width: 767px) {
+		dialog {
+			margin-top: 0;
+			height: var(--visible-height, 100dvh);
+			max-height: none;
+			padding: var(--action-inset-top) var(--action-inset-right) var(--safe-area-bottom) var(--safe-area-left);
+		}
+	}
+</style>

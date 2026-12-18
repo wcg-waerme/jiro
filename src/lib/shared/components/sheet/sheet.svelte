@@ -244,6 +244,9 @@
 		overscroll-behavior-y: contain;
 		overflow-x: hidden;
 		scrollbar-width: none;
+		/* When Back replaces a short list with a taller menu, anchoring its old first row would
+		   also drag the dismissal scroller halfway closed. Only the inner list should anchor. */
+		overflow-anchor: none;
 		scroll-snap-type: y mandatory;
 
 		&::-webkit-scrollbar {
@@ -272,7 +275,8 @@
 		flex-direction: column;
 		width: min(30rem, 100%);
 		/* the dock's content box: its height less the keyboard's padding */
-		max-height: calc(100% - var(--safe-area-top) - 1.5rem);
+		max-height: calc(100% - var(--action-inset-top) - 1.5rem);
+		padding-inline: var(--safe-area-left) var(--action-inset-right);
 		margin-inline: auto;
 		outline: none;
 		translate: 0 0;

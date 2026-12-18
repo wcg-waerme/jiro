@@ -17,7 +17,7 @@
 	const btn = 'h-control pointer-coarse:min-h-11 shrink-0 rounded-inner px-2 text-control text-text-muted hover:bg-hover hover:text-text';
 </script>
 
-<div class="fixed bottom-[calc(1rem+var(--page-bottom)+var(--tab-bar))] left-1/2 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-lg border bg-card p-1 shadow-xl [scrollbar-width:none]" role="toolbar" aria-label="Marked issues">
+<div class="fixed bottom-[calc(1rem+var(--page-bottom)+var(--tab-bar))] left-[calc((100%+var(--safe-area-left)-var(--action-inset-right))/2)] z-30 flex max-w-[calc(100vw-2rem-var(--safe-area-left)-var(--action-inset-right))] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-lg border bg-card p-1 shadow-xl [scrollbar-width:none]" role="toolbar" aria-label="Marked issues">
 	<span class="shrink-0 px-2 text-control text-text tabular-nums" aria-live="polite">{keys.length} marked</span>
 	<button class={btn} data-bulk="status" onclick={() => onprop('status')}>Status</button>
 	<button class={btn} data-bulk="assignee" onclick={() => onprop('assignee')}>Assignee</button>

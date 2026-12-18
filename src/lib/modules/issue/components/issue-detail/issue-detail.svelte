@@ -17,13 +17,13 @@
 
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
-	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import MessageSquare from '@lucide/svelte/icons/message-square';
-	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
 	import Check from '@lucide/svelte/icons/check';
-	import Copy from '@lucide/svelte/icons/copy';
+	import Link from '@lucide/svelte/icons/link';
+	import Star from '@lucide/svelte/icons/star';
+	import { canPin, favoriteIds, toggleIssueFavorite } from '#lib/modules/views/model/index.ts';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -86,7 +86,7 @@
 	let width = $state(0);
 	const compact = $derived(width < 48 * rem());
 	const shortHeader = $derived(width < 38 * rem());
-	let actions = $state<HTMLButtonElement>();
+	const starred = $derived($favoriteIds.has('i-' + issue.key));
 	let scroller: HTMLDivElement;
 	let reply = $state<HTMLFormElement>();
 	let showReplyLink = $state(false);
@@ -651,6 +651,16 @@
 	</dd>
 {/snippet}
 
+{#snippet starIssue()}
+	{#if $canPin}
+		<button class="grid size-control shrink-0 place-items-center rounded-full hover:bg-hover {starred ? 'text-warning' : 'text-text-faint'}"
+			aria-pressed={starred} aria-label={starred ? 'Remove issue from Favorites' : 'Add issue to Favorites'} title={starred ? 'Remove issue from Favorites' : 'Add issue to Favorites'}
+			onclick={() => toggleIssueFavorite(issue.key).catch(onerror)}>
+			<Star class="size-icon-sm {starred ? 'fill-current' : ''}" />
+		</button>
+	{/if}
+{/snippet}
+
 {#snippet controls()}
 		{#if nav}
 			<span class="text-small text-text-faint tabular-nums max-sm:hidden">{nav.index + 1} / {nav.total}</span>
@@ -668,7 +678,7 @@
 				title="{issue.watching ? 'Stop watching' : 'Watch'} (W)"
 				onclick={() => watch(issue.key, !issue.watching).catch(onerror)}
 			>
-				{#if issue.watching}<Eye class="size-icon" />{:else}<EyeOff class="size-icon" />{/if}{#if issue.watchers}<span>{issue.watchers}</span>{/if}
+				{#if issue.watching}<Eye class="size-icon" />{:else}<EyeOff class="size-icon" />{/if}{#if issue.watchers && !shortHeader}<span>{issue.watchers}</span>{/if}
 			</button>
 		{/if}
 {/snippet}
@@ -705,7 +715,7 @@
 				<span class="text-text-faint">›</span>
 			</div>
 		{/if}
-		<span class="group/key flex min-w-0 items-center gap-0.5 @min-[38rem]:shrink-0">
+		<span class="group/key flex min-w-0 items-center @min-[38rem]:shrink-0">
 			<button
 				class="h-control min-w-0 truncate rounded-md px-1 tabular-nums hover:bg-hover pointer-coarse:h-11 {copied === 'key' ? 'text-success' : 'text-text'}"
 				aria-label="Copy {issue.key}"
@@ -713,24 +723,18 @@
 				onclick={() => copy('key')}>{issue.key}</button>
 			<span class="sr-only" aria-live="polite">{copied === 'key' ? 'Issue key copied' : copied === 'link' ? 'Jira link copied' : ''}</span>
 			<button
-				class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text shrink-0 pointer-coarse:size-11 max-md:size-11 focus-visible:opacity-100 {copied ? '' : 'opacity-0 group-hover/key:opacity-100 pointer-coarse:opacity-100'}"
+				class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text shrink-0 pointer-coarse:size-11 max-md:size-11 max-md:justify-items-start max-md:pl-1.5 focus-visible:opacity-100 {copied ? '' : 'opacity-0 group-hover/key:opacity-100 pointer-coarse:opacity-100'}"
 				aria-label="Copy link to {issue.key}"
 				title="Copy link to Jira (⌘.)"
-				onclick={() => copy('link')}>{#if copied}<Check class="size-icon-sm text-success" />{:else}<Copy class="size-icon-sm" />{/if}</button
+				onclick={() => copy('link')}>{#if copied === 'link'}<Check class="size-icon-sm text-success" />{:else}<Link class="size-icon-sm" />{/if}</button
 			>
 		</span>
 		<span class="ml-auto"></span>
-		{#if shortHeader && (nav || !full || issue.watching !== undefined)}
-			<button class="grid size-11 shrink-0 place-items-center rounded-md hover:bg-hover" aria-label="Issue actions" aria-expanded={!!actions} onclick={(e) => (actions = actions ? undefined : e.currentTarget)}><Ellipsis class="size-icon" /></button>
-			{#if actions}
-				<Popover anchor={actions.getBoundingClientRect()} owner={actions} label="Issue actions" class="p-2" onclose={() => (actions = undefined)}>
-					<div class="flex items-center justify-around gap-2 p-2 [&>button]:min-h-11 [&>button]:min-w-11">
-						{@render controls()}
-					</div>
-				</Popover>
-			{/if}
-		{:else}
-			{@render controls()}
+		{#if !shortHeader}{@render starIssue()}{/if}
+		{#if nav || !full || issue.watching !== undefined}
+			<div class="flex shrink-0 items-center gap-1 max-md:glass max-md:gap-0 max-md:rounded-full max-md:*:rounded-full max-md:*:text-text pointer-coarse:[&>button]:size-11 pointer-coarse:[&>button]:justify-center @max-[22rem]:[&>button]:w-10">
+				{@render controls()}
+			</div>
 		{/if}
 		<a class="grid size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text" href="{site}/browse/{issue.key}" target="_blank" rel="noreferrer" aria-label="Open in Jira" title="Open in Jira (O)"><ExternalLink class="size-icon" /></a>
 		{#if !full}
@@ -742,23 +746,26 @@
 	     Wide, as Linear's: the text column stops at a readable width and the pair is centred in the panel -->
 	<div bind:this={scroller} class="grid min-h-0 flex-1 content-start overflow-y-auto pb-(--page-bottom) @min-[48rem]:grid-cols-[minmax(0,51rem)_var(--props)] @min-[48rem]:grid-rows-[auto_1fr] @min-[48rem]:justify-center" style:--props="{$propsWidth}rem">
 		<!-- the text in a readable column: 46rem and its padding -->
-		<div class="flex min-w-0 flex-col gap-6 p-5 pt-4 @min-[48rem]:px-10 @min-[48rem]:pt-8 @min-[48rem]:[grid-area:1/1]">
+		<div class="flex min-w-0 flex-col gap-6 p-5 pt-4 max-md:px-3.5 max-md:pt-1 @min-[48rem]:px-10 @min-[48rem]:pt-8 @min-[48rem]:[grid-area:1/1]">
 			<div class="mx-auto flex w-full max-w-[46rem] flex-col gap-2">
 				{#if shortHeader && issue.parent}
 					<button class="flex min-h-control w-full min-w-0 items-center gap-1.5 text-left pointer-coarse:min-h-11 rounded-md text-small text-text-muted hover:text-text" title={issue.parent.summary} onclick={() => onopen(issue.parent!.key)}>
-						<ChevronUp class="size-icon-sm shrink-0" /><span class="max-w-32 truncate">{issue.parent.key}</span><span class="min-w-0 flex-1 truncate">{issue.parent.summary}</span>
+						<ChevronUp class="size-icon-sm shrink-0 text-accent" /><span class="sr-only">Parent</span><JiraIcon url={issue.parent.typeIcon} title={issue.parent.type} /><span class="max-w-32 truncate font-medium">{issue.parent.key}</span><span class="min-w-0 flex-1 truncate">{issue.parent.summary}</span>
 					</button>
 				{/if}
 				<!-- a one-line title that wraps: Enter saves instead of breaking the line -->
+				<div class="flex items-start gap-2">
 				{#key issue.summary}
 					<textarea
-						class="field-sizing-content -mx-2 resize-none rounded-md bg-transparent px-2 py-1 font-medium tracking-[-0.01em] break-words text-text outline-none focus:bg-hover {full ? 'text-[1.375rem]' : 'text-[1.125rem]'}"
+						class="field-sizing-content -mx-2 min-w-0 flex-1 resize-none rounded-md bg-transparent px-2 py-1 font-medium tracking-[-0.01em] break-words text-text outline-none focus:bg-hover {full ? 'text-[1.375rem]' : 'text-[1.125rem]'}"
 						rows="1"
 						value={issue.summary}
 						onblur={(e) => rename(issue.key, e.currentTarget.value).catch(onerror)}
 						onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), e.currentTarget.blur())}
 					></textarea>
 				{/key}
+				{#if shortHeader}{@render starIssue()}{/if}
+				</div>
 				{#if compact}
 					<dl class="flex flex-wrap items-center gap-1.5 pb-1 text-small [&>dt]:sr-only [&>dd]:h-auto [&>dd]:max-w-full [&>dd]:rounded-md [&>dd]:bg-hover [&>dd]:px-2 [&>dd>button]:mr-[-0.5rem] [&>dd>button]:min-w-0 pointer-coarse:[&>dd>*]:min-h-11">
 						{@render basics()}

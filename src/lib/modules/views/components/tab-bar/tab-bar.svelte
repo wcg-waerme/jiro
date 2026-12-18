@@ -34,23 +34,24 @@
 	const activeAt = $derived(TABS.findIndex((t, i) => i && t.id === current));
 	const thumbAt = $derived(dragAt ?? activeAt);
 
-	let start: { x: number; id: number } | null = null;
+	let start: { position: number; vertical: boolean; id: number } | null = null;
 	let dragged = false;
-	function at(x: number) {
-		const r = bar!.getBoundingClientRect();
-		const pad = parseFloat(getComputedStyle(bar!).paddingLeft);
-		return Math.min(TABS.length - 1, Math.max(0, (x - r.left - pad) / ((r.width - 2 * pad) / TABS.length) - 0.5));
-	}
 	function down(e: PointerEvent) {
-		start = { x: e.clientX, id: e.pointerId };
+		const vertical = getComputedStyle(bar!).flexDirection === 'column';
+		start = { position: vertical ? e.clientY : e.clientX, vertical, id: e.pointerId };
 	}
 	function move(e: PointerEvent) {
 		if (!start || e.pointerId !== start.id) return;
+		const { vertical } = start;
+		const pos = vertical ? e.clientY : e.clientX;
 		if (dragAt === null) {
-			if (Math.abs(e.clientX - start.x) < 8) return;
+			if (Math.abs(pos - start.position) < 8) return;
 			bar?.setPointerCapture(start.id);
 		}
-		dragAt = at(e.clientX);
+		const r = bar!.getBoundingClientRect();
+		const pad = parseFloat(getComputedStyle(bar!).paddingLeft);
+		const cell = ((vertical ? r.height : r.width) - 2 * pad) / TABS.length;
+		dragAt = Math.min(TABS.length - 1, Math.max(0, (pos - (vertical ? r.top : r.left) - pad) / cell - 0.5));
 	}
 	function up() {
 		const to = dragAt === null ? null : Math.round(dragAt);
@@ -69,7 +70,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		bind:this={bar}
-		class="glass relative flex h-[calc(var(--h-control)+1rem)] flex-1 touch-pan-y items-center rounded-full p-1 select-none"
+		class="track glass relative flex h-[calc(var(--h-control)+1rem)] flex-1 touch-pan-y items-center rounded-full p-1 select-none"
 		class:dragging={dragAt !== null}
 		style:--n={TABS.length}
 		style:--i={Math.max(thumbAt, 0)}
@@ -107,6 +108,36 @@
 		transition:
 			clip-path var(--spring-transition),
 			opacity 0.2s ease;
+	}
+	@container style(--tabs-direction: column) {
+		nav {
+			left: auto;
+			right: 0;
+			width: var(--action-inset-right);
+			flex-direction: column;
+			gap: 0.5rem;
+		}
+		.track, .lit {
+			flex-direction: column;
+			touch-action: pan-x;
+		}
+		.track {
+			flex: none;
+			width: min(3.25rem, calc(100% - 0.5rem));
+			height: clamp(11.5rem, 36vh, 15rem);
+		}
+		.track > button, .lit > span {
+			width: 100%;
+			height: auto;
+		}
+		nav > button {
+			width: min(3.25rem, calc(100% - 0.5rem));
+			height: auto;
+			aspect-ratio: 1;
+		}
+		.lit {
+			clip-path: inset(calc(var(--pad) + var(--i) * var(--cell)) var(--pad) calc(var(--pad) + (var(--n) - 1 - var(--i)) * var(--cell)) var(--pad) round 625rem);
+		}
 	}
 	/* under the finger the thumb follows at once */
 	.dragging .lit {

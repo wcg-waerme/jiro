@@ -12,6 +12,7 @@ import { linked, mrFields, mrsIn, pipelineEvents } from '#lib/modules/issue/mode
 import { chosenFacets, chosenPeople, displays, setDisplay, withFilter } from './display.model.ts';
 import { findReleases, RELEASES, releases } from './releases.model.ts';
 import { boardSprints, forgetSprints } from './sprints.model.ts';
+import { favoriteGroups, loadFavorites, moveFavorite } from './favorites.model.ts';
 
 export const BUILTIN: View[] = [
 	{ id: 'mine', name: 'My issues', jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },
@@ -171,8 +172,9 @@ export async function more(view: View): Promise<boolean> {
 const FRESH = 30_000;
 
 export const lists = atom<Record<string, List>>({});
-/** The user's favourite Jira filters, as views: what the user saves in Jiro too. */
-export const filters = atom<View[]>([]);
+// Before saved and starred were separate, every cached filter was starred.
+type SavedFilter = View & { favourite?: boolean };
+export const filters = atom<SavedFilter[]>([]);
 /** The Jira boards of the projects the user's issues are in, favourites first. */
 export const boards = atom<View[]>([]);
 /** Boards the user hid from the sidebar, by site: not kept warm either. */
@@ -188,7 +190,7 @@ export function toggleBoard(id: string) {
 /** Ids of the views being synced now. */
 export const syncing = atom<string[]>([]);
 
-// the views kept warm first: built-in and favourite filters
+// All saved filters can be opened. Only favorites need a background sync.
 export const views = computed(filters, (f) => [...BUILTIN, INBOX, ...f]);
 // the same list while the projects are: a change to an issue mustn't make every page reading them start over
 let lastProjects: View[] = [];
@@ -209,7 +211,7 @@ const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?(?:empty|null)\b|\bin\s*
  * Search's fields, Jira's basic search: values of each, any of them; all fields. A person (Assignee, Reporter,
  * Reviewer): an id, `me` or `none`. Team and Reviewer: in the site's field (none: the field is left out).
  */
-export type Criteria = Partial<Record<'project' | 'issuetype' | 'status' | 'priority' | 'assignee' | 'reporter' | 'reviewer' | 'labels' | 'team', string[]>>;
+export type Criteria = Partial<Record<'project' | 'issuetype' | 'status' | 'statusCategory' | 'priority' | 'assignee' | 'reporter' | 'reviewer' | 'labels' | 'team', string[]>>;
 export const criteria = atom<Criteria>({});
 
 const quote = (s: string) => `"${s.replace(/["\\]/g, '\\$&')}"`;
@@ -236,7 +238,7 @@ export function searchView(q: string, c: Criteria = {}): View {
 
 type Field = keyof Criteria;
 /** A Search field's name in JQL: Team and Reviewer by the site's field's id (none where the site has no such field). */
-function jqlName(f: Field) {
+export function jqlName(f: Field) {
 	const id = f === 'team' ? teamField.get() : f === 'reviewer' ? reviewerField.get() : f;
 	return id && f !== id ? `cf[${id.replace('customfield_', '')}]` : id || null;
 }
@@ -249,8 +251,13 @@ const clauseOf = (name: string, person = false) =>
 // Only edit whole, top-level conjuncts. Quoted text, nested expressions and ORs belong to the user.
 function fieldClause(q: string, f: Field, name: string) {
 	const { terms, order, or } = splitQuery(q);
-	const re = clauseOf(name, PERSON.includes(f));
-	const matches = terms.map((t) => t.match(re)).filter((m, i) => m && m[0] === terms[i]);
+	const person = PERSON.includes(f);
+	const re = clauseOf(name, person);
+	const matches = terms.map((t) => t.match(re)).filter((m, i) => {
+		if (!m || m[0] !== terms[i]) return false;
+		// Literal account IDs named like our shortcuts must never turn into functions or empty values.
+		return !person || !/(['"])(me|none)\1/i.test(m[0]);
+	});
 	const match = matches.length === 1 ? matches[0] : null;
 	return { terms, order, or, match };
 }
@@ -265,8 +272,12 @@ export function valuesOf(q: string, f: Field): string[] {
 	const m = name && fieldClause(q, f, name).match;
 	if (!m) return [];
 	return [...(m[1] ?? m[2] ?? m[3]).matchAll(new RegExp(literal, 'g'))]
-		.map(([v]) => /^["']/.test(v) ? v.slice(1, -1).replace(/\\(["'\\])/g, '$1') : v)
-		.map((v) => (PERSON.includes(f) && /^currentUser\(\)$/i.test(v) ? 'me' : PERSON.includes(f) && /^EMPTY$/i.test(v) ? 'none' : v));
+		.map(([v]) => {
+			if (/^["']/.test(v)) return v.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+			if (PERSON.includes(f) && /^currentUser\(\)$/i.test(v)) return 'me';
+			if (PERSON.includes(f) && /^EMPTY$/i.test(v)) return 'none';
+			return v;
+		});
 }
 
 /**
@@ -344,7 +355,7 @@ export const loadCatalog = () =>
 				projects: p.map((x) => ({ key: x.key, name: x.name, avatar: x.avatarUrls?.['32x32'] })),
 				// one per name: a site has a type of each name per project, with the same icon or near it
 				types: [...new Map(t.map((x) => [x.name as string, { name: x.name as string, icon: x.iconUrl as string | undefined }])).values()],
-				statuses: [...new Map(s.map((x) => [x.name, status(x)])).values()],
+				statuses: s.map(status),
 				priorities: y.map((x) => ({ name: x.name as string, icon: x.iconUrl as string | undefined }))
 			});
 			db.set('catalog', catalog.get());
@@ -408,7 +419,7 @@ export async function fillInbox() {
 /** The view with that id among `lists` (a component passes `$views`, `$projects`, `$boards`, `$releases` to follow them). */
 export const viewFor = (id: string, ...lists: Array<readonly View[]>): View =>
 	(lists.length ? lists : [views.get(), projects.get(), boards.get(), releases.get()]).flat().find((v) => v.id === id) ??
-	(id === 'search' ? searchView(searched.get(), criteria.get()) : id === RELEASES.id ? RELEASES : id.startsWith('p-') ? projectView(id.slice(2)) : BUILTIN[0]);
+	(id === 'search' ? searchView(searched.get(), criteria.get()) : id === RELEASES.id ? RELEASES : id.startsWith('p-') ? projectView(id.slice(2)) : id.startsWith('f-') ? UNAVAILABLE_FILTER : BUILTIN[0]);
 
 /** The issues of a view, in its order. */
 export const listed = (all: Record<string, Issue>, l: Record<string, List>, id: string): Issue[] => (l[id]?.keys ?? []).map((k) => all[k]).filter(Boolean);
@@ -448,36 +459,79 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 	}
 }
 
-const keepFilters = (f: View[]) => (filters.set(f), db.set('filters', f));
+export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'Filter unavailable', jql: '' };
 
-/** Saves JQL as a favourite Jira filter: there on every device and in Jira, listed under Filters. Returns its view. */
-export async function saveFilter(name: string, jql: string): Promise<View> {
-	const f = await api('POST', 'api/2/filter', { name, jql, favourite: true });
-	const v = { id: `f-${f.id}`, name: f.name ?? name, jql: f.jql ?? jql };
-	keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
+const keepFilters = (f: SavedFilter[]) => (filters.set(f), db.set('filters', f));
+const rememberFilter = (v: SavedFilter) => keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
+
+/** Jira owns filter stars. Personal folders only place them, so an old folder cannot resurrect a removed star. */
+export const favoriteIds = computed([filters, boards, favoriteGroups], (saved, allBoards, groups) => {
+	const ids = new Set(saved.filter((f) => f.favourite !== false).map((f) => f.id));
+	for (const b of allBoards) if (b.board?.favourite) ids.add(b.id);
+	for (const id of groups?.flatMap((g) => g.ids) ?? []) {
+		if (id.startsWith('!')) ids.delete(id.slice(1));
+		else if (!id.startsWith('f-')) ids.add(id);
+	}
+	return ids;
+});
+
+export async function saveFilter(name: string, jql: string, favorite = false): Promise<View> {
+	const f = await api('POST', 'api/2/filter', { name, jql, favourite: favorite });
+	const v = { id: `f-${f.id}`, name: f.name ?? name, jql: f.jql ?? jql, favourite: f.favourite ?? favorite };
+	rememberFilter(v);
 	return v;
 }
 
-/** Takes a filter off the user's favourites, so off Jiro's list; the filter itself stays in Jira. */
-export async function unfavourite(id: string) {
-	const n = id.slice(2);
-	// Server/DC sets favourites on its old API only
-	await api('DELETE', me.get()?.kind === 'server' ? `api/1.0/filters/${n}/favourite` : `api/2/filter/${n}/favourite`);
-	keepFilters(filters.get().filter((f) => f.id !== id));
+/** Opening a shared Jira filter in Quick find never adds it to the user's favorites. */
+export function openFilter(v: View) {
+	if (!filters.get().some((f) => f.id === v.id)) rememberFilter({ ...v, favourite: false });
 }
 
 /** Jira's filters with that in their name: the user's and those shared with them, favourite or not. */
-// ponytail: Cloud's filter search; Server/DC has none, so there the palette lists favourites only
 export async function findFilters(name: string): Promise<View[]> {
 	const r = await api('GET', `api/2/filter/search?filterName=${encodeURIComponent(name)}&expand=jql&maxResults=10`);
 	return r.values.map((f: any) => ({ id: `f-${f.id}`, name: f.name, jql: f.jql ?? '' }));
 }
 
-/** Puts a filter on the user's favourites, so on Jiro's list under Filters. */
-export async function favourite(v: View) {
+export async function toggleFavorite(v: View) {
+	const remove = favoriteIds.get().has(v.id);
+	if (!v.id.startsWith('f-')) return moveFavorite(v.id, remove ? null : '', v.board?.favourite);
 	const n = v.id.slice(2);
-	await api('PUT', me.get()?.kind === 'server' ? `api/1.0/filters/${n}/favourite` : `api/2/filter/${n}/favourite`);
-	keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
+	// Removing a star never deletes the Jira filter or edits its query.
+	await api(remove ? 'DELETE' : 'PUT', me.get()?.kind === 'server' ? `api/1.0/filters/${n}/favourite` : `api/2/filter/${n}/favourite`);
+	keepFilters(filters.get().map((f) => f.id === v.id ? { ...f, favourite: !remove } : f));
+	if (remove && favoriteGroups.get()?.some((g) => g.ids.includes(v.id))) await moveFavorite(v.id, null);
+}
+
+export const toggleIssueFavorite = (key: string) => toggleFavorite({ id: `i-${key}`, name: key, jql: '' });
+
+async function discoverFilters() {
+	const before = filters.get();
+	const cloud = me.get()?.kind === 'cloud';
+	type Filter = { id: string; name: string; jql?: string; favourite?: boolean };
+	let all: Filter[] | undefined;
+	try {
+		if (cloud) all = await api('GET', 'api/2/filter/my?includeFavourites=true&expand=jql,favourite');
+	} catch (e) {
+		if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
+	}
+	// Older Server/DC versions can only list favorites. Keep the cached Jira filters created in this app.
+	const result: Filter[] = all ?? await api('GET', 'api/2/filter/favourite');
+	if (!me.get() || before !== filters.get()) return;
+	const found: SavedFilter[] = result.map((f) => ({ id: `f-${f.id}`, name: f.name, jql: f.jql ?? '', favourite: all ? !!f.favourite : true }));
+	if (!all) found.push(...before.filter((f) => f.favourite === false && !found.some((x) => x.id === f.id)));
+	// Jira omits unstarred shared filters from "my". Check the open route before replacing its list.
+	const id = location.pathname.match(/^\/(f-\d+)(?:\/|$)/)?.[1];
+	if (all && id && !found.some((f) => f.id === id)) {
+		try {
+			const f = await api<Filter>('GET', 'api/2/filter/' + id.slice(2) + '?expand=jql,favourite');
+			if ('f-' + f.id === id && f.jql) found.push({ id, name: f.name, jql: f.jql, favourite: !!f.favourite });
+		} catch (e) {
+			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
+		}
+		if (!me.get() || before !== filters.get()) return;
+	}
+	keepFilters(found);
 }
 
 /** Views saved in this browser before Jiro kept them as Jira filters: made filters on the next discover, then dropped. */
@@ -488,7 +542,7 @@ export const adoptViews = (v: View[] = []) => (legacy = v);
 async function migrate() {
 	while (legacy.length) {
 		const old = legacy[0];
-		const v = await saveFilter(old.name, withFilter(old.jql, chosenPeople.get()[old.id] ?? [], chosenFacets.get()[old.id] ?? [], reviewerField.get()));
+		const v = await saveFilter(old.name, withFilter(old.jql, chosenPeople.get()[old.id] ?? [], chosenFacets.get()[old.id] ?? [], reviewerField.get()), true);
 		if (displays.get()[old.id]) setDisplay(v.id, displays.get()[old.id]);
 		legacy = legacy.slice(1);
 		db.set('views', legacy);
@@ -608,7 +662,7 @@ let warming: Promise<void> | undefined;
 export const warm = (): Promise<void> => (warming ??= warmAll().finally(() => (warming = undefined)));
 
 async function warmAll() {
-	for (const v of views.get()) await sync(drafted(v, drafts.get()));
+	for (const v of views.get()) if (!v.id.startsWith('f-') || favoriteIds.get().has(v.id)) await sync(drafted(v, drafts.get()));
 	await fillInbox();
 	await discover();
 	for (const b of boards.get()) if (me.get() && !hiddenHere().includes(b.id)) await sync(b, false, BOARD_FRESH, true);
@@ -638,8 +692,7 @@ async function discover() {
 			me.set({ ...m, user: u });
 		}
 		await migrate();
-		const fav: any[] = await api('GET', 'api/2/filter/favourite');
-		keepFilters(fav.map((f) => ({ id: `f-${f.id}`, name: f.name, jql: f.jql })));
+		await Promise.all([discoverFilters(), loadFavorites()]);
 
 		const known = new Map(boards.get().map((b) => [b.id, b]));
 		const found = new Map<string, View>();

@@ -2,9 +2,13 @@
 .tiptap {
   outline: none;
   font-size: 0.875rem;
-  line-height: 1.6;
+  line-height: 1.4;
   color: var(--text);
   overflow-wrap: break-word;
+}
+/* The whole empty compose field should accept a tap, including the space below the placeholder. */
+.tiptap[contenteditable='true'] {
+  min-height: inherit;
 }
 /* iOS zooms into a field under 16px on focus */
 @media (max-width: 767px), (pointer: coarse) {
@@ -13,7 +17,7 @@
   }
 }
 .tiptap > * + * {
-  margin-top: 0.6em;
+  margin-top: 0.35em;
 }
 .tiptap h1,
 .tiptap h2,
@@ -49,7 +53,7 @@
 }
 .tiptap li > p + *,
 .tiptap li + li {
-  margin-top: 0.2em;
+  margin-top: 0.125em;
 }
 .tiptap ul[data-type='taskList'] {
   list-style: none;
@@ -61,7 +65,10 @@
 }
 .tiptap li[data-type='taskItem'] > label {
   flex: none;
-  padding-top: 0.15em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 1lh;
 }
 .tiptap li[data-type='taskItem'] > label input {
   accent-color: var(--accent);
@@ -72,20 +79,22 @@
   opacity: 1;
 }
 @media (pointer: coarse) {
+  /* Align with the first line even in a wrapped or nested item. Adjacent labels share an edge, never a hit area. */
+  .tiptap[contenteditable='true'] li[data-type='taskItem'] {
+    --task-height: max(2rem, 1lh);
+    margin-top: 0;
+  }
   .tiptap[contenteditable='true'] li[data-type='taskItem'] > label {
-    display: grid;
-    place-items: center;
     width: 2.75rem;
-    height: 2.75rem;
-    margin-inline: -0.75rem;
-    padding: 0;
+    height: var(--task-height);
+    margin-inline: -0.75rem -0.5rem;
   }
   .tiptap[contenteditable='true'] li[data-type='taskItem'] > label input {
     width: 1.125rem;
     height: 1.125rem;
   }
   .tiptap[contenteditable='true'] li[data-type='taskItem'] > div {
-    padding-top: 0.55rem;
+    padding-top: calc((var(--task-height) - 1lh) / 2);
   }
 }
 .tiptap li[data-type='taskItem'] > div {

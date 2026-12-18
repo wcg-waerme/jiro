@@ -2,6 +2,7 @@
 	import ListTree from '@lucide/svelte/icons/list-tree';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import CircleDashed from '@lucide/svelte/icons/circle-dashed';
+	import Layers from '@lucide/svelte/icons/layers';
 	import Folder from '@lucide/svelte/icons/folder';
 	import Shapes from '@lucide/svelte/icons/shapes';
 	import SignalHigh from '@lucide/svelte/icons/signal-high';
@@ -12,19 +13,17 @@
 	import Users from '@lucide/svelte/icons/users';
 	import X from '@lucide/svelte/icons/x';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
-	import { me } from '#lib/modules/session/model/session.model.ts';
-	import { choose, setFacets } from '#lib/modules/views/model/display.model.ts';
-	import { teamField } from '#lib/modules/views/model/views.model.ts';
-	import { choices } from '#lib/modules/issue/model/issue.model.ts';
+	import { me } from '#lib/modules/session/model/index.ts';
+	import { CATEGORY, choose, setFacets, statusChoices, teamField } from '#lib/modules/views/model/index.ts';
+	import { choices } from '#lib/modules/issue/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
 	import { color, type Box } from '#lib/shared/helpers/ui.ts';
-	import type { Cat, Issue, User } from '#lib/shared/jira/api.ts';
+	import { CATS, type Cat, type Issue, type User } from '#lib/shared/jira/api.ts';
 
-	// Filter, Linear's way: the kinds first (Assignee, Status, Priority, Type, Labels, Team, Project, Reporter, Reviewer), each opening its values; typing at the top
-	// searches every value at once ("Ann", "In Review")
+	// At the top level, typing searches across the values of every field.
 	let {
 		anchor,
 		owner,
@@ -34,6 +33,7 @@
 		chosen,
 		facets,
 		onrules,
+		rulesLabel = 'Refine with rules in Search',
 		onclose
 	}: {
 		anchor: Box;
@@ -46,10 +46,11 @@
 		chosen: string[];
 		facets: string[];
 		onrules?: () => void;
+		rulesLabel?: string;
 		onclose: () => void;
 	} = $props();
 
-	type Kind = 'person' | 's' | 't' | 'l' | 'm' | 'y' | 'j' | 'r' | 'v';
+	type Kind = 'person' | 's' | 'c' | 't' | 'l' | 'm' | 'y' | 'j' | 'r' | 'v';
 	/** An entry: clear all, a kind to open, a person, or a facet (a status, priority, type, label, team, project, reporter or reviewer). */
 	type F = { kind: 'rules' } | { kind: 'clear' } | { kind: 'open'; to: Kind } | { kind: 'person'; id: string; user: User | null } | { kind: 'facet'; id: string; cat?: Cat; icon?: string; name?: string; user?: User };
 	type Option = { id: string; label: string; value: F };
@@ -57,11 +58,12 @@
 	const KINDS: Array<[Kind, string]> = [
 		['person', 'Assignee'],
 		['s', 'Status'],
+		['c', 'Status category'],
 		['y', 'Priority'],
 		['t', 'Type'],
 		['l', 'Labels'],
 		['m', 'Team'],
-		['j', 'Project'],
+		['j', 'Space'],
 		['r', 'Reporter'],
 		['v', 'Reviewer']
 	];
@@ -78,8 +80,12 @@
 	}
 	const facet = (id: string, label: string, n: number, extra: { cat?: Cat; icon?: string; name?: string; user?: User } = {}): Option => ({ id, label: `${label} · ${n}`, value: { kind: 'facet', id, ...extra } });
 
-	const CATS = ['new', 'indeterminate', 'done'];
-	const cats = $derived(new Map(all.map((i) => [i.status.name, i.status.cat])));
+	const statuses = $derived(statusChoices(all.map((i) => i.status)));
+	const statusCounts = $derived(new Map(tally((i) => [i.status.id || i.status.name])));
+	const assignees = $derived.by(() => {
+		const self = $me?.user;
+		return self ? [{ id: self.id, user: self, count: persons.find((p) => p.id === self.id)?.count ?? 0 }, ...persons.filter((p) => p.id !== self.id)] : persons;
+	});
 	const typeIcons = $derived(new Map(all.map((i) => [i.type, i.typeIcon])));
 	const priorityIcons = $derived(new Map(all.map((i) => [i.priority, i.priorityIcon])));
 	const projectsOf = $derived(new Map(all.map((i) => [i.project.key, i.project])));
@@ -89,33 +95,46 @@
 	// a team's avatar, as its picker last had it
 	const teamIcons = $derived(new Map(($teamField ? ($choices[$teamField] ?? []) : []).map((t) => [t.name, t.icon])));
 	const values = $derived<Record<Kind, Option[]>>({
-		person: persons.map((p) => ({ id: `p:${p.id}`, label: `${p.user?.name ?? 'Unassigned'}${p.id === $me?.user.id ? ' (me)' : ''} · ${p.count}`, value: { kind: 'person', id: p.id, user: p.user } })),
+		person: assignees.map((p) => ({ id: `p:${p.id}`, label: `${p.id === $me?.user.id ? 'Me' : p.user?.name ?? 'Unassigned'} · ${p.count}`, value: { kind: 'person', id: p.id, user: p.user } })),
 		// by category, as a workflow runs: to do, in progress, done
-		s: tally((i) => [i.status.name])
-			.sort(([a], [b]) => CATS.indexOf(cats.get(a)!) - CATS.indexOf(cats.get(b)!))
-			.map(([s, n]) => facet(`s:${s}`, s, n, { cat: cats.get(s) })),
+		s: statuses.toSorted((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat))
+			.map((s) => facet(`s:${s.id}`, s.label, statusCounts.get(s.statusId) ?? 0, { cat: s.cat })),
+		c: tally((i) => [i.status.cat])
+			.sort(([a], [b]) => CATS.indexOf(a) - CATS.indexOf(b))
+			.map(([cat, n]) => facet(`c:${CATEGORY[cat]}`, CATEGORY[cat], n, { cat })),
 		t: tally((i) => [i.type]).map(([t, n]) => facet(`t:${t}`, t, n, { icon: typeIcons.get(t) })),
 		l: tally((i) => i.labels)
 			.sort(([a], [b]) => a.localeCompare(b))
 			.map(([l, n]) => facet(`l:${l}`, l, n)),
 		m: tally((i) => (i.team ? [i.team] : [])).map(([t, n]) => facet(`m:${t}`, t, n, { icon: teamIcons.get(t) })),
 		y: tally((i) => (i.priority ? [i.priority] : [])).map(([p, n]) => facet(`y:${p}`, p, n, { icon: priorityIcons.get(p) })),
-		j: tally((i) => [i.project.key]).map(([k, n]) => facet(`j:${k}`, projectsOf.get(k)!.name, n, { name: projectsOf.get(k)!.name, icon: projectsOf.get(k)!.avatar })),
+		j: tally((i) => [i.project.key]).map(([k, n]) => facet(`j:${k}`, `${projectsOf.get(k)!.name} (${k})`, n, { name: projectsOf.get(k)!.name, icon: projectsOf.get(k)!.avatar })),
 		r: tally((i) => (i.reporter ? [i.reporter.id] : [])).map(([id, n]) => who('r', id, n)),
 		v: tally((i) => (i.reviewers ?? []).map((u) => u.id)).map(([id, n]) => who('v', id, n))
 	});
-	const picked = (k: Kind) => (k === 'person' ? chosen.length : facets.filter((f) => f.startsWith(`${k}:`)).length);
+	const selected = $derived([...chosen.map((id) => `p:${id}`), ...facets]);
+	const picked = (k: Kind) => selected.filter((id) => id.startsWith(k === 'person' ? 'p:' : `${k}:`));
 
 	const options = $derived.by((): Option[] => {
-		if (open) return values[open];
+		if (open) {
+			const kind = open;
+			const items = values[kind];
+			// A choice still needs to be removable after its last issue leaves this view.
+			const missing = picked(kind).filter((id) => !items.some((o) => o.id === id));
+			return [...items, ...missing.map((id): Option => kind === 'person'
+				? { id, label: id.slice(2), value: { kind: 'person', id: id.slice(2), user: null } }
+				: facet(id, id.slice(2), 0))];
+		}
 		// a kind with something to choose between: the one project of a project's view is no filter
-		const kinds = KINDS.filter(([k]) => values[k].length > (k === 'j' ? 1 : 0)).map(([k, name]): Option => ({ id: `k:${k}`, label: picked(k) ? `${name} · ${picked(k)} selected` : name, value: { kind: 'open', to: k } }));
+		const kinds = KINDS.filter(([k]) => picked(k).length || values[k].length > (k === 'j' ? 1 : 0)).map(([k, name]): Option => {
+			const active = picked(k);
+			const labels = values[k].filter((o) => active.includes(o.id)).map((o) => o.label.replace(/ · \d+$/, ''));
+			return { id: `k:${k}`, label: active.length ? `${name} · ${labels.join(', ') || active.length + ' selected'}` : name, value: { kind: 'open', to: k } };
+		});
 		const clear: Option[] = chosen.length + facets.length ? [{ id: '*', label: 'Clear filters', value: { kind: 'clear' } }] : [];
 		// typed at the top: the kinds and every value, the picker keeps the ones that match
-		const self = values.person.find((v) => v.id === `p:${$me?.user.id}`);
-		const shortcut = self && !chosen.includes($me!.user.id) ? [{ ...self, label: 'Assigned to me' }] : [];
-		const rules: Option[] = onrules ? [{ id: 'rules', label: 'Refine with rules in Search', value: { kind: 'rules' } }] : [];
-		return query.trim() ? [...rules, ...kinds, ...KINDS.flatMap(([k]) => values[k])] : [...clear, ...kinds, ...shortcut, ...rules];
+		const rules: Option[] = onrules ? [{ id: 'rules', label: rulesLabel, value: { kind: 'rules' } }] : [];
+		return query.trim() ? [...rules, ...kinds, ...KINDS.flatMap(([k, name]) => values[k].map((o) => ({ ...o, label: `${o.label} · ${name}` })))] : [...clear, ...kinds, ...rules];
 	});
 
 	function go(to: Kind | null) {
@@ -141,7 +160,7 @@
 	multi
 	level={open}
 	{options}
-	current={[...chosen.map((id) => `p:${id}`), ...facets]}
+	current={[...selected, ...KINDS.filter(([k]) => picked(k).length).map(([k]) => `k:${k}`)]}
 	placeholder={open ? `${KINDS.find(([k]) => k === open)![1]}…` : 'Filter…'}
 	onquery={(q) => (query = q)}
 	onpick={pick}
@@ -152,11 +171,15 @@
 		{#if f.kind === 'rules'}<ListTree class="size-icon text-text-muted" />
 		{:else if f.kind === 'clear'}<X class="size-4 text-text-muted" />
 		{:else if f.kind === 'open'}
-			{@const Icon = { person: UserIcon, s: CircleDashed, t: Shapes, l: Tag, m: Users, y: SignalHigh, j: Folder, r: UserPen, v: UserCheck }[f.to]}
-			<Icon class="size-icon text-text-muted" />
-		{:else if f.kind === 'person'}<Avatar user={f.user} />
+			{@const Icon = { person: UserIcon, s: CircleDashed, c: Layers, t: Shapes, l: Tag, m: Users, y: SignalHigh, j: Folder, r: UserPen, v: UserCheck }[f.to]}
+			{#if f.to === 'person' && $me && chosen.includes($me.user.id)}
+				<span aria-hidden="true"><Avatar eager user={$me.user} /></span>
+			{:else}
+				<Icon class="size-icon {picked(f.to).length ? 'text-link' : 'text-text-muted'}" />
+			{/if}
+		{:else if f.kind === 'person'}<span aria-hidden="true"><Avatar eager user={f.user} /></span>
 		{:else if f.cat}<StatusIcon cat={f.cat} />
-		{:else if f.user}<Avatar user={f.user} />
+		{:else if f.user}<Avatar eager user={f.user} />
 		{:else if f.id.startsWith('j:')}<span class="grid size-4 place-items-center"><ProjectIcon name={f.name ?? ''} avatar={f.icon} /></span>
 		{:else if f.id.startsWith('t:') || f.id.startsWith('y:')}<span class="grid size-4 place-items-center"><JiraIcon url={f.icon} title="" /></span>
 		{:else if f.id.startsWith('m:')}<span class="grid size-4 place-items-center">{#if f.icon}<JiraIcon url={f.icon} title="" />{:else}<Users class="size-icon-sm text-text-muted" />{/if}</span>

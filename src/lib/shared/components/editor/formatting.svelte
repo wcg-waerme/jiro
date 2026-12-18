@@ -24,7 +24,7 @@
 	import ImageOptions from './image-options.svelte';
 	import { actions, apply, initial, listItem, type Action, type Field } from './commands.ts';
 
-	const { editor, attach, visible }: { editor: Editor; attach?: () => void; visible: boolean } = $props();
+	const { editor, attach, choosing }: { editor: Editor; attach?: () => void; choosing: boolean } = $props();
 	const touch = matchMedia('(pointer: coarse)').matches;
 
 	const inline = [
@@ -43,6 +43,8 @@
 	];
 	const names = [...inline, ...blocks].map((t) => t.type).concat('taskList', 'listItem', 'taskItem', 'table', 'link');
 	let active = $state<string[]>([]);
+	let toolbar: HTMLDivElement;
+	let pressing = $state(false);
 	let selection = $state<Box>();
 	let panel = $state.raw<{ anchor: Box; field?: Field }>();
 	let slash = $state.raw<{ anchor: Box; from: number; to: number }>();
@@ -57,7 +59,7 @@
 	const valid = $derived(link ? safe(query.trim()) && URL.canParse(query.trim()) && (field === 'Link URL' || /^https?:/i.test(query.trim())) : !!query.trim() || field === 'Code language');
 
 	export const transient = () => !!slash && matches.length > 0;
-	export const editing = () => !!panel;
+	export const editing = () => !!panel || toolbar?.contains(document.activeElement);
 
 	function refresh() {
 		active = names.filter((type) => editor.isActive(type));
@@ -91,6 +93,15 @@
 
 	onMount(() => {
 		refresh();
+		// Moving focus on pointerdown must not move the next control (e.g. Comment) out from under the pointer.
+		let frame = 0;
+		const press = () => {
+			cancelAnimationFrame(frame);
+			pressing = editing() || editor.view.dom.contains(document.activeElement);
+		};
+		const release = () => {
+			if (pressing) frame = requestAnimationFrame(() => { pressing = false; });
+		};
 		const move = () => {
 			refresh();
 			if (slash && editor.state.selection.from !== slash.to) slash = undefined;
@@ -105,9 +116,18 @@
 		};
 		editor.on('update', changed).on('selectionUpdate', move).on('focus', refresh).on('blur', blur);
 		addEventListener('scroll', scroll, true);
+		addEventListener('pointerdown', press, true);
+		addEventListener('pointerup', release, true);
+		addEventListener('pointercancel', release, true);
+		addEventListener('blur', release);
 		return () => {
 			editor.off('update', changed).off('selectionUpdate', move).off('focus', refresh).off('blur', blur);
 			removeEventListener('scroll', scroll, true);
+			removeEventListener('pointerdown', press, true);
+			removeEventListener('pointerup', release, true);
+			removeEventListener('pointercancel', release, true);
+			removeEventListener('blur', release);
+			cancelAnimationFrame(frame);
 		};
 	});
 
@@ -198,7 +218,7 @@
 		onclick={(e) => open(e.currentTarget.getBoundingClientRect(), 'Link URL')}><Link class="size-icon-sm" /></button>
 {/snippet}
 
-<div role="group" aria-label="Formatting" class="sticky bottom-0 z-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border bg-card p-0.5 {visible || panel ? 'flex' : 'hidden group-focus-within/editor:flex'}">
+<div bind:this={toolbar} role="group" aria-label="Formatting" class="sticky bottom-0 z-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border bg-card p-0.5 {pressing || panel || choosing ? 'flex' : 'hidden group-focus-within/editor:flex'}">
 	<button type="button" class="{button} {tone('taskList')}" title="Checklist" aria-label="Checklist" aria-pressed={active.includes('taskList')}
 		onmousedown={keep} onclick={() => editor.chain().focus().toggleTaskList().run()}><ListChecks class="size-icon-sm" /></button>
 	<button type="button" class="{button} text-text-muted" title="More formatting (/)" aria-label="More formatting" aria-haspopup="dialog"
