@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	import { kept, rem } from '#lib/shared/helpers/ui.ts';
+	import { day, kept, rem } from '#lib/shared/helpers/ui.ts';
 
 	// the panels' widths in rem, dragged by their edges
 	const SIDEBAR = 14;
@@ -16,7 +16,7 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import { Spring } from 'svelte/motion';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { goto, onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
@@ -38,14 +38,14 @@
 	import { Sidebar } from '#lib/modules/views/components/sidebar/index.ts';
 	import { TabBar } from '#lib/modules/views/components/tab-bar/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
-	import { columns, group, GROUP } from '#lib/modules/issue/model/grouping.ts';
+	import { columns, group, groupOf, type Group } from '#lib/modules/issue/model/grouping.ts';
 	import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
-	import type { Issue, Transition } from '#lib/shared/jira/api.ts';
-	import { flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
+	import type { Issue, Sprint, Transition } from '#lib/shared/jira/api.ts';
+	import { each, flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, sprintField, toSprint, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
 	import type { Column } from '#lib/modules/issue/model/index.ts';
-	import { findReleases, overdue, releaseLine, RELEASES, releases } from '#lib/modules/views/model/index.ts';
+	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
-	import { boards, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, saveDraft, criteria, searched, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
 	import { error, me } from '#lib/modules/session/model/index.ts';
 	import { diagnostics, ISSUES, load, ready, signOut } from '#lib/modules/app/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
@@ -63,12 +63,18 @@
 	const busy = $derived($syncing.includes(view.id));
 	const all = $derived(listed($issues, $lists, view.id));
 
-	// whose issues a view shows: by default only mine, except in the built-in views, which are about me already
-	// (Reported by me would hide what I filed for others)
-	const chosen = $derived($chosenPeople[view.id] ?? (BUILTIN.some((v) => v.id === view.id) || view.id === 'search' || view.release || !$me ? [] : [$me.user.id]));
+	// A saved filter already says whose tickets to show. Respect any additional filter the user explicitly chose.
+	const chosen = $derived($chosenPeople[view.id] ?? (BUILTIN.some((v) => v.id === view.id) || view.id === 'search' || filterView || view.release || !$me ? [] : [$me.user.id]));
 	const persons = $derived(people(all, $me?.user.id));
 	const facets = $derived($chosenFacets[view.id] ?? []);
 	const filterCount = $derived(chosen.length + facets.length);
+	const personLabel = (id: string) => id === $me?.user.id ? 'Me' : id === UNASSIGNED ? 'Unassigned' : persons.find((p) => p.id === id)?.user?.name ?? id;
+	function facetLabel(id: string) {
+		const value = id.slice(2);
+		if (id.startsWith('r:')) return `Reporter · ${all.find((i) => i.reporter?.id === value)?.reporter?.name ?? value}`;
+		if (id.startsWith('v:')) return `Reviewer · ${all.flatMap((i) => i.reviewers ?? []).find((u) => u.id === value)?.name ?? value}`;
+		return value;
+	}
 
 	let query = $state('');
 	const passes = (i: Issue, q: string) =>
@@ -105,9 +111,17 @@
 	const display = $derived($displays[view.id] ?? {});
 	const mode = $derived(display.mode ?? oldModes[view.id] ?? (view.board ? 'board' : 'list'));
 	const show = $derived(shownProps(display));
-	const groups = $derived(mode !== 'board' ? group(shown, display.group ?? GROUP, display.order ?? 'jira') : []);
+	const grouping = $derived(display.group ?? groupOf(view));
+	// a Scrum board's: its list is the backlog, grouped by sprint; its board the active sprint's, as in Jira
+	const scrum = $derived(view.board?.type === 'scrum' ? view.board.id : null);
+	const planning = $derived(!!(scrum && $sprintField && $sprints[scrum]));
+	const boardSprints = $derived(scrum ? ($sprints[scrum] ?? []) : []);
+	// which is active by the board's sprints: starting one changes no issue's `updated`, so the cached issues don't know
+	const active = $derived(new Set(boardSprints.filter((s) => s.state === 'active').map((s) => s.id)));
+	const onBoard = $derived(planning ? shown.filter((i) => i.sprint && (boardSprints.length ? active.has(i.sprint.id) : i.sprint.state === 'active')) : shown);
+	const groups = $derived(mode !== 'board' ? group(shown, grouping, display.order ?? 'jira', boardSprints) : []);
 	// the rows in the order on screen: J/K step through them
-	const order = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(shown, [], view.board?.columns).flatMap((c) => c.issues));
+	const order = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns).flatMap((c) => c.issues));
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
 	const clearFilter = () => (choose(view.id, []), setFacets(view.id, []));
 	/** Saves the view as it is now as a favourite Jira filter (its Filter folded into the JQL, its Display kept here), and goes there. */
@@ -179,31 +193,128 @@
 		told.set('');
 	});
 
-	// the highlighted row (J/K in the list) and the quick look beside the list (Space)
+	// The row under the moving pointer, the keyboard cursor and the set of bulk targets are independent.
+	// In particular, scrolling with ↓ must not hand the cursor back to the row under a stationary mouse.
 	let cursor = $state<string | null>(null);
+	let hovered = $state<string | null>(null);
 	let peek = $state<string | null>(null);
 	const peeked = $derived(peek && !key ? $issues[peek] : undefined);
-	/** The issue the keys and the palette act on. */
-	const target = $derived(current ?? peeked ?? (cursor ? $issues[cursor] : undefined));
+	const highlighted = $derived(hovered ?? peek ?? cursor);
+	const target = $derived(current ?? peeked ?? (highlighted ? $issues[highlighted] : undefined));
+	const rowFor = (k: string) => document.querySelector<HTMLElement>(`main [data-key="${CSS.escape(k)}"]`);
+	const rendered = () => [...document.querySelectorAll<HTMLElement>('main [data-key]')].map((el) => el.dataset.key!);
+	let lastPoint: { x: number; y: number } | undefined;
+	function pointAt(e: PointerEvent) {
+		if (e.pointerType !== 'mouse' || e.buttons) return;
+		if (e.type === 'pointermove') {
+			if (lastPoint && lastPoint.x === e.clientX && lastPoint.y === e.clientY) return;
+			lastPoint = { x: e.clientX, y: e.clientY };
+			delete document.documentElement.dataset.keys;
+		} else if (!lastPoint || 'keys' in document.documentElement.dataset) return;
+		if (key || palette || menu || rowProp || picker) return;
+		hovered = e.target instanceof Element ? e.target.closest<HTMLElement>('main [data-key]')?.dataset.key ?? null : null;
+	}
+	function lead(k: string) {
+		document.documentElement.dataset.keys = '';
+		hovered = null;
+		cursor = k;
+	}
+	function focusRow(k: string) {
+		const el = rowFor(k);
+		el?.focus({ preventScroll: true });
+		el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	}
 
-	// the rows marked for a change to all of them: ⌘/Ctrl-click, ⇧-click up to one, X; gone with the view
 	let marked = $state<string[]>([]);
 	let markedFrom: string | null = null;
-	$effect(() => {
-		void view.id;
+	function clearMarks() {
 		marked = [];
+		markedFrom = null;
+	}
+	// Compare stable values. A background sync can replace the view object without changing its meaning.
+	const viewId = $derived(view.id);
+	const selectionScope = $derived(JSON.stringify([view.id, view.jql, mode, grouping]));
+	$effect(() => {
+		void viewId;
+		query = '';
 	});
+	$effect(() => {
+		void selectionScope;
+		clearMarks();
+		cursor = hovered = peek = null;
+		rowProp = moving = menu = completing = null;
+	});
+	function retain(keep: (k: string) => boolean) {
+		const remaining = marked.filter(keep);
+		if (remaining.length !== marked.length) marked = remaining;
+		if (markedFrom && !keep(markedFrom)) markedFrom = null;
+		if (cursor && !keep(cursor)) cursor = null;
+		if (hovered && !keep(hovered)) hovered = null;
+	}
+	$effect(() => {
+		const available = new Set(order.map((i) => i.key));
+		untrack(() => retain((k) => available.has(k)));
+	});
+	function folded(items: Issue[]) {
+		const hidden = new Set(items.map((i) => i.key));
+		retain((k) => !hidden.has(k));
+	}
 	function mark(k: string, range = false) {
-		const keys = order.map((i) => i.key);
-		if (range && markedFrom && keys.includes(markedFrom)) {
+		if (!rowFor(k)) return;
+		cursor = k;
+		if (range && markedFrom) {
+			// Shift follows the order on screen, excluding collapsed groups and following the timeline's date order.
+			const keys = rendered();
 			const [a, b] = [keys.indexOf(markedFrom), keys.indexOf(k)].sort((x, y) => x - y);
-			marked = [...new Set([...marked, ...keys.slice(a, b + 1)])];
-		} else marked = marked.includes(k) ? marked.filter((x) => x !== k) : [...marked, k];
-		markedFrom = k;
+			if (a >= 0) {
+				marked = [...new Set([...marked, ...keys.slice(a, b + 1)])];
+				return;
+			}
+		}
+		marked = marked.includes(k) ? marked.filter((x) => x !== k) : [...marked, k];
+		markedFrom = marked.includes(k) ? k : marked.at(-1) ?? null;
 	}
 	let help = $state(false);
 
 	let picker = $state<{ anchor: Box; owner: Element; issue: Issue } | null>(null);
+
+	// a Scrum board's sprints: started, completed (its open issues to the backlog or a sprint to come), made
+	const canMoveSprint = $derived(!!(scrum && $sprintField && boardSprints.length));
+	let moving = $state<{ anchor: Box; owner: Element; keys: string[] } | null>(null);
+	function pickSprint(el: Element, keys: string[], anchor: Box = el.getBoundingClientRect()) {
+		if (canMoveSprint) moving = { anchor, owner: el, keys };
+	}
+	function moveSprint(keys: string[], to: Sprint | null) {
+		each(keys, (k) => toSprint(k, to)).then((failed) => failed && report(new Error(failed)), report);
+	}
+	let sprinting = $state(false);
+	let completing = $state<{ anchor: Box; owner: Element; sprint: Sprint; open: string[] } | null>(null);
+	async function sprintDo(what: () => Promise<void>, done: string) {
+		sprinting = true;
+		try {
+			await what();
+			say(done, true);
+			await sync(view, true);
+		} catch (e) {
+			report(e);
+			await sync(view, true);
+		} finally {
+			sprinting = false;
+		}
+	}
+	function complete(el: Element, g: Group) {
+		const open = g.issues.filter((i) => i.status.cat !== 'done').map((i) => i.key);
+		if (open.length) completing = { anchor: el.getBoundingClientRect(), owner: el, sprint: g.sprint!, open };
+		else finish(g.sprint!, [], null);
+	}
+	function finish(s: Sprint, open: string[], to: Sprint | null) {
+		const move = open.length ? ` Move ${open.length} open ${open.length === 1 ? 'issue' : 'issues'} to ${to?.name ?? 'the backlog'}?` : '';
+		if (confirm(`Complete ${s.name} for the whole team?${move}`)) sprintDo(() => completeSprint(scrum!, s, open, to), `${s.name} completed`);
+	}
+	function start(s: Sprint) {
+		const duration = s.end && Date.parse(s.end) > Date.now() ? `until ${day(s.end)}` : 'for 14 days';
+		if (confirm(`Start ${s.name} now ${duration} for the whole team?`)) sprintDo(() => startSprint(scrum!, s), `${s.name} started`);
+	}
 	/** Opens the transitions for `issue` under `el`; they arrive with the issue, so a row's first click fetches it. */
 	function pickStatus(el: Element, issue: Issue) {
 		if (picker?.owner === el) return void (picker = null);
@@ -212,7 +323,7 @@
 	}
 	/** S: the status picker of the target, under its status button or row. */
 	function statusOf(issue: Issue) {
-		const el = document.querySelector('[data-status-button]') ?? document.querySelector(`[data-key="${CSS.escape(issue.key)}"] [data-status]`) ?? document.querySelector('main h1');
+		const el = document.querySelector('[data-status-button]') ?? document.querySelector(`[data-key="${CSS.escape(issue.key)}"] [data-status]`) ?? rowFor(issue.key) ?? document.querySelector('main h1');
 		if (el) pickStatus(el, issue);
 	}
 	const link = (k: string) => `${$me?.site}/browse/${k}`;
@@ -226,10 +337,21 @@
 
 	// a row's property clicked (or A/P/L on the highlighted row): its picker; a marked row's changes every marked one
 	let rowProp = $state<{ what: Prop; keys: string[]; anchor: Box; owner: Element } | null>(null);
-	function pickProp(el: Element, issue: Issue, what: Prop) {
+	const targetsOf = (k: string) => marked.includes(k) ? marked : [k];
+	function showProp(el: Element, keys: string[], what: Prop, anchor: Box = el.getBoundingClientRect()) {
 		if (rowProp?.owner === el) return void (rowProp = null);
-		const keys = marked.includes(issue.key) ? marked : [issue.key];
-		rowProp = { what, keys, anchor: el.getBoundingClientRect(), owner: el };
+		rowProp = { what, keys, anchor, owner: el };
+	}
+	function pickProp(el: Element, issue: Issue, what: Prop) {
+		showProp(el, targetsOf(issue.key), what);
+	}
+	function pickRowStatus(el: Element, issue: Issue) {
+		if (marked.includes(issue.key)) pickProp(el, issue, 'status');
+		else pickStatus(el, issue);
+	}
+	function bulkProp(what: Prop) {
+		const el = document.querySelector<HTMLElement>(`[data-bulk="${what}"]`);
+		if (el && marked.length) showProp(el, marked, what);
 	}
 	/** The menu of the row or card at `target`, at a point; false where there is none. */
 	function menuAt(target: EventTarget | null, x: number, y: number) {
@@ -237,6 +359,7 @@
 		const issue = el && $issues[el.dataset.key!];
 		if (!issue) return false;
 		picker = filterPicker = displayMenu = null;
+		hovered = null;
 		cursor = issue.key;
 		menu = { anchor: { left: x, top: y, right: x, bottom: y }, owner: el, issue };
 		return true;
@@ -264,7 +387,6 @@
 		if (hold?.done && e.cancelable) e.preventDefault();
 		hold = null;
 	}
-	const tap = (k: string) => (touch && marked.length ? mark(k) : openIssue(k));
 
 	let filterPicker = $state<{ anchor: Box; owner: Element } | null>(null);
 	let displayMenu = $state<{ anchor: Box; owner: Element } | null>(null);
@@ -281,9 +403,12 @@
 	const actions = $derived.by((): Action[] => {
 		const t = target;
 		const out: Action[] = [];
+		if (!key && !peek && marked.length) {
+			for (const [what, hint] of [['status', 'S'], ['assignee', 'A'], ['priority', 'P'], ['labels', 'L']] as const)
+				out.push({ id: what, label: `Change ${what} of ${marked.length} marked…`, hint, run: () => setTimeout(() => bulkProp(what)) });
+		} else if (t) out.push({ id: 'status', label: `Change status of ${t.key}…`, hint: 'S', run: () => setTimeout(() => statusOf(t)) });
 		if (t) {
 			out.push(
-				{ id: 'status', label: `Change status of ${t.key}…`, hint: 'S', run: () => setTimeout(() => statusOf(t)) },
 				{ id: 'copy', label: `Copy link to ${t.key}`, hint: '⌘.', run: () => copyLink(t.key) },
 				{ id: 'jira', label: `Open ${t.key} in Jira`, hint: 'O', run: () => window.open(link(t.key), '_blank') }
 			);
@@ -357,7 +482,7 @@
 	const go = (viewId: string, issue: string | null, replace = false) =>
 		goto(`/${viewId}${issue ? `/${issue}` : ''}`, { replace, reset: false, state: replace ? page.state : { fromList: !key && !!issue } });
 	function openIssue(k: string) {
-		peek = null;
+		hovered = peek = null;
 		cursor = k;
 		go(view.id, k);
 	}
@@ -366,9 +491,30 @@
 		// opened from this list: Esc is Back, so the history doesn't grow list → issue → list
 		if (page.state.fromList) history.back();
 		else go(view.id, null);
-		// the row comes back with the list, then scrolls into view
-		requestAnimationFrame(() => cursor && document.querySelector(`[data-key="${CSS.escape(cursor)}"]`)?.scrollIntoView({ block: 'nearest' }));
 	}
+	// Opening a ticket unmounts the list. Save both axes, including the board's independent column scrolls.
+	const offsets = new Map<string, [number, number]>();
+	const scrollers = () => document.querySelectorAll<HTMLElement>('main [data-issue-scroll]');
+	onNavigate(({ from, to, complete }) => {
+		if (to?.params?.view === 'search' && !to.params.key && from?.params?.view !== 'search') {
+			complete.then(() => document.querySelector<HTMLInputElement>('main input[name=q]')?.focus({ preventScroll: true }), () => {});
+		}
+		if (!from?.params || !to?.params || (from.params.view ?? 'mine') !== (to.params.view ?? 'mine')) return;
+		if (!from.params.key && to.params.key) {
+			offsets.clear();
+			scrollers().forEach((el) => offsets.set(el.dataset.issueScroll!, [el.scrollLeft, el.scrollTop]));
+		} else if (from.params.key && !to.params.key) {
+			const k = from.params.key;
+			lead(k);
+			complete.then(() => {
+				scrollers().forEach((el) => {
+					const xy = offsets.get(el.dataset.issueScroll!);
+					if (xy) el.scrollTo(...xy);
+				});
+				focusRow(k);
+			}, () => {});
+		}
+	});
 	const at = $derived(key ? order.findIndex((i) => i.key === key) : -1);
 	// The body already excludes iOS safe areas. Change the neighbour of the issue, never the editor itself.
 	let available = $state(0);
@@ -382,11 +528,9 @@
 		const frame = requestAnimationFrame(() => el.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' }));
 		return () => cancelAnimationFrame(frame);
 	});
-	const step = (by: number) => {
-		const from = key ?? peek ?? cursor;
+	const step = (by: number, from = key ?? peek ?? cursor) => {
 		// the rows on screen when the list is (a folded group's are not), else the list's order
-		const dom = [...document.querySelectorAll<HTMLElement>('main [data-key]')].map((el) => el.dataset.key!);
-		const keys = dom.length ? dom : order.map((i) => i.key);
+		const keys = key ? order.map((i) => i.key) : rendered();
 		const i = from ? keys.indexOf(from) : -1;
 		return i === -1 ? keys[by > 0 ? 0 : keys.length - 1] : keys[Math.min(keys.length - 1, Math.max(0, i + by))];
 	};
@@ -399,7 +543,8 @@
 	 * X marks the row for a change to several, ? the keys.
 	 */
 	function keydown(e: KeyboardEvent) {
-		const t = e.target as HTMLElement;
+		if (e.defaultPrevented || e.isComposing || !(e.target instanceof HTMLElement)) return;
+		const t = e.target;
 		const typing = t.matches('input, textarea, select') || t.isContentEditable;
 		if ((e.metaKey || e.ctrlKey) && e.key === 'k' && !palette) {
 			e.preventDefault();
@@ -430,13 +575,25 @@
 			e.preventDefault();
 			document.querySelector<HTMLInputElement>('input[type=search]')?.focus();
 		} else if (e.key === '?') help = true;
-		else if (k === 'x' && !key && (peek ?? cursor)) mark((peek ?? cursor)!);
-		else if (k === 't' && (key || peek)) {
+		else if (k === 'x' && !key && highlighted) {
+			e.preventDefault();
+			if (!e.repeat) mark(highlighted, e.shiftKey);
+		} else if (!key && !peek && marked.length && (k === 's' || k === 'a' || k === 'p' || k === 'l')) {
+			e.preventDefault();
+			bulkProp(k === 's' ? 'status' : k === 'a' ? 'assignee' : k === 'p' ? 'priority' : 'labels');
+		} else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && !key && highlighted) {
+			const el = rowFor(highlighted);
+			if (el) {
+				e.preventDefault();
+				const { left, bottom } = el.getBoundingClientRect();
+				menuAt(el, left, bottom);
+			}
+		} else if (k === 't' && (key || peek)) {
 			e.preventDefault();
 			editProp('time');
 		} else if (k === 'w' && (key || peek) && target?.watching !== undefined) watch(target.key, !target.watching).catch(report);
 		else if (e.key === 'Escape') {
-			if (marked.length && !key) marked = [];
+			if (marked.length && !key) clearMarks();
 			else if (key) back();
 			else if (peek) peek = null;
 		} else if (k === 's' && target) {
@@ -449,36 +606,37 @@
 		} else if ((k === 'a' || k === 'p' || k === 'l') && (key || peek)) {
 			e.preventDefault();
 			editProp(k === 'a' ? 'assignee' : k === 'p' ? 'priority' : 'labels');
-		} else if ((k === 'a' || k === 'p' || k === 'l') && cursor && $issues[cursor]) {
+		} else if ((k === 'a' || k === 'p' || k === 'l') && highlighted && $issues[highlighted]) {
 			// the highlighted row: under its value, or the row where it doesn't show one
 			e.preventDefault();
 			const what: Prop = k === 'a' ? 'assignee' : k === 'p' ? 'priority' : 'labels';
-			const row = document.querySelector(`main [data-key="${CSS.escape(cursor)}"]`);
+			const row = rowFor(highlighted);
 			const el = row?.querySelector(`[data-prop="${what}"]`) ?? row;
-			if (el) pickProp(el, $issues[cursor], what);
-		}
-		else if (e.key === 'Enter' && !key && (peek ?? cursor)) openIssue((peek ?? cursor)!);
-		else if (e.key === ' ' && !key && (peek ?? cursor)) {
+			if (el) pickProp(el, $issues[highlighted], what);
+		} else if ((e.key === 'Enter' || e.key === ' ') && !key && highlighted) {
+			// On other buttons Enter and Space still activate that control.
+			if (t.closest('button, a') && !t.closest('[data-key]')) return;
 			e.preventDefault();
-			peek = peek ? null : cursor;
+			const k = highlighted;
+			lead(k);
+			if (e.key === 'Enter') openIssue(k);
+			else peek = peek ? null : k;
 		} else if (k === 'j' || k === 'k' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 			e.preventDefault();
-			// the keys lead: no hover until the pointer moves (`mouse-hover` in app.css)
-			document.documentElement.dataset.keys = '';
-			const next = step(k === 'j' || e.key === 'ArrowDown' ? 1 : -1);
+			const next = step(k === 'j' || e.key === 'ArrowDown' ? 1 : -1, key ?? highlighted);
 			if (!next) return;
-			cursor = next;
+			lead(next);
 			if (key) go(view.id, next, true);
 			else {
 				if (peek) peek = next;
-				document.querySelector(`[data-key="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' });
+				focusRow(next);
 			}
 		}
 	}
 
 </script>
 
-<svelte:window bind:innerWidth={vw} onkeydown={keydown} onpointermove={() => delete document.documentElement.dataset.keys} onfocus={() => sync(view)} ononline={() => flush().then(() => sync(view, true))} />
+<svelte:window bind:innerWidth={vw} onkeydown={keydown} onpointermove={pointAt} onpointerover={pointAt} onfocus={() => sync(view)} ononline={() => flush().then(() => sync(view, true))} />
 <!-- iOS's app from the home screen comes back without a focus event -->
 <svelte:document onvisibilitychange={() => document.visibilityState === 'visible' && sync(view)} />
 
@@ -498,6 +656,19 @@
 	</div>
 {/snippet}
 
+<!-- a sprint's dates, and what its heading can do: the one to come starts, the active one completes; the backlog makes the next -->
+{#snippet sprintActions(g: Group)}
+	{@const act = 'h-chip pointer-coarse:min-h-11 shrink-0 rounded-md px-2 text-small text-text-muted hover:bg-hover hover:text-text disabled:opacity-50'}
+	{#if g.sprint?.start && g.sprint.end}<span class="mr-1.5 shrink-0 text-small text-text-faint max-md:hidden">{day(g.sprint.start)} – {day(g.sprint.end)}</span>{/if}
+	{#if g.sprint?.state === 'future'}
+		<button class={act} disabled={sprinting} onclick={() => start(g.sprint!)}>Start sprint</button>
+	{:else if g.sprint?.state === 'active'}
+		<button class={act} disabled={sprinting} onclick={(e) => complete(e.currentTarget, g)}>Complete sprint</button>
+	{:else if g.id === 'backlog'}
+		<button class={act} disabled={sprinting} onclick={() => sprintDo(() => createSprint(scrum!, view.name), 'Sprint created')}>Create sprint</button>
+	{/if}
+{/snippet}
+
 {#if $ready && $me}
 	<div bind:clientWidth={available} class="flex h-full safe-top {narrow ? 'bg-surface' : 'bg-sidebar'}">
 		{#if split}
@@ -513,14 +684,17 @@
 			{#if narrow}<button class="absolute inset-0 z-20 w-full bg-black/40" style:opacity={Math.min(1, slid.current)} aria-label="Close menu" onclick={() => (drawer = false)}></button>{/if}
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="shrink-0 {narrow ? 'absolute inset-y-0 left-0 z-30 w-[min(18rem,85vw)] bg-sidebar shadow-[-3rem_0_0_var(--sidebar),0_1.5rem_3rem_-0.75rem_rgb(0_0_0/0.25)] safe-top' : 'relative'}" style:width={narrow ? undefined : `${$sideWidth}rem`} style:translate={narrow ? `${(slid.current - 1) * 100}% 0` : undefined} ontouchstart={(e) => (swipe = e.touches[0])} ontouchend={(e) => narrow && swipe && swipe.clientX - e.changedTouches[0].clientX > 60 && Math.abs(swipe.clientY - e.changedTouches[0].clientY) < 40 && (drawer = false)}>
-				<Sidebar current={view.id} onpick={(id) => ((drawer = false), (peek = null), go(id, null))} onissue={(k) => ((drawer = false), openIssue(k))} onsearch={() => ((drawer = false), (palette = true))} onnew={() => ((drawer = false), (creating = true))} onsignout={signOut} />
+				<Sidebar current={view.id} onpick={(id) => ((drawer = false), (peek = null), go(id, null))} onissue={(k) => ((drawer = false), openIssue(k))} onsearch={() => ((drawer = false), (palette = true))} onnew={() => ((drawer = false), (creating = true))} onsignout={() => signOut().catch(report)} />
 				{#if !narrow}<Resizer bind:width={$sideWidth} min={11.25} max={25} initial={SIDEBAR} edge="right" label="Resize sidebar" />{/if}
 			</div>
 		{/if}
 
 		<!-- the page sits inset on the sidebar's background, as in Linear -->
 		<div class="flex min-w-0 flex-1 overflow-hidden bg-surface {narrow ? '' : 'my-2 mr-2 rounded-lg border'}">
-			<main class="flex min-w-0 flex-1 flex-col" oncontextmenu={contextmenu} ontouchstart={touchstart} ontouchmove={touchmove} ontouchend={touchend} ontouchcancel={touchend}>
+			<main class="flex min-w-0 flex-1 flex-col" style:--bulk={marked.length ? '4.5rem' : undefined} onfocusin={(e) => {
+				const row = (e.target as Element).closest<HTMLElement>('[data-key]');
+				if (row?.matches(':focus-visible')) lead(row.dataset.key!);
+			}} oncontextmenu={contextmenu} ontouchstart={touchstart} ontouchmove={touchmove} ontouchend={touchend} ontouchcancel={touchend}>
 				{#if key}
 					<!-- an issue takes the whole panel -->
 					{#if current}
@@ -553,10 +727,10 @@
 						<div class="flex min-w-0 flex-1 items-center gap-1 max-md:order-last max-md:basis-full">
 						{#if view.id === 'search'}
 							<!-- Search: text or JQL, asked of Jira on Enter -->
-							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), searchFor(new FormData(e.currentTarget).get('q') as string))}>
+							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), searchFor(new FormData(e.currentTarget).get('q') as string))}>
 								<Search class="size-icon-sm shrink-0 text-text-faint" />
 								<!-- svelte-ignore a11y_autofocus -->
-								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Search Jira" placeholder="Search text, or JQL: project = ABC AND status = Open" value={$searched} autofocus={!$searched} />
+								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Search Jira" placeholder="Search text, or JQL: project = ABC AND status = Open" value={$searched} autofocus={!cursor} />
 							</form>
 							{#if view.jql}
 								{#if naming === null}
@@ -639,16 +813,29 @@
 						<!-- a saved filter: its JQL edited as Search's, shown at once; Save puts it in Jira, Revert takes it back -->
 						{@const draft = $drafts[base.id]}
 						<div class="flex items-center gap-1 px-3 pb-2">
-							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), editFilter(base, new FormData(e.currentTarget).get('q') as string))}>
+							<form class="flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), editFilter(base, new FormData(e.currentTarget).get('q') as string))}>
 								<Search class="size-icon-sm shrink-0 text-text-faint" />
-								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Filter’s JQL" placeholder="Search text, or JQL: project = ABC AND status = Open" value={draft ?? base.jql} />
+								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint" type="search" name="q" aria-label="Filter’s JQL" placeholder="Search text, or JQL: project = ABC AND status = Open" value={draft ?? oneLine(base.jql)} />
 							</form>
 							{#if draft !== undefined}
 								<button class="h-control shrink-0 rounded-md px-2 text-control text-text-muted hover:bg-hover hover:text-text" onclick={() => editFilter(base, base.jql)}>Revert</button>
 								<button class="h-control shrink-0 rounded-md bg-accent px-2 text-control text-on-accent hover:opacity-90" onclick={() => saveDraft(base).catch(report)}>Save</button>
 							{/if}
 						</div>
-						<SearchFields q={draft ?? base.jql} onchange={(q) => editFilter(base, q)} />
+						<SearchFields q={draft ?? oneLine(base.jql)} onchange={(q) => editFilter(base, q)} />
+					{/if}
+					{#if filterCount && view.id !== 'search'}
+						<div class="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 pb-2">
+							{#each [...chosen.map((id) => `p:${id}`), ...facets] as id (id)}
+								{@const person = id.startsWith('p:')}
+								{@const name = person ? personLabel(id.slice(2)) : facetLabel(id)}
+								<button class="flex h-chip max-w-56 shrink-0 items-center gap-1 rounded-md bg-accent-tint px-2 text-small hover:bg-hover pointer-coarse:min-h-11"
+									aria-label="Remove {name} filter"
+									onclick={() => person ? choose(view.id, chosen.filter((p) => p !== id.slice(2))) : setFacets(view.id, facets.filter((f) => f !== id))}>
+									<span class="truncate">{name}</span><X class="size-icon-sm shrink-0 text-text-muted" />
+								</button>
+							{/each}
+						</div>
 					{/if}
 					{#if view.id === RELEASES.id}
 						<ReleaseList onpick={(id) => go(id, null)} />
@@ -666,11 +853,11 @@
 						<IssueInsights issues={counted} name={view.name} {show} {capped} onopen={openIssue} onsearch={searchInsight} />
 					{:else if mode === 'board'}
 						<!-- a view of its own: the board renders its first cards anew, not the last view's count -->
-						{#key view.id}<IssueBoard issues={shown} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={peek ?? cursor} onselect={tap} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(view, k, to).catch(report) : undefined} />{/key}
+						{#key view.id}<IssueBoard issues={onBoard} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={highlighted} onselect={openIssue} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(view, k, to).catch(report) : undefined} />{/key}
 					{:else if mode === 'timeline'}
-						{#key view.id}<IssueTimeline {groups} {show} unread={(i) => unread($seen, i)} selected={peek ?? cursor} onselect={openIssue} onstatus={pickStatus} onprop={pickProp} />{/key}
+						{#key view.id}<IssueTimeline {groups} {show} {marked} onmark={mark} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onprop={pickProp} />{/key}
 					{:else}
-						{#key view.id}<IssueList {groups} {show} unread={(i) => unread($seen, i)} selected={peek ?? cursor} onselect={tap} onstatus={pickStatus} onmove={display.group === 'none' ? undefined : (k, g) => moveToGroup(k, display.group ?? GROUP, g).catch(report)} {marked} onmark={mark} onprop={pickProp} more={capped} onend={() => more(view)} />{/key}
+						{#key view.id}<IssueList {groups} {show} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onmove={grouping === 'none' || (grouping === 'sprint' && !planning) ? undefined : (k, g) => moveToGroup(k, grouping, g).catch(report)} actions={planning && grouping === 'sprint' ? sprintActions : undefined} {marked} onmark={mark} onprop={pickProp} more={capped} onend={() => more(view)} />{/key}
 					{/if}
 				{/if}
 			</main>
@@ -689,6 +876,32 @@
 			{/if}
 		</div>
 	</div>
+
+	{#if moving && canMoveSprint}
+		{@const m = moving}
+		{@const currentSprint = $issues[m.keys[0]]?.sprint?.id}
+		<Picker
+			anchor={m.anchor}
+			owner={m.owner}
+			current={m.keys.every((k) => $issues[k]?.sprint?.id === currentSprint) ? String(currentSprint ?? 'backlog') : undefined}
+			options={[{ id: 'backlog', label: 'Backlog', value: null as Sprint | null }, ...boardSprints.map((s) => ({ id: String(s.id), label: s.name, value: s as Sprint | null }))]}
+			placeholder="Move {m.keys.length === 1 ? m.keys[0] : `${m.keys.length} issues`} to…"
+			onpick={(to: Sprint | null) => moveSprint(m.keys, to)}
+			onclose={() => (moving = null)}
+		/>
+	{/if}
+
+	{#if completing}
+		{@const c = completing}
+		<Picker
+			anchor={c.anchor}
+			owner={c.owner}
+			options={[{ id: 'backlog', label: 'Backlog', value: null as Sprint | null }, ...boardSprints.filter((s) => s.state === 'future').map((s) => ({ id: String(s.id), label: s.name, value: s as Sprint | null }))]}
+			placeholder="Move {c.open.length} open {c.open.length === 1 ? 'issue' : 'issues'} to…"
+			onpick={(to: Sprint | null) => finish(c.sprint, c.open, to)}
+			onclose={() => (completing = null)}
+		/>
+	{/if}
 
 	{#if picker}
 		{@const issue = $issues[picker.issue.key] ?? picker.issue}
@@ -724,6 +937,7 @@
 
 	{#if menu}
 		{@const m = menu}
+		{@const keys = targetsOf(m.issue.key)}
 		<IssueMenu
 			anchor={m.anchor}
 			owner={m.owner}
@@ -732,7 +946,9 @@
 			onlook={narrow ? undefined : (k) => (peek = k)}
 			onmark={key ? undefined : mark}
 			marked={marked.includes(m.issue.key)}
-			onstatus={() => ((picker = { anchor: m.anchor, owner: m.owner, issue: m.issue }), m.issue.transitions || open(m.issue.key))}
+			keys={keys}
+			onsprint={canMoveSprint ? () => pickSprint(m.owner, keys, m.anchor) : undefined}
+			onstatus={() => keys.length > 1 ? showProp(m.owner, keys, 'status', m.anchor) : ((picker = { anchor: m.anchor, owner: m.owner, issue: m.issue }), m.issue.transitions || open(m.issue.key))}
 			oncopy={copy}
 			onerror={report}
 			onclose={() => (menu = null)}
@@ -744,7 +960,7 @@
 	{/if}
 
 	{#if displayMenu}
-		<DisplayMenu anchor={displayMenu.anchor} owner={displayMenu.owner} view={view.id} {mode} onsave={saveAs} onclose={() => (displayMenu = null)} />
+		<DisplayMenu anchor={displayMenu.anchor} owner={displayMenu.owner} view={view.id} {mode} group={groupOf(view)} onsave={saveAs} onclose={() => (displayMenu = null)} />
 	{/if}
 
 	{#if creating}
@@ -752,11 +968,11 @@
 			project={view.id.startsWith('p-') ? view.id.slice(2) : target?.project.key}
 			into={typeof creating === 'object' ? creating.name : undefined}
 			onclose={() => (creating = false)}
-			oncreated={async (k) => {
+			oncreated={async (k, more) => {
 				// Jira creates in the workflow's first status: a column further on is a transition away
 				if (typeof creating === 'object') await moveTo(k, creating.statuses).catch(report);
 				sync(view, true);
-				openIssue(k);
+				if (!more) openIssue(k);
 			}}
 		/>
 	{/if}
@@ -764,7 +980,7 @@
 	<TransitionForm />
 
 	{#if marked.length && !key}
-		<BulkBar keys={marked} onclear={() => (marked = [])} onerror={report} />
+		<BulkBar keys={marked} onclear={clearMarks} onprop={bulkProp} onsprint={canMoveSprint ? (el) => pickSprint(el, marked) : undefined} onerror={report} />
 	{/if}
 
 	{#if help}

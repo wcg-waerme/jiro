@@ -49,6 +49,8 @@ const issue = (n: number, summary: string, status: keyof typeof STATUS, assignee
 		issuelinks: [] as any[],
 		timetracking: {} as Record<string, number>,
 		watches: { isWatching: false, watchCount: 0 },
+		// the site's Sprint: none in one
+		customfield_6: null as unknown,
 		// the site's Reviewer: Ann reviews DEMO-3
 		customfield_9: n === 3 ? ANN : null,
 		customfield_1: n === 1 ? TEAMS[0] : null,
@@ -92,13 +94,21 @@ export async function fakeJira(page: Page) {
 		resolve: false,
 		/** No Jira: writes fail as the network does. */
 		offline: false,
+		/** Accept the next comment but disconnect before the browser gets the acknowledgement. */
+		dropCommentResponse: false,
 		/** The GitLab token is given: its MRs answer, their pipeline `pipeline`; a failed one's job is "unit tests". */
 		gitlab: false,
 		pipeline: 'failed',
 		/** The fields pinned in Jira's issue view, per project key: its preference, a JSON list as text. */
 		pinned: {} as Record<string, string[]>,
 		/** The user's favourite filters. */
-		filters: [] as Array<{ id: string; name: string; jql: string }>
+		filters: [] as Array<{ id: string; name: string; jql: string }>,
+		/** A Scrum board on DEMO, when a test gives it one: its sprints, any state. */
+		scrum: false,
+		sprints: [] as Array<{ id: number; name: string; state: string; startDate?: string; endDate?: string }>
+	};
+	const inSprint = (keys: string[], sprint: unknown) => {
+		for (const k of keys) Object.assign(find(k)!.fields, { customfield_6: sprint && [sprint], updated: new Date().toISOString() });
 	};
 	const find = (key: string) => jira.issues.find((i) => i.key === key);
 	const json = (route: Route, data: unknown, status = 200) => route.fulfill({ status, json: data });
@@ -132,13 +142,15 @@ export async function fakeJira(page: Page) {
 		if (/^api\/[23]\/search\/jql$/.test(path)) {
 			if (host !== 'demo.atlassian.net') return json(route, { issues: [], isLast: true });
 			const jql: string = body.jql;
+			const sprint = jql.match(/^sprint = (\d+) AND statusCategory != Done$/);
+			if (sprint) return json(route, { issues: jira.issues.filter(({ fields: f }) => f.status.statusCategory.key !== 'done' && (f.customfield_6 as Array<{ id: number }> | null)?.some((s) => s.id === +sprint[1])), isLast: true });
 			// release 2.0 (fixVersion = 20) has DEMO-1 and DEMO-3
-			const keys = jql.match(/^key in \((.*)\)$/)?.[1].split(',') ?? (jql.match(/^key = (\S+)$/) ? [jql.slice(6)] : jql.startsWith('fixVersion = ') ? (jql.startsWith('fixVersion = 20 ') ? ['DEMO-1', 'DEMO-3'] : []) : null);
+			const keys = jql.match(/^key in \((.*)\)$/)?.[1].split(',') ?? (jql.match(/^key = (\S+)/) ? [jql.split(' ')[2]] : jql.startsWith('fixVersion = ') ? (jql.startsWith('fixVersion = 20 ') ? ['DEMO-1', 'DEMO-3'] : []) : null);
 			const text = jql.match(/^text ~ "(.*?)\*?"/)?.[1].toLowerCase();
 			// Search's fields: status in ("A", "B") narrows what the rest found
 			const statuses = jql.match(/status in \(([^)]*)\)/)?.[1].match(/"[^"]*"/g)?.map((s) => s.slice(1, -1));
 			// Insights' searches: assignee = "id"
-			const who = jql.match(/assignee = "([^"]*)"/)?.[1];
+			const who = jql.includes('assignee in (currentUser())') ? ME.accountId : jql.match(/assignee = "([^"]*)"/)?.[1];
 			const found = (keys ? jira.issues.filter((i) => keys.includes(i.key)) : text ? jira.issues.filter((i) => i.fields.summary.toLowerCase().includes(text)) : /^parent (=|in)/.test(jql) ? [] : jira.issues).filter(
 				(i) => (!statuses || statuses.includes(i.fields.status.name)) && (!who || i.fields.assignee?.accountId === who)
 			);
@@ -170,10 +182,26 @@ export async function fakeJira(page: Page) {
 				jira.issues.splice(body.rankBeforeIssue ? at : at + 1, 0, moved);
 				return route.fulfill({ status: 204 });
 			}
+			// a sprint's issues, the backlog's; a sprint started, completed, made
+			const into = path.match(/^agile\/1\.0\/sprint\/(\d+)\/issue$/)?.[1];
+			if (into || path === 'agile/1.0/backlog/issue') return inSprint(body.issues, into && jira.sprints.find((x) => x.id === +into)), route.fulfill({ status: 204 });
+			const sprint = path.match(/^agile\/1\.0\/sprint\/(\d+)$/)?.[1];
+			if (sprint) return json(route, Object.assign(jira.sprints.find((x) => x.id === +sprint)!, body));
+			if (path === 'agile/1.0/sprint') {
+				const made = { id: jira.sprints.length + 1, name: body.name, state: 'future' };
+				jira.sprints.push(made);
+				return json(route, made, 201);
+			}
 			const unfav = path.match(/^api\/2\/filter\/(\d+)\/favourite$/)?.[1];
 			if (unfav) jira.filters = jira.filters.filter((f) => f.id !== unfav);
 			else if (path.endsWith('/transitions') && i) i.fields.status = Object.values(STATUS).find((s) => s.id === body.transition.id)!;
-			else if (path.endsWith('/comment') && i) i.fields.comment.comments.push({ id: `c${Date.now()}`, author: ME, body: body.body, created: new Date().toISOString() });
+			else if (path.endsWith('/comment') && i) {
+				i.fields.comment.comments.push({ id: `c${Date.now()}`, author: ME, body: body.body, properties: body.properties, created: new Date().toISOString() } as any);
+				if (jira.dropCommentResponse) {
+					jira.dropCommentResponse = false;
+					return route.abort('connectionreset');
+				}
+			}
 			else if (path.endsWith('/worklog') && i) {
 				const t = i.fields.timetracking;
 				t.timeSpentSeconds = (t.timeSpentSeconds ?? 0) + body.timeSpentSeconds;
@@ -212,6 +240,14 @@ export async function fakeJira(page: Page) {
 			return json(route, {}, 200);
 		}
 
+		const comments = path.match(/^api\/3\/issue\/([A-Z]+-\d+)\/comment$/);
+		if (comments) return json(route, { comments: find(comments[1])!.fields.comment.comments.map(({ id, author }) => ({ id, author })) });
+		const marker = path.match(/^api\/3\/comment\/([^/]+)\/properties\/jiro\.submission$/);
+		if (marker) {
+			const c = jira.issues.flatMap((i) => i.fields.comment.comments).find((c) => c.id === marker[1]);
+			const prop = (c as any)?.properties?.find((p: any) => p.key === 'jiro.submission');
+			return json(route, prop ?? {}, prop ? 200 : 404);
+		}
 		const m = path.match(/^api\/[23]\/issue\/([A-Z]+-\d+)(\/editmeta)?$/);
 		if (m) {
 			const i = find(m[1]);
@@ -239,10 +275,17 @@ export async function fakeJira(page: Page) {
 				{ id: '20', name: '2.0', released: false, startDate: '2099-12-01', releaseDate: '2099-12-20' }
 			]);
 		if (path === 'api/2/myself') return json(route, ME);
-		if (path === 'api/2/field') return json(route, [{ id: 'customfield_1', name: 'Team', schema: { type: 'team' } }, { id: 'customfield_3', name: 'Start date', schema: { type: 'date' } }, { id: 'customfield_9', name: 'Reviewer', schema: { type: 'user' } }]);
+		// Search's catalog: a project no issue here is in
+		if (path === 'api/2/project') return json(route, [{ key: 'DEMO', name: 'Demo' }, { key: 'OPS', name: 'Operations' }]);
+		if (path === 'api/2/issuetype' || path === 'api/2/status' || path === 'api/2/priority') return json(route, []);
+		if (path === 'api/2/field') return json(route, [{ id: 'customfield_1', name: 'Team', schema: { type: 'team' } }, { id: 'customfield_3', name: 'Start date', schema: { type: 'date' } }, { id: 'customfield_9', name: 'Reviewer', schema: { type: 'user' } }, { id: 'customfield_6', name: 'Sprint', custom: true, schema: { type: 'array', items: 'json', custom: 'com.pyxis.greenhopper.jira:gh-sprint' } }]);
 		if (path === 'api/2/issueLinkType') return json(route, { issueLinkTypes: LINK_TYPES });
 		if (path === 'api/2/filter/favourite') return json(route, jira.filters);
-		if (path === 'agile/1.0/board') return json(route, { values: [] });
+		if (path === 'agile/1.0/board') return json(route, { values: jira.scrum ? [{ id: 7, name: 'DEMO board', type: 'scrum' }] : [] });
+		if (path === 'agile/1.0/board/7/configuration')
+			return json(route, { filter: { id: '70' }, columnConfig: { columns: Object.values(STATUS).map((st) => ({ name: st.name, statuses: [{ id: st.id }] })) } });
+		if (path === 'api/2/filter/70') return json(route, { id: '70', name: 'DEMO board', jql: 'project = DEMO ORDER BY Rank ASC' });
+		if (path === 'agile/1.0/board/7/sprint') return json(route, { values: jira.sprints.filter((x) => x.state !== 'closed'), isLast: true });
 		if (/createmeta\/DEMO\/issuetypes$/.test(path))
 			return json(route, {
 				issueTypes: [

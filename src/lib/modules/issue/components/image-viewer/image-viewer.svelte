@@ -12,7 +12,7 @@
 		from,
 		onclose
 	}: {
-		images: { src: string; name: string }[];
+		images: { src: string; name: string; thumbnail?: string }[];
 		index: number;
 		/** Where the clicked image was on the page: the viewer grows out of it, and shrinks back into it on closing. */
 		from?: DOMRect;
@@ -25,6 +25,7 @@
 	let scroller: HTMLDivElement;
 	/** At its own size, the point clicked staying under the pointer (scrolled from the top left, it jumped away). */
 	async function zoom(e: MouseEvent) {
+		if (ready !== img.src) return;
 		const el = e.currentTarget as HTMLImageElement;
 		const r = el.getBoundingClientRect();
 		zoomed = !zoomed;
@@ -57,6 +58,7 @@
 		return `translate(${from!.x + from!.width / 2 - (to.x + to.width / 2)}px, ${from!.y + from!.height / 2 - (to.y + to.height / 2)}px) scale(${s})`;
 	}
 	function loaded(el: HTMLImageElement) {
+		if (!el.isConnected || el.src !== img.src) return;
 		shown = el;
 		if (motion && from && index === start && !grown) {
 			grown = true;
@@ -67,6 +69,12 @@
 	}
 	// the image shown once loaded: state, not a class taken off, which the next class change (zoom) put back
 	let ready = $state('');
+	let failed = $state(false);
+	let strip = $state<HTMLElement>();
+	$effect(() => {
+		const selected = strip?.children[index] as HTMLElement | undefined;
+		if (strip && selected) strip.scrollLeft = selected.offsetLeft - (strip.clientWidth - selected.clientWidth) / 2;
+	});
 	let grown = false;
 	let closing = false;
 	/** Closes with the way in run backwards, then the dialog. */
@@ -79,9 +87,31 @@
 		dialog.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: EASE, fill: 'forwards' }).finished.then(() => dialog.close());
 	}
 
-	function go(d: number) {
-		index = (index + d + images.length) % images.length;
-		zoomed = false;
+	function show(n: number) {
+		if (n === index && !failed) return;
+		index = n;
+		shown = undefined;
+		ready = '';
+		failed = zoomed = false;
+		scroller.scrollTo(0, 0);
+	}
+	const go = (d: number) => show((index + d + images.length) % images.length);
+
+	// A fitted image can be swiped. Leave pinching and panning a larger image to Safari.
+	let startTouch: Touch | undefined;
+	function begin(e: TouchEvent) {
+		startTouch = !zoomed && e.touches.length === 1 && (window.visualViewport?.scale ?? 1) <= 1 ? e.touches[0] : undefined;
+	}
+	function end(e: TouchEvent) {
+		const from = startTouch;
+		startTouch = undefined;
+		if (!from || e.touches.length || zoomed || closing) return;
+		const dx = e.changedTouches[0].clientX - from.clientX;
+		const dy = e.changedTouches[0].clientY - from.clientY;
+		if (many && Math.abs(dx) > Math.max(48, 1.5 * Math.abs(dy))) go(dx < 0 ? 1 : -1);
+		else if (dy > Math.max(72, 1.5 * Math.abs(dx))) close();
+		else return;
+		if (e.cancelable) e.preventDefault();
 	}
 
 	function keydown(e: KeyboardEvent) {
@@ -89,7 +119,7 @@
 		else if (e.key === 'ArrowRight' && many) go(1);
 	}
 
-	const btn = 'grid size-9 place-items-center rounded-full text-white/70 hover:bg-white/10 hover:text-white';
+	const btn = 'grid size-9 shrink-0 pointer-coarse:size-11 place-items-center rounded-full text-white/70 hover:bg-white/10 hover:text-white';
 </script>
 
 <dialog
@@ -102,7 +132,7 @@
 	onkeydown={keydown}
 >
 	<div class="flex size-full flex-col safe-inset">
-		<header class="flex h-14 shrink-0 items-center gap-3 px-4">
+		<header class="flex h-14 shrink-0 items-center gap-3 px-4 max-sm:gap-1 max-sm:px-2">
 			<span class="min-w-0 truncate font-medium">{img.name}</span>
 			{#if many}<span class="shrink-0 text-small whitespace-nowrap text-white/50 tabular-nums">{index + 1} / {images.length}</span>{/if}
 			<span class="ml-auto"></span>
@@ -114,17 +144,34 @@
 		<!-- a click beside the image closes, as on the backdrop -->
 		<div class="relative flex min-h-0 flex-1 items-center justify-center" role="presentation" onclick={(e) => e.target === e.currentTarget && close()}>
 			<!-- the image centred by its auto margins: unlike centring the flex box, they give way once it overflows -->
-			<div class="flex size-full overflow-auto {zoomed ? '' : 'p-4 sm:px-20'}" role="presentation" bind:this={scroller} onclick={(e) => e.target === e.currentTarget && close()}>
-				{#key img.src}
-					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-					<img
-						class="transition-opacity duration-200 select-none m-auto {ready === img.src ? '' : 'opacity-0'} {zoomed ? 'max-w-none shrink-0 cursor-zoom-out' : 'max-h-full max-w-full cursor-zoom-in rounded-md object-contain shadow-2xl'}"
-						src={img.src}
-						alt={img.name}
-						onload={(e) => loaded(e.currentTarget as HTMLImageElement)}
-						onclick={zoom}
-					/>
-				{/key}
+			<div
+				class="flex size-full overflow-auto overscroll-contain {zoomed ? '' : 'p-4 sm:px-20'}"
+				role="presentation"
+				bind:this={scroller}
+				ontouchstart={begin}
+				ontouchend={end}
+				ontouchcancel={() => (startTouch = undefined)}
+				onclick={(e) => e.target === e.currentTarget && close()}
+			>
+				{#if failed}
+					<div class="m-auto flex flex-col items-center gap-2">
+						<p role="alert">Couldn’t load this image.</p>
+						<button class="min-h-11 rounded-md border border-white/40 px-4 hover:bg-white/10" onclick={() => show(index)}>Retry</button>
+					</div>
+				{:else}
+					{#if ready !== img.src}<span class="pointer-events-none absolute inset-0 grid place-items-center text-white/70" role="status">Loading image…</span>{/if}
+					{#key img.src}
+						<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+						<img
+							class="transition-opacity duration-200 select-none m-auto {ready === img.src ? '' : 'opacity-0'} {zoomed ? 'max-w-none shrink-0 cursor-zoom-out' : 'max-h-full max-w-full cursor-zoom-in rounded-md object-contain shadow-2xl'}"
+							src={img.src}
+							alt={img.name}
+							onload={(e) => loaded(e.currentTarget as HTMLImageElement)}
+							onerror={() => (failed = true)}
+							onclick={zoom}
+						/>
+					{/key}
+				{/if}
 			</div>
 			{#if many}
 				<button class="{btn} absolute left-4 bg-black/40 max-sm:hidden" aria-label="Previous image" title="Previous (←)" onclick={() => go(-1)}><ChevronLeft class="size-5" /></button>
@@ -133,15 +180,15 @@
 		</div>
 
 		{#if many}
-			<nav class="flex h-20 shrink-0 items-center justify-center gap-2 overflow-x-auto px-4" aria-label="Images">
+			<nav bind:this={strip} class="relative flex h-20 shrink-0 items-center gap-2 overflow-x-auto px-4" aria-label="Images">
 				{#each images as im, n (im.src)}
 					<button
-						class="size-12 shrink-0 overflow-hidden rounded-md border-2 transition {n === index ? 'border-white' : 'border-transparent opacity-50 hover:opacity-100'}"
+						class="size-12 shrink-0 overflow-hidden rounded-md border-2 transition first:ml-auto last:mr-auto {n === index ? 'border-white' : 'border-transparent opacity-50 hover:opacity-100'}"
 						aria-label={im.name}
 						aria-current={n === index}
-						onclick={() => ((index = n), (zoomed = false))}
+						onclick={() => show(n)}
 					>
-						<img class="size-full object-cover" src={im.src} alt="" loading="lazy" />
+						<img class="size-full object-cover" src={im.thumbnail ?? im.src} alt="" loading="lazy" onerror={(e) => { const el = e.currentTarget as HTMLImageElement; if (el.src !== im.src) el.src = im.src; }} />
 					</button>
 				{/each}
 			</nav>

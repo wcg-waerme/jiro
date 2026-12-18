@@ -2,7 +2,7 @@
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { api, DETAIL, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type User } from '#lib/shared/jira/api.ts';
+import { api, DETAIL, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { pinsOf, stats, type Meta, type Opt } from '#lib/shared/jira/fields.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
 import { flush } from './queue.model.ts';
@@ -15,6 +15,27 @@ export const fieldMeta = atom<Record<string, Meta>>({});
  * unread, and the order is the palette's "recently opened".
  */
 export const seen = atom<Record<string, string>>({});
+
+/** The site's Sprint field (Jira Software's); null where there's none, undefined till a view's sync asks. */
+export const sprintField = atom<string | null | undefined>(undefined);
+
+/**
+ * The sprint a Sprint field's value has the issue in now: its active one, else one to come; null when only closed ones
+ * or none. Cloud gives objects, Server/DC strings (`…Sprint@1a2b[id=1,rapidViewId=3,state=ACTIVE,name=Sprint 1,…]`).
+ */
+export function openSprint(value: unknown): Sprint | null {
+	const all = [value ?? []].flat().map((s: any) =>
+		typeof s === 'string' ? { id: Number(s.match(/[[,]id=(\d+)/)?.[1]), name: s.match(/,name=(.*?),\w+=/)?.[1] ?? '', state: s.match(/,state=(\w+)/)?.[1]?.toLowerCase() } : { id: s.id, name: s.name, state: s.state?.toLowerCase() }
+	);
+	const s = all.find((s) => s.state === 'active') ?? all.find((s) => s.state === 'future');
+	return s ? { id: s.id, name: s.name, state: s.state as Sprint['state'] } : null;
+}
+
+/** The issue's open sprint, from its Sprint field (`raw`: as Jira sent it, with that field). */
+export function sprintOf(issue: Issue, raw: any) {
+	const f = sprintField.get();
+	if (f && raw.fields && f in raw.fields) issue.sprint = openSprint(raw.fields[f]);
+}
 
 /** Shows the issue as it is now and keeps it. */
 export function put(issue: Issue) {
@@ -61,12 +82,14 @@ async function fetchIssue(key: string) {
 		const raw = await api('GET', `${path(key, true)}?fields=${DETAIL.join(',')}&expand=names,schema`);
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
+		sprintOf(issue, raw);
 		// until the rest arrives: the last known changes, and transitions while the status is the same
 		issue.history = cached?.history;
 		// the team comes with a view's sync, which knows the Team field's id
 		issue.team = cached?.team;
 		issue.start = cached?.start;
 		issue.reviewers = cached?.reviewers;
+		if (issue.sprint === undefined) issue.sprint = cached?.sprint;
 		if (cached?.status.id === issue.status.id) issue.transitions = cached.transitions;
 		// the files' media ids found last time: the text shows its files at once
 		const ids = new Map(cached?.attachments?.map((a) => [a.id, a.mediaId]));

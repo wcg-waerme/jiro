@@ -2,6 +2,7 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import Tag from '@lucide/svelte/icons/tag';
+	import type { Snippet } from 'svelte';
 	import type { Group } from '#lib/modules/issue/model/grouping.ts';
 	import type { Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
 	import type { Issue } from '#lib/shared/jira/api.ts';
@@ -10,6 +11,7 @@
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
+	import IssueMark from './issue-mark.svelte';
 	import { linked, loadMr, mrsOf } from '#lib/modules/issue/model/index.ts';
 
 	let {
@@ -22,10 +24,12 @@
 		onmove,
 		marked = [],
 		onmark,
+		onfold,
 		onprop,
 		more = false,
-		onend
-	}: { groups: Group[]; /** Updated since last looked at: a dot. */ unread: (i: Issue) => boolean; /** The properties a row shows (Display). */ show: string[]; selected: string | null; onselect: (key: string) => void; onstatus: (el: Element, issue: Issue) => void; /** A row dropped on another group; none: rows stay put. */ onmove?: (key: string, g: Group) => void; /** The rows marked for a change to all of them. */ marked?: string[]; /** ⌘/Ctrl-click marks a row or unmarks it, ⇧-click marks up to it (`range`). */ onmark?: (key: string, range: boolean) => void; /** A row's assignee, priority or labels clicked: their picker, under it. */ onprop?: (el: Element, issue: Issue, prop: Prop) => void; /** Jira has more issues than the list: its end, scrolled to, asks for them. */ more?: boolean; /** The next issues; true when some came. */ onend?: () => Promise<boolean> } = $props();
+		onend,
+		actions
+	}: { groups: Group[]; /** Updated since last looked at: a dot. */ unread: (i: Issue) => boolean; /** The properties a row shows (Display). */ show: string[]; selected: string | null; onselect: (key: string) => void; onstatus: (el: Element, issue: Issue) => void; /** A row dropped on another group; none: rows stay put. */ onmove?: (key: string, g: Group) => void; /** The rows marked for a change to all of them. */ marked?: string[]; /** ⌘/Ctrl-click marks a row or unmarks it, ⇧-click marks up to it (`range`). */ onmark?: (key: string, range: boolean) => void; onfold?: (items: Issue[]) => void; /** A row's assignee, priority or labels clicked: their picker, under it. */ onprop?: (el: Element, issue: Issue, prop: Prop) => void; /** Jira has more issues than the list: its end, scrolled to, asks for them. */ more?: boolean; /** The next issues; true when some came. */ onend?: () => Promise<boolean>; /** At a group's heading's end: what can be done to the group (a sprint's start). */ actions?: Snippet<[Group]> } = $props();
 
 	// the list's end, near the screen: the next issues, again while it stays in sight and some keep coming (a filter may
 	// hide most of them); none came (offline, the end): no more till it comes into sight again
@@ -51,6 +55,7 @@
 	// the row being dragged to another group, and the group under it. ponytail: HTML drag and drop, as the board, and
 	// with a mouse only: a finger held on a row opens its menu (status and the rest are there); a pointer-driven drag
 	// if a touch screen needs one
+	const checked = $derived(new Set(marked));
 	const touch = matchMedia('(pointer: coarse)').matches;
 	let drag = $state<string | null>(null);
 	let over = $state<string | null>(null);
@@ -64,7 +69,8 @@
 
 	// a group folded or unfolded by hand; untouched, a Done one (the category, or a status in it) starts folded
 	let collapsed = $state<Record<string, boolean>>({});
-	const folded = (g: Group) => collapsed[g.id] ?? (g.cat === 'done' && !g.issues.some((i) => i.key === selected));
+	// If a bulk change moves a marked issue into a collapsed group, keep the target visible.
+	const folded = (g: Group) => (collapsed[g.id] ?? (g.cat === 'done' && !g.issues.some((i) => i.key === selected))) && !g.issues.some((i) => checked.has(i.key));
 	const has = (p: string) => show.includes(p);
 	// the key column as wide as the longest key, so the status icons line up without a gap after DEMO-1
 	const keyWidth = $derived(Math.max(0, ...groups.flatMap((g) => g.issues.map((i) => i.key.length))) + 1);
@@ -99,7 +105,7 @@
 	function click(e: MouseEvent, issue: Issue) {
 		const icon = (e.target as Element).closest('[data-status]');
 		const prop = (e.target as Element).closest<HTMLElement>('[data-prop]');
-		if (onmark && (e.metaKey || e.ctrlKey || e.shiftKey)) onmark(issue.key, e.shiftKey);
+		if (onmark && (e.metaKey || e.ctrlKey || e.shiftKey || (touch && marked.length) || (e.target as Element).closest('[data-mark]'))) onmark(issue.key, e.shiftKey);
 		else if (prop && onprop) onprop(prop, issue, prop.dataset.prop as Prop);
 		else if (icon) onstatus(icon, issue);
 		else onselect(issue.key);
@@ -109,7 +115,7 @@
 <!-- a container: with the issue panel open the rows drop their labels and status names before the title gives way -->
 <!-- one surface, as in Linear: a tinted band heads each group, the rows are told apart by air, not lines -->
 <div class="@container flex min-h-0 flex-1 flex-col">
-	<div class="flex flex-1 flex-col overflow-y-auto px-1.5 pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar))]">
+	<div data-issue-scroll="list" class="flex flex-1 flex-col overflow-y-auto px-1.5 pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))]">
 		{#each groups as g, n (g.id)}
 			{#if room[n] !== -1}
 			<!-- overflow-clip, not hidden: the heading stays sticky against the scroller -->
@@ -123,24 +129,29 @@
 			>
 				<!-- the band is opaque (hover over surface), so rows scroll under it unseen -->
 				<!-- the chevron always shows, open or folded: a touch screen has no hover to reveal it -->
-				<button class="group sticky top-0 z-[1] mt-1.5 flex h-9 max-md:mt-3 max-md:px-3.5 max-md:text-small w-full items-center gap-2 rounded-md bg-[color-mix(in_srgb,var(--hover)_80%,var(--surface))] pl-2.5 text-left text-text max-md:bg-surface max-md:text-text-muted" aria-expanded={!folded(g)} onclick={() => (collapsed[g.id] = !folded(g))}>
-					<ChevronRight class="size-3.5 text-text-faint transition max-md:order-last {folded(g) ? '' : 'rotate-90'}" />
-					{#if g.cat}<StatusIcon cat={g.cat} />{:else if g.issues[0]?.assignee && g.id === g.issues[0].assignee.id}<Avatar user={g.issues[0].assignee} />{/if}
-					<span class="font-medium max-md:font-semibold">{g.label}</span>
-					<span class="text-text-faint tabular-nums">{g.issues.length}</span>
-				</button>
+				<div class="sticky top-0 z-[1] mt-1.5 flex items-center rounded-md bg-[color-mix(in_srgb,var(--hover)_80%,var(--surface))] pr-1.5 max-md:mt-3 max-md:bg-surface">
+					<button class="group flex h-9 min-w-0 flex-1 items-center gap-2 pl-2.5 text-left text-text max-md:px-3.5 max-md:text-small max-md:text-text-muted" aria-expanded={!folded(g)} onclick={() => { if ((collapsed[g.id] = !folded(g))) onfold?.(g.issues); }}>
+						<ChevronRight class="size-3.5 text-text-faint transition max-md:order-last {folded(g) ? '' : 'rotate-90'}" />
+						{#if g.cat}<StatusIcon cat={g.cat} />{:else if g.issues[0]?.assignee && g.id === g.issues[0].assignee.id}<Avatar user={g.issues[0].assignee} />{/if}
+						<span class="truncate font-medium max-md:font-semibold">{g.label}</span>
+						<span class="text-text-faint tabular-nums">{g.issues.length}</span>
+					</button>
+					{@render actions?.(g)}
+				</div>
 				{#if !folded(g)}
 					{#each g.issues.slice(0, room[n]) as i (i.key)}
 						<button
-							class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-12 @max-[34rem]:h-auto @max-[34rem]:min-h-14 @max-[34rem]:gap-1.5 @max-[34rem]:px-2 @max-[34rem]:py-2 @max-[34rem]:[contain-intrinsic-size:auto_3.5rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] {marked.includes(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {drag === i.key ? 'opacity-40' : ''}"
+							class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-12 @max-[34rem]:h-auto @max-[34rem]:min-h-14 @max-[34rem]:gap-1.5 @max-[34rem]:px-2 @max-[34rem]:py-2 @max-[34rem]:[contain-intrinsic-size:auto_3.5rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
 							data-key={i.key}
 							aria-current={selected === i.key ? 'true' : undefined}
-							aria-pressed={marked.includes(i.key) || undefined}
+							aria-pressed={onmark ? checked.has(i.key) : undefined}
+							aria-keyshortcuts={onmark ? 'X' : undefined}
 							draggable={!!onmove && !touch}
 							ondragstart={(e) => (e.dataTransfer!.setData('text/plain', `${i.key} ${i.summary}`), requestAnimationFrame(() => (drag = i.key)))}
 							ondragend={() => (drag = over = null)}
 							onclick={(e) => click(e, i)}
 						>
+							{#if onmark}<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />{/if}
 							{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 max-md:-my-3 max-md:py-3 {onprop ? 'hover:bg-selected' : ''}" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
 							{#if has('key')}<span class="shrink-0 truncate text-text-muted tabular-nums @max-[34rem]:hidden" style:width="{keyWidth}ch">{i.key}</span>{/if}
 							<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected pointer-coarse:size-11 max-md:size-11" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>

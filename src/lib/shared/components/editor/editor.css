@@ -301,3 +301,29 @@
   outline: 2px solid var(--accent);
   border-radius: 0.375rem;
 }
+.tiptap .adf-files > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.tiptap span.adf-files {
+  display: inline-flex;
+  vertical-align: middle;
+  max-width: 100%;
+}
+.tiptap .adf-caption {
+  flex: 0 0 100%;
+  color: var(--text-muted);
+  font-size: 0.875em;
+  text-align: center;
+}
+.tiptap :is(h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.4;
+}
+.tiptap .tableWrapper {
+  max-width: 100%;
+  overscroll-behavior-x: contain;
+}
+.tiptap :is(td, th) {
+  overflow-wrap: anywhere;
+}

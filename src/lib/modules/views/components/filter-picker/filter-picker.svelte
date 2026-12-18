@@ -75,6 +75,7 @@
 	}
 	const facet = (id: string, label: string, n: number, extra: { cat?: Cat; icon?: string; name?: string; user?: User } = {}): Option => ({ id, label: `${label} · ${n}`, value: { kind: 'facet', id, ...extra } });
 
+	const CATS = ['new', 'indeterminate', 'done'];
 	const cats = $derived(new Map(all.map((i) => [i.status.name, i.status.cat])));
 	const typeIcons = $derived(new Map(all.map((i) => [i.type, i.typeIcon])));
 	const priorityIcons = $derived(new Map(all.map((i) => [i.priority, i.priorityIcon])));
@@ -86,7 +87,10 @@
 	const teamIcons = $derived(new Map(($teamField ? ($choices[$teamField] ?? []) : []).map((t) => [t.name, t.icon])));
 	const values = $derived<Record<Kind, Option[]>>({
 		person: persons.map((p) => ({ id: `p:${p.id}`, label: `${p.user?.name ?? 'Unassigned'}${p.id === $me?.user.id ? ' (me)' : ''} · ${p.count}`, value: { kind: 'person', id: p.id, user: p.user } })),
-		s: tally((i) => [i.status.name]).map(([s, n]) => facet(`s:${s}`, s, n, { cat: cats.get(s) })),
+		// by category, as a workflow runs: to do, in progress, done
+		s: tally((i) => [i.status.name])
+			.sort(([a], [b]) => CATS.indexOf(cats.get(a)!) - CATS.indexOf(cats.get(b)!))
+			.map(([s, n]) => facet(`s:${s}`, s, n, { cat: cats.get(s) })),
 		t: tally((i) => [i.type]).map(([t, n]) => facet(`t:${t}`, t, n, { icon: typeIcons.get(t) })),
 		l: tally((i) => i.labels)
 			.sort(([a], [b]) => a.localeCompare(b))
@@ -105,7 +109,9 @@
 		const kinds = KINDS.filter(([k]) => values[k].length > (k === 'j' ? 1 : 0)).map(([k, name]): Option => ({ id: `k:${k}`, label: picked(k) ? `${name} · ${picked(k)} selected` : name, value: { kind: 'open', to: k } }));
 		const clear: Option[] = chosen.length + facets.length ? [{ id: '*', label: 'Clear filters', value: { kind: 'clear' } }] : [];
 		// typed at the top: the kinds and every value, the picker keeps the ones that match
-		return query.trim() ? [...kinds, ...KINDS.flatMap(([k]) => values[k])] : [...clear, ...kinds];
+		const self = values.person.find((v) => v.id === `p:${$me?.user.id}`);
+		const shortcut = self && !chosen.includes($me!.user.id) ? [{ ...self, label: 'Assigned to me' }] : [];
+		return query.trim() ? [...kinds, ...KINDS.flatMap(([k]) => values[k])] : [...clear, ...kinds, ...shortcut];
 	});
 
 	function go(to: Kind | null) {

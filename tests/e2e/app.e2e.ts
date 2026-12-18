@@ -609,14 +609,14 @@ test('Search’s fields make JQL, as Jira’s basic search does', async ({ page 
 	await fakeJira(page);
 	await signIn(page);
 	await page.getByRole('button', { name: 'Search', exact: true }).click();
-	await page.getByRole('button', { name: 'Status' }).click();
+	await page.getByRole('button', { name: 'Status', exact: true }).click();
 	await page.getByRole('option', { name: 'In Development' }).click();
 	await page.keyboard.press('Escape');
 	await expect(row(page, 'DEMO-3')).toBeVisible();
 	await expect(row(page, 'DEMO-1')).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Status' })).toContainText('Status: In Development');
+	await expect(page.getByRole('button', { name: 'Status', exact: true })).toContainText('Status: In Development');
 	// open again: what is chosen comes first
-	await page.getByRole('button', { name: 'Status' }).click();
+	await page.getByRole('button', { name: 'Status', exact: true }).click();
 	await expect(page.getByRole('option').first()).toContainText('In Development');
 	await page.keyboard.press('Escape');
 	// the field wrote its JQL into the text, and reads the text back: edited by hand, the button follows
@@ -624,9 +624,21 @@ test('Search’s fields make JQL, as Jira’s basic search does', async ({ page 
 	await expect(text).toHaveValue('status in ("In Development")');
 	await text.fill('status in ("Open")');
 	await text.press('Enter');
-	await expect(page.getByRole('button', { name: 'Status' })).toContainText('Status: Open');
+	await expect(page.getByRole('button', { name: 'Status', exact: true })).toContainText('Status: Open');
 	await page.getByRole('button', { name: 'Clear' }).click();
 	await expect(text).toHaveValue('');
+});
+
+test('Search’s fields offer the site’s projects offline too, as they were last fetched', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await page.getByRole('button', { name: 'Search', exact: true }).click();
+	await page.getByRole('button', { name: 'Project', exact: true }).click();
+	await expect(page.getByRole('option', { name: /Operations/ })).toBeVisible();
+	jira.offline = true;
+	await page.reload();
+	await page.getByRole('button', { name: 'Project', exact: true }).click();
+	await expect(page.getByRole('option', { name: /Operations/ })).toBeVisible();
 });
 
 test('Search’s fields show what each value is: a type’s icon, a status, a person', async ({ page }) => {
@@ -648,7 +660,7 @@ test('a saved filter edits as Search does: its JQL and fields, shown at once; Re
 	const text = page.getByRole('searchbox', { name: 'Filter’s JQL' });
 	await expect(text).toHaveValue('project = DEMO');
 	await row(page, 'DEMO-1').waitFor();
-	await page.getByRole('button', { name: 'Status' }).click();
+	await page.getByRole('button', { name: 'Status', exact: true }).click();
 	await page.getByRole('option', { name: 'In Development' }).click();
 	await page.keyboard.press('Escape');
 	await expect(text).toHaveValue('project = DEMO AND status in ("In Development")');
@@ -666,6 +678,22 @@ test('a saved filter edits as Search does: its JQL and fields, shown at once; Re
 	await expect.poll(() => jira.filters[0].jql).toBe('project = DEMO AND status in ("In Development")');
 	await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0);
 	await expect(row(page, 'DEMO-4')).toBeVisible();
+});
+
+test('a filter’s JQL on several lines shows on one; Status lists by category, a chosen one Jira has none of kept', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.filters = [{ id: '7', name: 'Lines', jql: 'project = DEMO\nAND status IN (Ghost)' }];
+	// the site's statuses, done first (later routes come first)
+	const cat = (name: string, key: string) => ({ name, statusCategory: { key } });
+	await page.route(/\/api\/2\/(project|issuetype|status)$/, (route) =>
+		route.fulfill({ json: route.request().url().endsWith('status') ? [cat('Done', 'done'), cat('In Development', 'indeterminate'), cat('Open', 'new')] : [] })
+	);
+	await signIn(page);
+	await page.locator('nav').getByRole('button', { name: 'Lines' }).click();
+	await expect(page.getByRole('searchbox', { name: 'Filter’s JQL' })).toHaveValue('project = DEMO AND status IN (Ghost)');
+	await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Status', exact: true }).click();
+	await expect(page.getByRole('option')).toHaveText([/Ghost/, /Open/, /In Development/, /Done/]);
 });
 
 test('New filter opens an empty Search', async ({ page }) => {
@@ -742,6 +770,8 @@ test('rows show the pipelines of MRs in a field an opened issue had one in, with
 });
 
 test('Inbox: a popover by Search; what came before its first run is read, what others do after is unread until the issue is opened', async ({ page }) => {
+	// the fake's events are of early December, and Inbox shows two weeks: its clock stays there
+	await page.clock.setFixedTime(new Date('2026-12-05T12:00:00Z'));
 	const jira = await fakeJira(page);
 	await signIn(page);
 	const bell = page.locator('nav').getByRole('button', { name: 'Inbox' });
@@ -1152,6 +1182,18 @@ test('a file deletes from its card, once confirmed', async ({ page }) => {
 	await expect.poll(() => jira.writes.at(-1)).toMatchObject({ method: 'DELETE', path: 'api/2/attachment/a0' });
 });
 
+test('many files slide: the arrows page through them, each shown while there is more that way', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.issues[1].fields.attachment = Array.from({ length: 20 }, (_, n) => ({ id: `a${n}`, filename: `shot-${n}.png`, mimeType: 'image/png', size: 2048, created: '2026-12-02T10:00:00.000+0000' }));
+	await signIn(page);
+	await row(page, 'DEMO-2').click();
+	const files = detail(page).getByRole('group', { name: 'Files' });
+	await files.hover();
+	await expect(files.getByRole('button', { name: 'Previous files' })).toHaveCount(0);
+	await files.getByRole('button', { name: 'Next files' }).click();
+	await expect(files.getByRole('button', { name: 'Previous files' })).toBeVisible();
+});
+
 test('⌘Z takes back the last change: an assignee, then several at once', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
@@ -1320,4 +1362,55 @@ test('⌘K names the site’s Start date field: a picker of its date fields, and
 	await Promise.all([page.waitForEvent('load'), picker(page).getByRole('option', { name: 'Start date' }).click()]);
 	await row(page, 'DEMO-1').waitFor();
 	expect(await page.evaluate(() => JSON.parse(localStorage['jiro.siteFields']))).toEqual({ 'https://demo.atlassian.net': { start: 'customfield_3' } });
+});
+
+test('a Scrum board: its board the active sprint, its list the backlog by sprint; issues drag between them, sprints complete, start and are made', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.scrum = true;
+	jira.sprints = [
+		{ id: 1, name: 'DEMO Sprint 1', state: 'active', startDate: '2026-12-01T12:00:00.000Z', endDate: '2026-12-14T12:00:00.000Z' },
+		{ id: 2, name: 'DEMO Sprint 2', state: 'future' }
+	];
+	jira.issues[0].fields.customfield_6 = [jira.sprints[0]];
+	await signIn(page);
+	await page.getByRole('button', { name: 'DEMO board' }).click();
+	await expect(page.locator('main [data-key]')).toHaveCount(1);
+	await expect(row(page, 'DEMO-1')).toBeVisible();
+
+	await page.getByRole('button', { name: 'Display' }).click();
+	await page.getByRole('button', { name: 'List' }).click();
+	await page.keyboard.press('Escape');
+	const group = (name: RegExp) => page.locator('main section').filter({ has: page.getByRole('button', { name }) });
+	await expect(group(/^DEMO Sprint 1 1/)).toContainText('Dec 1 – Dec 14');
+	await expect(page.getByRole('button', { name: /^DEMO Sprint 2 0/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: /^Backlog 2/ })).toBeVisible();
+
+	await row(page, 'DEMO-2').dragTo(group(/^DEMO Sprint 2/));
+	await expect(group(/^DEMO Sprint 2/).locator('[data-key="DEMO-2"]')).toBeVisible();
+	await expect.poll(() => jira.writes.at(-1)).toEqual({ method: 'POST', path: 'agile/1.0/sprint/2/issue', body: { issues: ['DEMO-2'] } });
+
+	// Cancelling completion never moves anything, even with a destination chosen.
+	const before = jira.writes.length;
+	page.once('dialog', (d) => d.dismiss());
+	await group(/^DEMO Sprint 1/).getByRole('button', { name: 'Complete sprint' }).click();
+	await picker(page).getByRole('option', { name: 'DEMO Sprint 2' }).click();
+	await expect(picker(page)).toHaveCount(0);
+	expect(jira.writes).toHaveLength(before);
+	page.on('dialog', (d) => d.accept());
+	// DEMO-1 isn't done: it goes on to the next sprint
+	await group(/^DEMO Sprint 1/).getByRole('button', { name: 'Complete sprint' }).click();
+	await picker(page).getByRole('option', { name: 'DEMO Sprint 2' }).click();
+	await expect(page.getByRole('button', { name: /^DEMO Sprint 1/ })).toHaveCount(0);
+	await expect(group(/^DEMO Sprint 2 2/).locator('[data-key="DEMO-1"]')).toBeVisible();
+	expect(jira.writes.slice(-2).map((w) => [w.path, w.body])).toEqual([['agile/1.0/sprint/2/issue', { issues: ['DEMO-1'] }], ['agile/1.0/sprint/1', { state: 'closed' }]]);
+
+	await group(/^DEMO Sprint 2/).getByRole('button', { name: 'Start sprint' }).click();
+	await expect(group(/^DEMO Sprint 2/).getByRole('button', { name: 'Complete sprint' })).toBeVisible();
+	await group(/^Backlog/).getByRole('button', { name: 'Create sprint' }).click();
+	await expect(page.getByRole('button', { name: /^DEMO Sprint 3 0/ })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Display' }).click();
+	await page.getByRole('button', { name: 'Board', exact: true }).click();
+	await page.keyboard.press('Escape');
+	await expect(page.locator('main [data-key]')).toHaveCount(2);
 });

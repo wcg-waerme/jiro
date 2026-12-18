@@ -1,4 +1,5 @@
 <script lang="ts">
+	import X from '@lucide/svelte/icons/x';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import UsersRound from '@lucide/svelte/icons/users-round';
 	import type { Cat, User } from '#lib/shared/jira/api.ts';
@@ -58,12 +59,14 @@
 		}
 		return [...by.values()];
 	}
+	const CATS = ['new', 'indeterminate', 'done'];
 	const people = $derived(uniq($known.filter((u) => u.id !== $me?.user.id).map((u) => option(u.id, u.name, { user: u }))));
 	const persons = $derived([option('me', 'Me', { user: $me?.user ?? null }), option('none', 'Nobody', { user: null }), ...people]);
 	const options = $derived<Record<Field, Option[]>>({
 		project: uniq([...($catalog?.projects ?? []), ...cached.map((i) => i.project)].map((p) => option(p.key, `${p.name} (${p.key})`, { project: p }))),
 		issuetype: uniq([...($catalog?.types ?? []), ...cached.map((i) => ({ name: i.type, icon: i.typeIcon }))].map((t) => option(t.name, t.name, { icon: t.icon }))),
-		status: uniq([...($catalog?.statuses ?? []), ...cached.map((i) => i.status)].map((s) => option(s.name, s.name, { cat: s.cat }))),
+		// by category, as a workflow runs: to do, in progress, done
+		status: uniq([...($catalog?.statuses ?? []), ...cached.map((i) => i.status)].map((s) => option(s.name, s.name, { cat: s.cat }))).sort((a, b) => CATS.indexOf(a.value.cat!) - CATS.indexOf(b.value.cat!)),
 		priority: uniq([...($catalog?.priorities ?? []), ...cached.flatMap((i) => (i.priority ? [{ name: i.priority, icon: i.priorityIcon }] : []))].map((p) => option(p.name, p.name, { icon: p.icon }))),
 		assignee: [option('me', 'Me', { user: $me?.user ?? null }), option('none', 'Unassigned', { user: null }), ...people],
 		reporter: persons,
@@ -76,6 +79,7 @@
 	// the fields write their JQL into Search's text and read what is chosen back from it: the text is the one truth,
 	// edited by hand or by a field
 	const chosen = (f: Field) => valuesOf(q, f);
+	const mine = $derived(chosen('assignee').includes('me'));
 	const any = $derived(fields.some(([f]) => chosen(f).length));
 
 	function toggle(f: Field, v: string) {
@@ -94,19 +98,28 @@
 	}
 </script>
 
-<div class="flex flex-wrap items-center gap-1.5 px-3 pb-2">
+<div class="flex items-center gap-1.5 overflow-x-auto px-3 pb-2 md:flex-wrap">
+	<button class="flex h-control shrink-0 items-center gap-1.5 rounded-md border px-2 text-control {mine ? 'bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}"
+		aria-label="Assigned to me" aria-pressed={mine} onclick={() => toggle('assignee', 'me')}>
+		<Avatar user={$me?.user ?? null} class="size-4 text-[0.4375rem]" />Me
+	</button>
 	{#each fields as [f, name] (f)}
 		{@const values = chosen(f)}
 		<button
-			class="flex h-control max-w-64 items-center gap-1 rounded-md border px-2 text-control max-md:px-3 {values.length ? 'bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}"
+			class="flex h-control max-w-64 shrink-0 items-center gap-1 rounded-md border px-2 text-control max-md:px-3 {values.length ? 'bg-accent-tint text-text' : 'text-text-muted hover:bg-hover hover:text-text'}"
 			aria-label={name}
 			onclick={(e) => show(f, e)}
 		>
 			<span class="truncate">{name}{values.length ? `: ${values.map((v) => named(f, v)).join(', ')}` : ''}</span>
 			<ChevronDown class="size-3 shrink-0 text-text-faint" />
 		</button>
+		{#if values.length}
+			<button class="grid size-control shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text" aria-label="Remove {name} filter" onclick={() => onchange(withValues(q, f, []))}>
+				<X class="size-icon-sm" />
+			</button>
+		{/if}
 	{/each}
-	{#if any}<button class="h-control rounded-md px-2 text-control text-text-faint hover:bg-hover hover:text-text" onclick={clear}>Clear</button>{/if}
+	{#if any}<button class="h-control shrink-0 rounded-md px-2 text-control text-text-faint hover:bg-hover hover:text-text" onclick={clear}>Clear</button>{/if}
 </div>
 
 {#if open}
@@ -115,7 +128,7 @@
 	<Picker
 		anchor={open.anchor}
 		owner={open.owner}
-		options={options[f].toSorted((a, b) => Number(first.includes(b.id)) - Number(first.includes(a.id)))}
+		options={[...first.filter((v) => !options[f].some((o) => o.id === v)).map((v) => option(v, v)), ...options[f]].toSorted((a, b) => Number(first.includes(b.id)) - Number(first.includes(a.id)))}
 		current={chosen(f)}
 		multi
 		placeholder="{FIELDS.find(([x]) => x === f)?.[1]}…"

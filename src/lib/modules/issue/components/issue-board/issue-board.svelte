@@ -3,6 +3,7 @@
 	import { columns, type Column } from '#lib/modules/issue/model/grouping.ts';
 	import type { BoardColumn, Issue, Status } from '#lib/shared/jira/api.ts';
 	import { linked, loadMr, moveTo, mrsOf, transitionsOf } from '#lib/modules/issue/model/index.ts';
+	import { IssueMark } from '#lib/modules/issue/components/issue-list/index.ts';
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import type { Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
@@ -32,6 +33,7 @@
 	});
 
 	// with a mouse only: a finger held on a card opens its menu, as in the list
+	const checked = $derived(new Set(marked));
 	const touch = matchMedia('(pointer: coarse)').matches;
 	// the card being dragged and the statuses its workflow lets it go to (they arrive with its transitions)
 	let drag = $state<{ key: string; targets: Status[] } | null>(null);
@@ -69,7 +71,7 @@
 </script>
 
 <!-- one surface, as in Linear and the list: a column is a faint tint with no frame, the cards on it the only boxes -->
-<div class="flex min-h-0 flex-1 gap-4 overflow-x-auto px-3 pb-3 max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3">
+<div data-issue-scroll="board" class="flex min-h-0 flex-1 gap-4 overflow-x-auto px-3 pb-3 max-md:snap-x max-md:snap-mandatory max-md:scroll-px-3">
 	{#each cols as c (c.id)}
 		<section
 			class="flex w-80 max-w-[calc(100vw-3rem)] shrink-0 snap-start flex-col rounded-xl transition-colors {over === c.id && !home(c) ? 'bg-accent-tint ring-1 ring-accent/40' : 'bg-column'} {drag && !can(c) && !home(c) ? 'opacity-50' : ''}"
@@ -86,28 +88,31 @@
 					<button class="-mr-1.5 ml-auto grid size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text" aria-label="New issue in {c.name}" title="New issue in {c.name}" onclick={() => oncreate(c)}><Plus class="size-icon" /></button>
 				{/if}
 			</div>
-			<div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-[calc(0.5rem+var(--page-bottom)+var(--tab-bar))]">
+			<div data-issue-scroll="column-{c.id}" class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-[calc(0.5rem+var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))]">
 				{#each c.issues.slice(0, room(c)) as i (i.key)}
 					<!-- where the dragged card would land: a line of no height of its own (its margins take back it and its gap) -->
 					{#if onrank && drag && over === c.id && before === i.key}<div class="-my-1 h-0.5 shrink-0 rounded-full bg-accent" data-drop-line></div>{/if}
 					<button
-						class="flex cursor-grab flex-col gap-2 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] rounded-lg border border-transparent bg-raised px-3 py-2.5 text-left active:cursor-grabbing shadow-[0_0_0_1px_var(--raised-edge),0_1px_3px_rgb(0_0_0/0.08)] [contain-intrinsic-size:auto_5rem] [content-visibility:auto] {marked.includes(i.key) ? 'border-accent bg-selected' : selected === i.key ? 'border-accent' : 'mouse-hover:bg-raised-hover'} {drag?.key === i.key ? 'opacity-40' : ''}"
+						class="group/row flex cursor-grab flex-col scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] gap-2 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] rounded-lg border px-3 py-2.5 text-left active:cursor-grabbing shadow-[0_0_0_1px_var(--raised-edge),0_1px_3px_rgb(0_0_0/0.08)] [contain-intrinsic-size:auto_5rem] [content-visibility:auto] {checked.has(i.key) ? 'bg-selected' : 'bg-raised mouse-hover:bg-raised-hover'} {selected === i.key ? 'border-accent' : 'border-transparent'} {drag?.key === i.key ? 'opacity-40' : ''}"
 						data-key={i.key}
 						draggable={!touch}
 						ondragstart={(e) => dragstart(e, i)}
 						ondragend={() => (drag = over = before = null)}
-						aria-pressed={marked.includes(i.key) || undefined}
+						aria-current={selected === i.key ? 'true' : undefined}
+						aria-pressed={onmark ? checked.has(i.key) : undefined}
+						aria-keyshortcuts={onmark ? 'X' : undefined}
 						onclick={(e) => {
 							const p = onprop && prop(e);
-							if (onmark && (e.metaKey || e.ctrlKey || e.shiftKey)) onmark(i.key, e.shiftKey);
+							if (onmark && (e.metaKey || e.ctrlKey || e.shiftKey || (touch && marked.length) || (e.target as Element).closest('[data-mark]'))) onmark(i.key, e.shiftKey);
 							else if (p) onprop!(p, i, p.dataset.prop as Prop);
 							else onselect(i.key);
 						}}
 					>
 						<!-- Linear's card: the key, when and who; the title; the properties only if there are any -->
 						<span class="flex min-w-0 flex-col gap-1">
-							{#if show.includes('key') || show.includes('assignee') || show.includes('updated') || unread(i)}
+							{#if (onmark && (!touch || marked.length)) || show.includes('key') || show.includes('assignee') || show.includes('updated') || unread(i)}
 								<span class="flex h-5 min-w-0 items-center gap-1.5">
+									{#if onmark}<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />{/if}
 									{#if show.includes('key')}<span class="text-small text-text-muted tabular-nums">{i.key}</span>{/if}
 									{#if unread(i)}<span class="size-1.5 shrink-0 rounded-full bg-accent" title="Updated since you looked"></span>{/if}
 									{#if show.includes('updated')}<span class="text-small text-text-faint" title="Updated {new Date(i.updated).toLocaleString()}">{show.includes('key') ? '· ' : ''}{day(i.updated)}</span>{/if}

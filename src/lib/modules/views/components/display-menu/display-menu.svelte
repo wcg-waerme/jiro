@@ -3,7 +3,7 @@
 	import ChartGantt from '@lucide/svelte/icons/chart-gantt';
 	import Columns3 from '@lucide/svelte/icons/columns-3';
 	import List from '@lucide/svelte/icons/list';
-	import { GROUP, type Grouping, type Ordering } from '#lib/modules/issue/model/grouping.ts';
+	import { type Grouping, type Ordering } from '#lib/modules/issue/model/grouping.ts';
 	import { displays, PROPS, setDisplay, shownProps, TIMELINE_PROPS, type Mode } from '#lib/modules/views/model/display.model.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
@@ -14,9 +14,10 @@
 		owner,
 		view,
 		mode,
+		group,
 		onsave,
 		onclose
-	}: { anchor: Box; owner: Element; /** The view's id. */ view: string; mode: Mode; /** Save as a view of this name. */ onsave: (name: string) => void; onclose: () => void } = $props();
+	}: { anchor: Box; owner: Element; /** The view's id. */ view: string; mode: Mode; /** The view's grouping when its Display has none. */ group: Grouping; /** Save as a view of this name. */ onsave: (name: string) => void; onclose: () => void } = $props();
 
 	const display = $derived($displays[view] ?? {});
 	const show = $derived(shownProps(display));
@@ -40,12 +41,13 @@
 	{#if mode === 'list' || mode === 'timeline'}
 		<label class={row}>
 			Grouping
-			<select class={sel} value={display.group ?? GROUP} onchange={(e) => setDisplay(view, { group: e.currentTarget.value as Grouping })}>
+			<select class={sel} value={display.group ?? group} onchange={(e) => setDisplay(view, { group: e.currentTarget.value as Grouping })}>
 				<option value="cat">Status category</option>
 				<option value="status">Status</option>
 				<option value="assignee">Assignee</option>
 				<option value="type">Type</option>
 				<option value="priority">Priority</option>
+				<option value="sprint">Sprint</option>
 				<option value="none">No grouping</option>
 			</select>
 		</label>

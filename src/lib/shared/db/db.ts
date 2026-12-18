@@ -83,6 +83,21 @@ export const dropIssues = (keys: string[]) => run((sql) => sql.exec`DELETE FROM 
 export const putList = (view: string, list: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
 /** Issues and lists only: an Issue that gained fields since they were kept. */
 export const clearIssues = () => run((sql) => sql.transaction(async (tx) => (await tx.exec`DELETE FROM issues WHERE site = ${site}`, await tx.exec`DELETE FROM lists WHERE site = ${site}`)));
+/** Another account on the same host must not inherit cached tickets or send the previous user's offline edits. */
+export async function changeAccount(next: { site: string; user: { id: string } }, previous: string) {
+	const sql = await database();
+	if (!sql) throw new Error('Could not switch accounts. Retry when local storage is available.');
+	const parked = (id: string) => JSON.stringify([next.site, id]);
+	await sql.transaction(async (tx) => {
+		await tx.exec`UPDATE OR REPLACE kv SET site = ${parked(previous)} WHERE site = ${next.site} AND key = 'queue'`;
+		await tx.exec`DELETE FROM kv WHERE site = ${next.site}`;
+		await tx.exec`DELETE FROM issues WHERE site = ${next.site}`;
+		await tx.exec`DELETE FROM lists WHERE site = ${next.site}`;
+		await tx.exec`UPDATE kv SET site = ${next.site} WHERE site = ${parked(next.user.id)} AND key = 'queue'`;
+		await tx.exec`INSERT INTO kv VALUES (${next.site}, 'me', ${JSON.stringify(next)})`;
+	});
+}
+
 /** All of the site's rows: signed out of it. */
 export const clear = () =>
 	run((sql) => sql.transaction(async (tx) => (await tx.exec`DELETE FROM kv WHERE site = ${site}`, await tx.exec`DELETE FROM issues WHERE site = ${site}`, await tx.exec`DELETE FROM lists WHERE site = ${site}`)));

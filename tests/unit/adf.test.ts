@@ -119,3 +119,49 @@ test('pasting a Jira task keeps the original id and gives its copy its own', () 
 	expect(b.attrs?.localId).toBeTruthy();
 	expect(b.attrs?.localId).not.toBe('original');
 });
+
+test('editing adjacent text keeps Jira metadata, inline media, smart links and unknown extensions', () => {
+	const source = doc(
+		{ type: 'paragraph', attrs: { localId: 'p' }, content: [
+			t('Before'),
+			{ type: 'mention', attrs: { id: 'm', text: '@Sam', accessLevel: 'CONTAINER', userType: 'DEFAULT' } },
+			{ type: 'text', text: 'Read more', marks: [{ type: 'link', attrs: { href: 'https://example.org/', title: 'Docs' } }] },
+			{ type: 'inlineCard', attrs: { url: 'https://example.org/issue' } },
+			{ type: 'mediaInline', attrs: { type: 'file', id: 'img', collection: '' } },
+			{ type: 'status', attrs: { text: 'Waiting', color: 'green', localId: 'status' } },
+			{ type: 'date', attrs: { timestamp: '1633046400000' } },
+			{ type: 'inlineExtension', attrs: { extensionType: 'acme', extensionKey: 'work' } }
+		] },
+		{ type: 'codeBlock', attrs: { language: 'python', localId: 'code' }, content: [t('print(1)')] },
+		{ type: 'extension', attrs: { extensionType: 'acme', extensionKey: 'work' } }
+	);
+	const pm = toPm(source, [{ id: '1', name: 'file.png', mime: 'image/png', mediaId: 'img' }]);
+	expect(pm.content![0].content![4].attrs?.view.files[0].name).toBe('file.png');
+	pm.content![0].content![0].text = 'After';
+	const changed = structuredClone(source);
+	changed.content![0].content![0].text = 'After';
+	const value = schema.nodeFromJSON(pm);
+	value.check();
+	expect(toAdf(value.toJSON())).toEqual(changed);
+});
+
+test('media display keeps captions and sizing, and never guesses between two files of the same name', () => {
+	const file = { id: '42', name: 'pasted.png', mime: 'image/png' };
+	const a = { ...file, mediaId: 'm' };
+	const b = { ...file, id: '43', mediaId: 'n' };
+	const single = (id: string) => ({
+		type: 'mediaSingle', attrs: { layout: 'center', width: 65, widthType: 'percentage' },
+		content: [
+			{ type: 'media', attrs: { type: 'file', id, collection: '', alt: file.name, width: 100, height: 100 } },
+			{ type: 'caption', content: [t('A useful caption')] }
+		]
+	});
+	const source = doc(single('n'), single('elsewhere'));
+	const [first, second] = toPm(source, [a, b]).content!;
+	expect(first.attrs?.view).toEqual({ files: [b], caption: 'A useful caption', width: 65 });
+	expect(second.attrs?.view.kind).toBe('missing');
+	const duplicateId = { ...a, name: 'first.png', mediaId: 'n' };
+	expect(toPm(doc(single('n')), [duplicateId, b]).content![0].attrs?.view.files[0].id).toBe('43');
+	expect(toPm(doc(single('unknown')), [file, { ...file, id: '44' }]).content![0].attrs?.view.kind).toBe('missing');
+	expect(roundTrip(source, [a, b])).toEqual(source);
+});

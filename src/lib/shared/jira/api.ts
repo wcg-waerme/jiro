@@ -32,6 +32,8 @@ export type Transition = { id: string; name: string; to: Status };
 export type Ref = { key: string; summary: string; status: Status; type: string; typeIcon?: string };
 /** A link to another issue, `label` from this issue's side ("blocks", "is blocked by"); `id`: Jira's, to remove it. */
 export type Link = { id: string; label: string; issue: Ref };
+/** A sprint not yet completed; a board's have its dates and goal. */
+export type Sprint = { id: number; name: string; state: 'active' | 'future'; start?: string; end?: string; goal?: string };
 /** A kind of link, as Jira names its two sides: "blocks" (outward) and "is blocked by" (inward). */
 export type LinkType = { id: string; name: string; outward: string; inward: string };
 /** Time tracking, in seconds: logged, the original estimate, and what is left. */
@@ -83,6 +85,8 @@ export type Issue = {
   links?: Link[];
   /** Only where the site tracks time. */
   time?: Time;
+  /** The sprint it is in, active or to come; null: none (the backlog). Only where the site has Jira Software's Sprint field. */
+  sprint?: Sprint | null;
   /** Whether I watch it, and how many do. */
   watching?: boolean;
   watchers?: number;

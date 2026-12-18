@@ -13,12 +13,10 @@
 	const newest = kept('feed.newest', true);
 	/** Fields kept among the shown ones whatever the project's stats say, by field id (Jira's are the same in every project). */
 	const pinned = kept<string[]>('fields.pinned', []);
-	/** Comments begun and not sent, by issue: a document (Cloud) or wiki markup (Server/DC). */
-	const drafts = kept<Record<string, unknown>>('drafts', {});
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import MessageSquare from '@lucide/svelte/icons/message-square';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
@@ -27,11 +25,14 @@
 	import Check from '@lucide/svelte/icons/check';
 	import Copy from '@lucide/svelte/icons/copy';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Plus from '@lucide/svelte/icons/plus';
+	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import FileIcon from '@lucide/svelte/icons/file';
 	import Film from '@lucide/svelte/icons/film';
 	import Maximize2 from '@lucide/svelte/icons/maximize-2';
@@ -45,7 +46,7 @@
 	import { arrange, change, editor, quiet, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { wiki } from '#lib/shared/jira/wiki.ts';
 	import { dur, rest, secs, type Attachment, type Change, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
-	import { assign, attach, comment, deleteComment, describe, detach, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
+	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, day, rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import { CreateIssue } from '#lib/modules/issue/components/create-issue/index.ts';
@@ -139,13 +140,19 @@
 	});
 
 	const site = $derived($me?.site ?? '');
-	// the issue's link in Jira, copied from beside its key; a tick for a moment says it took
-	let copied = $state(false);
-	function copyLink() {
-		navigator.clipboard.writeText(`${site}/browse/${issue.key}`).then(() => {
-			copied = true;
-			setTimeout(() => (copied = false), 1500);
-		}, onerror);
+	// The key itself copies the issue number. The separate link button keeps its existing shortcut.
+	let copied = $state<'key' | 'link'>();
+	let copyTimer: ReturnType<typeof setTimeout>;
+	onDestroy(() => clearTimeout(copyTimer));
+	async function copy(kind: 'key' | 'link') {
+		try {
+			await navigator.clipboard.writeText(kind === 'key' ? issue.key : `${site}/browse/${issue.key}`);
+			copied = kind;
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => (copied = undefined), 1500);
+		} catch (e) {
+			onerror(e);
+		}
 	}
 	// Cloud's text is ADF, edited in Tiptap; Server/DC's is wiki markup, shown and typed as plain text
 	const rich = $derived($me?.kind === 'cloud');
@@ -169,9 +176,16 @@
 	let showMore = $state(false);
 	const loaded = $derived(issue.description !== undefined);
 
+	// the files' slider: its arrows show on hover, each only while there is more that way
+	let slider = $state<HTMLElement>();
+	let more = $state({ back: false, on: false });
+	const edges = () => slider && (more = { back: slider.scrollLeft > 1, on: slider.scrollLeft + slider.clientWidth < slider.scrollWidth - 1 });
+	const slide = (dir: 1 | -1) => slider?.scrollBy({ left: dir * slider.clientWidth, behavior: 'smooth' });
+
 	// an image clicked (an attachment, or one in the text or a comment): the issue's images in a viewer, from that one;
 	// ⌘/Ctrl/Shift-click still opens it in a tab
-	let viewing = $state<{ images: { src: string; name: string }[]; index: number; from: DOMRect } | null>(null);
+	type Image = { src: string; name: string; thumbnail?: string };
+	let viewing = $state<{ images: Image[]; index: number; from: DOMRect } | null>(null);
 	const IMAGE = 'a.adf-image, a[data-image]';
 	function look(e: MouseEvent) {
 		const a = (e.target as Element).closest<HTMLAnchorElement>(IMAGE);
@@ -179,7 +193,14 @@
 		e.preventDefault();
 		e.stopPropagation();
 		const links = (e.currentTarget as Element).querySelectorAll<HTMLAnchorElement>(IMAGE);
-		const images = [...new Map([...links].map((l) => [l.href, { src: l.href, name: l.dataset.image || l.querySelector('img')?.alt || '' }])).values()];
+		// The same file can appear in the description, attachment strip and several comments.
+		const unique = new Map<string, Image>();
+		for (const link of links) {
+			if (!link.dataset.image && unique.has(link.href)) continue;
+			const image = link.querySelector('img');
+			unique.set(link.href, { src: link.href, name: link.dataset.image || image?.alt || '', thumbnail: link.dataset.image ? image?.src : undefined });
+		}
+		const images = [...unique.values()];
 		viewing = { images, index: images.findIndex((i) => i.src === a.href), from: (a.querySelector('img') ?? a).getBoundingClientRect() };
 	}
 
@@ -209,23 +230,25 @@
 	const links = $derived(Object.entries(Object.groupBy(issue.links ?? [], (l) => l.label)));
 
 	// the composer starts with what was left in it, here or in another tab
-	const left = untrack(() => drafts.get()[issue.key]);
+	const account = me.get();
+	const drafts = draftsFor(account?.site, account?.user.id);
+	const left = untrack(() => drafts?.get()[issue.key]);
 	let draft = $state(typeof left === 'string' ? left : '');
 	let doc = $state<Pm>();
 	// a refused comment's document, put back into the composer
 	let back = $state<Pm>(left && typeof left === 'object' ? (left as Pm) : { type: 'doc', content: [{ type: 'paragraph' }] });
 	$effect(() => {
 		// the editor hands its document over once mounted
-		if (rich && !doc) return;
+		if (!drafts || $me?.site !== account?.site || $me?.user.id !== account?.user.id || (rich && !doc)) return;
 		const now = rich ? doc && toAdf(doc) && doc : draft.trim() && draft;
 		const key = untrack(() => issue.key);
-		const { [key]: _, ...rest } = drafts.get();
-		drafts.set(now ? { ...rest, [key]: $state.snapshot(now) } : rest);
+		drafts.setKey(key, now ? $state.snapshot(now) : undefined);
 	});
-	// remounts the composer's editor empty after sending
+	// Remount empty as soon as the optimistic pending comment appears.
 	let sent = $state(0);
-
+	let replyUploads = $state(0);
 	function send() {
+		if (replyUploads) return;
 		const body: Rich = rich ? (doc ? toAdf(doc) : null) : draft.trim();
 		if (!body) return;
 		const kept = { draft, doc };
@@ -233,8 +256,11 @@
 		back = { type: 'doc', content: [{ type: 'paragraph' }] };
 		sent++;
 		comment(issue.key, body).catch((e) => {
-			draft = kept.draft;
-			if (kept.doc) back = kept.doc;
+			// A refused comment must not replace a second thought typed while waiting.
+			if (kept.doc) {
+				const next = doc && toAdf(doc) ? doc.content ?? [] : [];
+				back = { ...kept.doc, content: [...(kept.doc.content ?? []), ...next] };
+			} else draft = [kept.draft, draft].filter(Boolean).join('\n');
 			sent++;
 			onerror(e);
 		});
@@ -244,17 +270,30 @@
 	// one of my comments edited in place: its document (Cloud) or wiki markup (Server/DC) while it is
 	// ponytail: only my own comments; Jira lets admins edit anyone's, ask Jira's permissions if that's wanted
 	const mine = (c: Comment) => !c.pending && !!c.author && c.author.id === $me?.user.id;
-	let editing = $state<{ id: string; doc?: Pm; draft: string } | null>(null);
+	let editing = $state<{ id: string; doc?: Pm; initial: Pm; draft: string } | null>(null);
+	let editUploads = $state(0);
+	let savingEdit = $state(false);
+	function startEdit(c: Comment) {
+		editing = { id: c.id, initial: toPm(typeof c.body === 'string' ? null : c.body, issue.attachments), draft: text(c.body) };
+	}
 	// a long comment folds to its first 12rem, a short one (under 16rem) never: unfolding it would save little scrolling
 	const heights = $state<Record<string, number>>({});
 	const unfolded = $state<Record<string, boolean>>({});
 	const long = (id: string) => (heights[id] ?? 0) > 16 * rem();
-	function saveEdit() {
-		if (!editing) return;
+	async function saveEdit() {
+		if (!editing || editUploads || savingEdit) return;
 		const body: Rich = rich ? (editing.doc ? toAdf(editing.doc) : null) : editing.draft.trim();
-		const id = editing.id;
-		editing = null;
-		if (body) editComment(issue.key, id, body).catch(onerror);
+		if (!body) return;
+		const atSave = rich ? editing.doc : editing.draft;
+		savingEdit = true;
+		try {
+			await editComment(issue.key, editing.id, body);
+			if (editing && (rich ? editing.doc : editing.draft) === atSave) editing = null;
+		} catch (e) {
+			onerror(e);
+		} finally {
+			savingEdit = false;
+		}
 	}
 	function remove(c: Comment) {
 		if (confirm('Delete this comment?')) deleteComment(issue.key, c.id).catch(onerror);
@@ -365,10 +404,40 @@
 		else if (n !== issue.time?.estimate) estimate(issue.key, n).catch(onerror);
 	}
 
-	/** Pasted or dropped files: attached to the issue, each shown in the text where Jira gave it a media id. */
+	// The file belongs to the issue even when Jira supplied no media id for showing it inline.
+	let fileInput = $state<HTMLInputElement>();
+	let attaching = $state(false);
+	let dragging = $state(false);
+	async function addFiles(files: File[]) {
+		if (!files.length || !loaded || !rich || attaching) return;
+		attaching = true;
+		try {
+			await attach(issue.key, files);
+		} catch (e) {
+			onerror(e);
+		} finally {
+			attaching = false;
+		}
+	}
+	function dragOver(e: DragEvent) {
+		if (!e.dataTransfer?.types.includes('Files')) return;
+		const inline = !!(e.target as Element).closest('[contenteditable=true]');
+		dragging = loaded && rich && !attaching && !inline;
+		if (e.defaultPrevented) return;
+		e.preventDefault(); // a drop elsewhere must never navigate away from an unfinished draft
+		e.dataTransfer.dropEffect = inline || dragging ? 'copy' : 'none';
+	}
+	function dropFiles(e: DragEvent) {
+		dragging = false;
+		if (e.defaultPrevented || !e.dataTransfer?.files.length) return;
+		e.preventDefault();
+		if (!(e.target as Element).closest('[contenteditable=true]')) addFiles([...e.dataTransfer.files]);
+	}
 	async function upload(files: File[]): Promise<Pm[]> {
 		try {
-			return (await attach(issue.key, files)).flatMap((a) => (a.mediaId ? [mediaNode(a, a.mediaId)] : []));
+			const added = await attach(issue.key, files);
+			if (added.some((a) => !a.mediaId)) onerror(new Error('Attached to the issue. Jira could not display every file inline.'));
+			return added.flatMap((a) => (a.mediaId ? [mediaNode(a, a.mediaId)] : []));
 		} catch (e) {
 			onerror(e);
 			return [];
@@ -533,7 +602,19 @@
 		{/if}
 {/snippet}
 
-<aside bind:clientWidth={width} class="@container group/detail flex min-h-0 w-full flex-1 flex-col bg-surface" onclickcapture={look} {ontouchstart} {ontouchend}>
+<aside
+	bind:clientWidth={width}
+	class="@container group/detail relative flex min-h-0 w-full flex-1 flex-col bg-surface"
+	onclickcapture={look}
+	{ontouchstart}
+	{ontouchend}
+	ondragover={dragOver}
+	ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}
+	ondrop={dropFiles}
+>
+	{#if dragging}
+		<div class="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-lg border-2 border-dashed border-accent bg-accent-tint/80 text-accent">Drop files to attach to {issue.key}</div>
+	{/if}
 	<div class="flex h-11 shrink-0 items-center gap-1.5 px-3 text-text-muted @max-[38rem]:gap-0 @max-[38rem]:px-1 [&>button]:shrink-0 [&>a]:shrink-0 pointer-coarse:[&>button]:size-11 pointer-coarse:[&>a]:size-11">
 		{#if full}
 			<button class="grid size-control place-items-center rounded-md hover:bg-hover hover:text-text" aria-label="Back to list" title="Back to list (Esc)" onclick={onclose}><ArrowLeft class="size-icon" /></button>
@@ -554,12 +635,17 @@
 			</div>
 		{/if}
 		<span class="group/key flex min-w-0 items-center gap-0.5 @min-[38rem]:shrink-0">
-			<span class="truncate text-text tabular-nums" title={issue.key}>{issue.key}</span>
+			<button
+				class="h-control min-w-0 truncate rounded-md px-1 tabular-nums hover:bg-hover pointer-coarse:h-11 {copied === 'key' ? 'text-success' : 'text-text'}"
+				aria-label="Copy {issue.key}"
+				title="Copy issue key"
+				onclick={() => copy('key')}>{issue.key}</button>
+			<span class="sr-only" aria-live="polite">{copied === 'key' ? 'Issue key copied' : copied === 'link' ? 'Jira link copied' : ''}</span>
 			<button
 				class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text shrink-0 pointer-coarse:size-11 max-md:size-11 focus-visible:opacity-100 {copied ? '' : 'opacity-0 group-hover/key:opacity-100 pointer-coarse:opacity-100'}"
 				aria-label="Copy link to {issue.key}"
 				title="Copy link to Jira (⌘.)"
-				onclick={copyLink}>{#if copied}<Check class="size-icon-sm text-success" />{:else}<Copy class="size-icon-sm" />{/if}</button
+				onclick={() => copy('link')}>{#if copied}<Check class="size-icon-sm text-success" />{:else}<Copy class="size-icon-sm" />{/if}</button
 			>
 		</span>
 		<span class="ml-auto"></span>
@@ -618,18 +704,26 @@
 					<p class="text-text-faint">No description</p>
 				{/if}
 				{#if issue.attachments?.length}
-					<div class="mt-2 flex flex-wrap gap-2">
+					<!-- Jira's pages of files as a slider: two rows of columns that snap; few files stretch to the width, many
+					     scroll. Padded so a card's delete button isn't clipped. -->
+					<div class="group/files relative" role="group" aria-label="Files" onpointerenter={edges}>
+					<div
+						bind:this={slider}
+						onscroll={edges}
+						class="-m-1.5 mt-0.5 grid scroll-px-1.5 auto-cols-[minmax(13rem,1fr)] grid-flow-col snap-x snap-mandatory gap-2 overflow-x-auto overscroll-x-contain p-1.5 [scrollbar-width:thin]"
+						class:grid-rows-2={issue.attachments.length > 3}
+					>
 						{#each issue.attachments as a (a.id)}
-							<div class="group/file relative flex max-w-60 min-w-0">
+							<div class="group/file relative min-w-0 snap-start">
 							<button
-								class="absolute -top-1.5 -right-1.5 z-[1] grid size-5 place-items-center rounded-full border bg-card text-text-faint opacity-0 shadow-sm group-hover/file:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:text-danger"
+								class="absolute top-1/2 right-1 z-[1] grid size-7 -translate-y-1/2 place-items-center rounded-md text-text-faint opacity-0 hover:bg-hover pointer-coarse:size-11 group-hover/file:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:text-danger"
 								aria-label="Delete {a.name}"
 								title="Delete file"
-								onclick={() => confirm(`Delete ${a.name}?`) && detach(issue.key, a.id).catch(onerror)}><X class="size-3" /></button
+								onclick={() => confirm(`Delete ${a.name} from ${issue.key}? This also affects descriptions and comments using the file.`) && detach(issue.key, a.id).catch(onerror)}><X class="size-3" /></button
 							>
-							<a class="flex h-12 max-w-60 min-w-0 items-center gap-2.5 overflow-hidden rounded-md border bg-card pr-3 hover:bg-hover" href={url(a)} target="_blank" rel="noreferrer" title={a.name} data-image={rich && a.mime.startsWith('image/') ? a.name : undefined}>
+							<a class="flex h-12 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-md border bg-card pr-9 hover:bg-hover pointer-coarse:pr-12" href={url(a)} target="_blank" rel="noreferrer" title={a.name} data-image={rich && a.mime.startsWith('image/') ? a.name : undefined}>
 								{#if rich && a.mime.startsWith('image/')}
-									<img class="h-full w-12 shrink-0 border-r object-cover" src={rest(`api/3/attachment/thumbnail/${encodeURIComponent(a.id)}`)} alt="" loading="lazy" />
+									<img class="h-full w-12 shrink-0 border-r object-cover" src={rest(`api/3/attachment/thumbnail/${encodeURIComponent(a.id)}`)} alt="" loading="lazy" onerror={(e) => { const el = e.currentTarget as HTMLImageElement; if (el.getAttribute('src') !== url(a)) el.setAttribute('src', url(a)); }} />
 								{:else}
 									<span class="grid h-full w-12 shrink-0 place-items-center border-r text-text-faint">
 										{#if a.mime.startsWith('video/')}<Film class="size-icon" />{:else}<FileIcon class="size-icon" />{/if}
@@ -643,9 +737,44 @@
 							</div>
 						{/each}
 					</div>
+					{#each [[-1, more.back, ChevronLeft, 'Previous files', '-left-3'], [1, more.on, ChevronRight, 'Next files', '-right-3']] as const as [dir, shown, Icon, label, side] (dir)}
+						{#if shown}
+							<button
+								class="absolute top-1/2 {side} z-[2] grid size-7 -translate-y-1/2 place-items-center rounded-full border bg-card text-text-muted opacity-0 shadow-sm group-hover/files:opacity-100 focus-visible:opacity-100 pointer-coarse:hidden hover:text-text"
+								aria-label={label}
+								title={label}
+								onclick={() => slide(dir)}><Icon class="size-icon-sm" /></button
+							>
+						{/if}
+					{/each}
+					</div>
 				{/if}
 			</div>
 
+			{#if loaded && (rich || !issue.subtasks?.length)}
+				<div class="mx-auto -mb-4 flex w-full max-w-[46rem] flex-wrap items-center gap-x-3 text-control text-text-muted">
+					{#if rich}
+						<input
+							bind:this={fileInput}
+							type="file"
+							multiple
+							hidden
+							aria-label="Issue attachments"
+							onchange={(e) => {
+								const files = [...(e.currentTarget.files ?? [])];
+								e.currentTarget.value = '';
+								addFiles(files);
+							}}
+						/>
+						<button class="flex h-control items-center gap-1.5 rounded-md px-1 hover:bg-hover hover:text-text pointer-coarse:min-h-11" disabled={attaching} onclick={() => fileInput?.click()}>
+							<Paperclip class="size-icon-sm" />{attaching ? 'Attaching…' : 'Attach to issue'}
+						</button>
+					{/if}
+					{#if !issue.subtasks?.length}
+						<button class="flex h-control items-center gap-1.5 rounded-md px-1 hover:bg-hover hover:text-text pointer-coarse:min-h-11" onclick={() => (adding = true)}><Plus class="size-icon-sm" />Add sub-issue</button>
+					{/if}
+				</div>
+			{/if}
 			{#if issue.subtasks?.length}
 				<section class="mx-auto flex w-full max-w-[46rem] flex-col">
 					<h2 class="mb-1 flex items-center gap-2 font-medium text-text">
@@ -656,8 +785,6 @@
 					</h2>
 					<div class="-mx-2 flex flex-col">{#each issue.subtasks as s (s.key)}{@render ref(s)}{/each}</div>
 				</section>
-			{:else if loaded}
-				<button class="mx-auto -mb-4 flex h-control w-full max-w-[46rem] items-center gap-1.5 rounded-md text-control text-text-faint hover:text-text" onclick={() => (adding = true)}><Plus class="size-icon-sm" />Add sub-issue</button>
 			{/if}
 
 			{#if loaded}
@@ -764,27 +891,27 @@
 						<article class="group/comment flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 {c.pending ? 'opacity-60' : ''}">
 							<div class="flex items-center gap-2">
 								<Avatar user={c.author} class="size-5 text-[0.5625rem]" />
-								<span class="font-medium text-text">{c.author?.name ?? 'Someone'}</span>
-								<span class="text-small text-text-faint" title={new Date(c.created).toLocaleString()}>{c.pending ? 'sending…' : ago(c.created)}</span>
-								{#if mine(c) && editing?.id !== c.id}
+								<span class="min-w-0 truncate font-medium text-text">{c.author?.name ?? 'Someone'}</span>
+								<span class="shrink-0 text-small text-text-faint" title={new Date(c.created).toLocaleString()}>{c.pending ? 'sending…' : ago(c.created)}</span>
+								{#if mine(c) && !editing}
 									<span class="ml-auto flex gap-0.5 opacity-0 group-hover/comment:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-										<button class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text max-md:size-9" aria-label="Edit comment" title="Edit" onclick={() => (editing = { id: c.id, draft: text(c.body) })}><PenLine class="size-icon-sm" /></button>
-										<button class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-danger max-md:size-9" aria-label="Delete comment" title="Delete" onclick={() => remove(c)}><Trash2 class="size-3.5" /></button>
+										<button class="grid size-7 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text pointer-coarse:size-11" aria-label="Edit comment" title="Edit" onclick={() => startEdit(c)}><PenLine class="size-icon-sm" /></button>
+										<button class="grid size-7 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-danger pointer-coarse:size-11" aria-label="Delete comment" title="Delete" onclick={() => remove(c)}><Trash2 class="size-3.5" /></button>
 									</span>
 								{/if}
 							</div>
 							{#if editing?.id === c.id}
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions: Esc from the editor inside it -->
-								<form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), saveEdit())} onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), (editing = null))}>
+								<form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), saveEdit())} onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && (e.stopPropagation(), !editUploads && !savingEdit && (editing = null))}>
 									{#if rich}
-										<div class="rounded-md border px-1 ring-within"><Editor class="min-h-12" content={toPm(c.body as Adf | null, issue.attachments)} bind:doc={editing.doc} people={findPeople} {upload} onsubmit={saveEdit} /></div>
+										<div class="rounded-md border px-1 ring-within"><Editor class="min-h-12" content={editing.initial} bind:doc={editing.doc} bind:uploading={editUploads} people={findPeople} {upload} onsubmit={saveEdit} /></div>
 									{:else}
 										<!-- svelte-ignore a11y_autofocus -->
 										<textarea class="field-sizing-content min-h-12 resize-none rounded-md border bg-transparent px-1 text-text" aria-label="Comment" autofocus bind:value={editing.draft} onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), saveEdit())}></textarea>
 									{/if}
 									<div class="flex justify-end gap-2">
-										<button type="button" class="h-control rounded-md px-3 text-text-muted hover:bg-hover" onclick={() => (editing = null)}>Cancel</button>
-										<button class="h-control rounded-md bg-accent px-3 text-on-accent hover:opacity-90">Save</button>
+										<button type="button" class="h-control rounded-md px-3 text-text-muted hover:bg-hover disabled:opacity-50 pointer-coarse:min-h-11" disabled={savingEdit || !!editUploads} onclick={() => (editing = null)}>Cancel</button>
+										<button class="h-control rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={savingEdit || !!editUploads || (rich ? !(editing.doc && toAdf(editing.doc)) : !editing.draft.trim())}>Save</button>
 									</div>
 								</form>
 							{:else}
@@ -848,7 +975,7 @@
 				<form bind:this={reply} class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
 					{#if rich}
 						{#key sent}
-							<Editor class="min-h-12 px-1" content={back} bind:doc people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} />
+							<Editor class="min-h-12 px-1" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} />
 						{/key}
 					{:else}
 						<textarea
@@ -858,7 +985,7 @@
 							onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), send())}
 						></textarea>
 					{/if}
-					<button class="h-control self-end rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={rich ? !(doc && toAdf(doc)) : !draft.trim()}>Comment</button>
+					<button class="h-control self-end rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={!!replyUploads || (rich ? !(doc && toAdf(doc)) : !draft.trim())}>Comment</button>
 				</form>
 {/snippet}
 
