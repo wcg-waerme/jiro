@@ -1,5 +1,6 @@
 // Search: words are Jira's text search, JQL goes as it is.
 import { expect, test } from 'bun:test';
+import { and, splitQuery } from '#lib/shared/jira/api.ts';
 import { searchView } from '#lib/modules/views/model/index.ts';
 
 test('words search the text; JQL is kept, newest first unless it orders itself; nothing typed asks nothing', () => {
@@ -95,4 +96,12 @@ test('exact keys and compound user JQL survive adding and removing a quick filte
 	expect(valuesOf(q, 'status')).toEqual([]);
 	expect(withValues(withValues(q, 'status', ['Done']), 'status', [])).toBe(q);
 	expect(searchView(q).jql).toBe(q);
+});
+
+test('raw history queries and quoted or embedded keywords survive adding facets', () => {
+	const q = 'key = OR-1 AND summary ~ "x ORDER BY z" ORDER BY created';
+	expect(splitQuery(q)).toMatchObject({ or: false, order: 'created', terms: ['key = OR-1', 'summary ~ "x ORDER BY z"'] });
+	expect(and(q, 'a=1')).toBe('(key = OR-1 AND summary ~ "x ORDER BY z") AND (a=1) ORDER BY created');
+	expect(searchView('status CHANGED').jql).toBe('status CHANGED ORDER BY updated DESC');
+	expect(searchView('status WAS "Open"').jql).toBe('status WAS "Open" ORDER BY updated DESC');
 });

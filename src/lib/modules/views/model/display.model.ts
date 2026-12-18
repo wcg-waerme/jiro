@@ -1,15 +1,14 @@
-// What a view shows, per view and remembered in this browser: whose issues and which statuses, types and labels
-// (Filter), and list or board, grouping, order and the properties a row shows (Display).
+// Filter choices and Display, per view. Jira filters persist the query. A layout only changes how matches are shown.
 import { MediaQuery } from 'svelte/reactivity';
-import type { WritableAtom } from 'nanostores';
+import { atom, computed, type WritableAtom } from 'nanostores';
 import { and, type Issue } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
-import type { Grouping, Ordering } from '#lib/modules/issue/model/grouping.ts';
+import type { Grouping, Layout } from '#lib/modules/issue/model/grouping.ts';
 
 /** `mrs`: the issue's merge requests and their pipelines; on by default but on a phone, apart from `show` so a saved choice keeps it. */
 export type Mode = 'list' | 'board' | 'insights' | 'timeline';
-export type Display = { mode?: Mode; group?: Grouping; order?: Ordering; show?: string[]; mrs?: boolean };
+export type Display = Layout & { mode?: Mode; group?: Grouping; show?: string[]; mrs?: boolean };
 /** The properties a row or card can show. */
 export const PROPS = ['priority', 'key', 'type', 'labels', 'status', 'assignee', 'updated'] as const;
 
@@ -20,7 +19,17 @@ export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'as
 export const chosenPeople = kept<Record<string, string[]>>('people', {});
 /** The rest of Filter, per view: `s:<status>`, `t:<type>`, `l:<label>`, `m:<team>`, `y:<priority>`, `j:<project key>`, `r:<reporter's id>`, `v:<reviewer's id>`. */
 export const chosenFacets = kept<Record<string, string[]>>('facets', {});
-export const displays = kept<Record<string, Display>>('display', {});
+// Keep the original display preferences compatible with other tabs and older releases. New controls only arrange
+// the current session's matches. A saved Jira filter contains the query alone.
+const legacyGroups = new Set(['cat', 'status', 'assignee', 'type', 'priority', 'sprint', 'none']);
+const legacyOrders = new Set(['jira', 'updated', 'created', 'key', 'priority', 'status', 'assignee', 'type', 'summary']);
+const remembered = kept<Record<string, Display>>('display', {});
+const layouts = atom<Record<string, Display>>({});
+export const displays = computed([remembered, layouts], (previous, current) => {
+	const merged = { ...previous };
+	for (const [view, layout] of Object.entries(current)) merged[view] = { ...previous[view], ...layout };
+	return merged;
+});
 /** The list/board choice from when it lived on its own. */
 export const oldModes = kept<Record<string, 'list' | 'board'>>('modes', {}).get();
 
@@ -28,7 +37,25 @@ const save = <T>(store: WritableAtom<Record<string, T>>, view: string, value: T)
 
 export const choose = (view: string, ids: string[]) => save(chosenPeople, view, ids);
 export const setFacets = (view: string, facets: string[]) => save(chosenFacets, view, facets);
-export const setDisplay = (view: string, d: Display) => save(displays, view, { ...displays.get()[view], ...d });
+export function setDisplay(view: string, d: Display) {
+	const { mode, show, mrs, ...layout } = d;
+	const temporary = { ...layouts.get()[view], ...layout };
+	const preferences: Display = {};
+	if (mode !== undefined) preferences.mode = mode;
+	if (show !== undefined) preferences.show = show;
+	if (mrs !== undefined) preferences.mrs = mrs;
+	if (d.group && legacyGroups.has(d.group)) {
+		preferences.group = d.group;
+		delete temporary.group;
+	}
+	if (d.order && legacyOrders.has(d.order)) {
+		preferences.order = d.order;
+		delete temporary.order;
+	}
+	if (d.order && !('direction' in d)) delete temporary.direction;
+	if (Object.keys(preferences).length) save(remembered, view, { ...remembered.get()[view], ...preferences });
+	if (Object.keys(layout).length) save(layouts, view, temporary);
+}
 
 // a phone's width, followed: a page reading shownProps in a $derived changes with it
 const narrow = new MediaQuery('(max-width: 767px)');

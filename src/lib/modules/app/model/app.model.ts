@@ -5,7 +5,7 @@ import { useSite, type Me, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import { accounts, me } from '#lib/modules/session/model/session.model.ts';
 import { choices, fieldMeta, issues, known, restoreEditable, seen, sprintField } from '#lib/modules/issue/model/issue.model.ts';
-import { forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
+import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
 import { queue } from '#lib/modules/issue/model/queue.model.ts';
 import { undos } from '#lib/modules/issue/model/edit.model.ts';
 import { mrFieldIds, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
@@ -19,7 +19,7 @@ export const ready = atom(false);
 export const lastSite = kept('site', '');
 
 // bumped when an Issue gains fields: the delta sync never refetches an unchanged issue, so the cached ones are dropped
-const SCHEMA = 13;
+const SCHEMA = 14;
 
 export async function load() {
 	// the site last picked here, or any signed in to
@@ -36,8 +36,9 @@ export async function load() {
 	}
 	const { kv, issues: kept, lists: l } = await db.load<List>();
 	const current = kv.schema === SCHEMA;
-	// Schema 13 adds an optional sprint. Keep v12 readable offline and refresh each issue on its next sync.
-	const upgrade = kv.schema === 12;
+	// Old entries do not say whether a project is a service desk. Keep them available offline,
+	// including pending writes, and get fresh metadata on the next sync.
+	const upgrade = kv.schema === 12 || kv.schema === 13;
 	if (upgrade) for (const list of Object.values(l)) list.at = 0;
 	if (!current) {
 		if (!upgrade) db.clearIssues();
@@ -106,6 +107,11 @@ export async function signOut() {
 	const active = me.get();
 	if (!active) return;
 	const { site, sessionId } = active;
+	const pending = await db.readQueue();
+	const drafts = draftsFor(site, active.user.id)?.get() ?? {};
+	if (active !== me.get()) return;
+	if ((pending?.length || queue.get().length || Object.values(drafts).some(Boolean))
+		&& !confirm('This account has unsent drafts or changes in this browser. Sign out and discard them?')) return;
 	const response = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site, sessionId }) });
 	if (!response.ok) throw new Error('Could not sign out. Please try again.');
 	forgetDrafts(site, active.user.id);

@@ -40,7 +40,7 @@
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import { columns, group, groupOf, type Group } from '#lib/modules/issue/model/grouping.ts';
 	import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
-	import type { Issue, Sprint, Transition } from '#lib/shared/jira/api.ts';
+	import { and, type Issue, type Sprint, type Transition } from '#lib/shared/jira/api.ts';
 	import { each, flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, sprintField, toSprint, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
@@ -129,11 +129,11 @@
 	// which is active by the board's sprints: starting one changes no issue's `updated`, so the cached issues don't know
 	const active = $derived(new Set(boardSprints.filter((s) => s.state === 'active').map((s) => s.id)));
 	const onBoard = $derived(scrum ? shown.filter((i) => planning && i.sprint && active.has(i.sprint.id)) : shown);
-	const count = $derived(mode === 'board' ? onBoard.length : shown.length);
 	const sprintList = $derived(planning && mode === 'list' && grouping === 'sprint');
-	const groups = $derived(mode !== 'board' ? group(shown, grouping, display.order ?? 'jira', boardSprints) : []);
+	const groups = $derived(mode !== 'board' ? group(shown, grouping, display.order ?? 'jira', boardSprints, display) : []);
 	// the rows in the order on screen: J/K step through them
-	const ordered = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns).flatMap((c) => c.issues));
+	const ordered = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns, display).flatMap((c) => c.issues));
+	const count = $derived(mode === 'board' ? ordered.length : shown.length);
 	// Lists render in chunks. Keep their folded groups and let the order grow as more issues load.
 	// Only the timeline renders all its expanded rows, with undated issues moved to the end.
 	let list = $state<ReturnType<typeof IssueList>>();
@@ -148,11 +148,32 @@
 		return timelineKeys.flatMap((k) => byKey.get(k) ?? []);
 	});
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
+	const unsupportedFilter = $derived(facets.some((f) => f.startsWith('m:') || (f.startsWith('v:') && !$reviewerField)));
+	let searchFields = $state<ReturnType<typeof SearchFields>>();
+	async function refine() {
+		filterPicker = null;
+		if (unsupportedFilter) return say('This filter needs a Jira field ID. Set the team or reviewer in JQL.');
+		if (query.trim()) return say('Clear the local title filter before refining this view in Search.');
+		let jql = withFilter(view.jql, chosen, facets, $reviewerField);
+		if (scrum && mode === 'board') {
+			if (!active.size) return say('There is no active sprint on this board.');
+			jql = and(jql, 'sprint in (' + [...active].join(', ') + ')');
+		}
+		// Expand a copy in Search. A board or built-in view never acquires a private rules overlay.
+		choose('search', []);
+		setFacets('search', []);
+		searchFor(jql, {});
+		await go('search', null);
+		await tick();
+		searchFields?.showRules();
+	}
 	const clearFilter = () => (choose(view.id, []), setFacets(view.id, []));
 	/** Saves the view as it is now as a favourite Jira filter (its Filter folded into the JQL, its Display kept here), and goes there. */
 	async function saveAs(name: string) {
 		displayMenu = null;
 		if (pending) return say('Press Enter to apply the query before saving.');
+		if (unsupportedFilter)
+			return say('This filter needs a Jira field ID. Set the team or reviewer in JQL before saving.');
 		const scope = selectionScope;
 		const layout = { ...display, mode };
 		try {
@@ -602,13 +623,13 @@
 			return;
 		}
 		// ⌘Z in a field is the field's own; elsewhere it takes the last change to an issue back
-		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing && !document.querySelector('[role=dialog], dialog[open]')) {
+		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing && !document.querySelector('[role=dialog]:not(dialog), dialog[open]')) {
 			e.preventDefault();
 			takeBack();
 			return;
 		}
 		if (e.key === 'Escape' && displayMenu) return void (displayMenu = null);
-		if (e.metaKey || e.ctrlKey || e.altKey || typing || document.querySelector('[role=dialog], dialog[open]')) return;
+		if (e.metaKey || e.ctrlKey || e.altKey || typing || document.querySelector('[role=dialog]:not(dialog), dialog[open]')) return;
 		const k = e.key.toLowerCase();
 		if (Date.now() - gAt < 1000 && (k === 'l' || k === 'b' || k === 'i' || k === 't')) {
 			gAt = 0;
@@ -852,7 +873,7 @@
 						</div>
 						{/if}
 					</header>
-					{#if view.id === 'search'}<SearchFields q={input} onchange={applyInput} />{/if}
+					{#if view.id === 'search'}<SearchFields bind:this={searchFields} q={input} onchange={applyInput} />{/if}
 					{#if filterView}
 						<!-- a saved filter: its JQL edited as Search's, shown at once; Save puts it in Jira, Revert takes it back -->
 						{@const draft = $drafts[base.id]}
@@ -902,7 +923,7 @@
 						<IssueInsights issues={counted} name={view.name} {show} {capped} onopen={openIssue} onsearch={searchInsight} />
 					{:else if mode === 'board'}
 						<!-- a view of its own: the board renders its first cards anew, not the last view's count -->
-						{#key view.id}<IssueBoard issues={onBoard} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={highlighted} onselect={openIssue} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(view, k, to).catch(report) : undefined} />{/key}
+						{#key view.id}<IssueBoard issues={onBoard} {display} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={highlighted} onselect={openIssue} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(view, k, to).catch(report) : undefined} />{/key}
 					{:else if mode === 'timeline'}
 						{#key view.id}<IssueTimeline {groups} {show} {marked} onmark={mark} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onprop={pickProp} />{/key}
 					{:else}
@@ -1005,7 +1026,7 @@
 	{/if}
 
 	{#if filterPicker}
-		<FilterPicker anchor={filterPicker.anchor} owner={filterPicker.owner} view={view.id} {all} {persons} {chosen} {facets} onclose={() => (filterPicker = null)} />
+		<FilterPicker anchor={filterPicker.anchor} owner={filterPicker.owner} view={view.id} {all} {persons} {chosen} {facets} onrules={view.jql && !filterView && view.id !== 'search' ? refine : undefined} onclose={() => (filterPicker = null)} />
 	{/if}
 
 	{#if displayMenu}

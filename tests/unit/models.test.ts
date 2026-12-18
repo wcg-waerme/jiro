@@ -125,6 +125,8 @@ test('offline: writes queue and keep showing; back online they go in order, a re
 	const lifetimes: boolean[] = [];
 	jiraSays = (method, url, _body, init) => {
 		if (url.endsWith('/comment')) lifetimes.push(!!init?.keepalive);
+		if (online && url.endsWith('/issue/A-2?fields=project'))
+			return Response.json({ key: 'A-2', fields: { project: { key: 'A', projectTypeKey: 'software' } } });
 		if (method === 'GET' || url.includes('/search')) return online ? undefined : (() => { throw new TypeError('Failed to fetch'); })();
 		if (!online) throw new TypeError('Failed to fetch');
 		sent.push(`${method} ${url.replace('/api/jira/demo.atlassian.net/api/', '')}`);
@@ -283,7 +285,7 @@ test('bulk transitions ask once per compatible screen across workers and discard
 			// A-5 reaches the next worker round with the same choices in a different order.
 			const ids = key === 'A-6' ? ['3'] : key === 'A-5' ? ['2', '1'] : ['1', '2'];
 			const resolution = { name: 'Resolution', schema: { type: 'resolution' }, allowedValues: ids.map((id) => ({ id, name: id })) };
-			return Response.json({ transitions: [{ fields: { resolution } }] });
+			return Response.json({ transitions: [{ id: '31', fields: { resolution } }] });
 		}
 		if (method === 'POST') {
 			if (!body.fields) return Response.json({ errors: { resolution: 'Required' } }, { status: 400 });

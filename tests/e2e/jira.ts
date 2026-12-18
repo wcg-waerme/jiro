@@ -33,7 +33,7 @@ const issue = (n: number, summary: string, status: keyof typeof STATUS, assignee
 		priority: PRIORITY[1],
 		assignee,
 		reporter: ANN,
-		project: { key: 'DEMO', name: 'Demo project' },
+		project: { key: 'DEMO', name: 'Demo project', projectTypeKey: 'software' },
 		labels: n === 1 ? ['frontend'] : [],
 		// as in Jira: updated is the latest of everything below
 		created: '2026-11-30T10:00:00.000+0000',
@@ -88,6 +88,7 @@ export async function fakeJira(page: Page) {
 			issue(5, 'Old onboarding copy', 'done', ANN)
 		],
 		writes: [] as Write[],
+		webLinks: {} as Record<string, Array<{ id: number; object: { title: string; url: string }; globalId?: string }>>,
 		/** The answer to the next writes instead of doing them: Jira's own refusal, or the read-only proxy's. */
 		refuse: null as { status: number; body: unknown } | null,
 		/** Done's transition has a screen: Jira refuses it without a resolution. */
@@ -134,6 +135,21 @@ export async function fakeJira(page: Page) {
 		const body = method === 'GET' ? null : req.postDataJSON();
 		// no Jira at all: reads and writes alike
 		if (jira.offline) return route.abort('internetdisconnected');
+
+		const remote = path.match(/^api\/2\/issue\/([A-Z]+-\d+)\/remotelink(?:\/(\d+))?$/);
+		if (remote) {
+			const [, key, id] = remote;
+			const links = (jira.webLinks[key] ??= []);
+			if (method === 'GET') return json(route, links);
+			if (jira.refuse) return json(route, jira.refuse.body, jira.refuse.status);
+			const index = links.findIndex((l) => String(l.id) === id);
+			if (id && index === -1) return json(route, {}, 404);
+			jira.writes.push({ method, path, body });
+			if (method === 'DELETE') links.splice(index, 1);
+			else if (method === 'PUT') links[index].object = body.object;
+			else links.push({ id: 1 + Math.max(0, ...links.map((l) => l.id)), object: body.object });
+			return json(route, { id: id ?? links.at(-1)?.id });
+		}
 
 		if (path === 'api/3/mypreferences') {
 			const pins = jira.pinned[url.searchParams.get('key')!.split('.').at(-1)!];

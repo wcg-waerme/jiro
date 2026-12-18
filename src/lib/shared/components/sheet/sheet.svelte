@@ -30,6 +30,9 @@
 	$effect(() => {
 		if (!el || !scroller || !dock) return;
 		if (open && !el.open) {
+			// A keyboard shortcut can open a sheet during page navigation.
+			// The outgoing screenshot otherwise intercepts the first tap on the new dialog.
+			document.activeViewTransition?.skipTransition();
 			el.showModal();
 			scroller.scrollTop = dock.offsetHeight;
 			travel = 1;
@@ -273,9 +276,11 @@
 		margin-inline: auto;
 		outline: none;
 		translate: 0 0;
-		transition: translate 0.4s cubic-bezier(0.32, 0.72, 0, 1);
+		/* Keep controls in the viewport while opening. Revealing an offscreen control can otherwise
+		   move the snap scroller to its closed position before the first tap lands. */
+		transition: opacity 0.16s ease-out;
 		@starting-style {
-			translate: 0 100%;
+			opacity: 0;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

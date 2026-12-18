@@ -6,7 +6,7 @@
 	import type { Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
 	import type { Cat, Issue } from '#lib/shared/jira/api.ts';
 	import { kept, rem } from '#lib/shared/helpers/ui.ts';
-	import { IssueMark } from '#lib/modules/issue/components/issue-list/index.ts';
+	import { IssueBranch, IssueMark, SubgroupHeading } from '#lib/modules/issue/components/issue-list/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
@@ -55,6 +55,8 @@
 
 	const now = dayOf(today());
 	const rows = $derived.by(() => {
+		// In a hierarchy or subgroup the undated rows belong beside their siblings, even without a bar.
+		if (groups.some((g) => g.heads || g.depth)) return groups.filter((g) => g.issues.length);
 		const dated = groups.map((g) => ({ ...g, issues: g.issues.filter((i) => span(i)) })).filter((g) => g.issues.length);
 		const undated = groups.flatMap((g) => g.issues.filter((i) => !span(i)));
 		return undated.length ? [...dated, { id: NONE, label: 'No dates', issues: undated } as Group] : dated;
@@ -127,15 +129,21 @@
 					{#if !folded(g)}
 						{#each g.issues as i (i.key)}
 							{@const s = span(i)}
-							<button class="group/row flex h-9 w-full text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
+							{@const head = g.heads?.get(i.key)}
+							{@const depth = g.depth?.get(i.key)}
+							{#if head}
+								<div class="sticky left-0 z-[1] border-r bg-surface pl-3 {SIDE}"><SubgroupHeading {head} /></div>
+							{/if}
+							<button class="group/row flex h-9 w-full text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} data-depth={depth} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
 								<!-- opaque, so the bars scroll under it; its tint inside -->
 								<span class="sticky left-0 z-[1] shrink-0 border-r bg-surface {SIDE}">
 									<span class="flex h-full items-center gap-2 pr-3 pl-4 {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : ''}">
 										<!-- the list's row, as far as the column has room; a phone's has it for the title alone -->
 										<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />
 										{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 hover:bg-selected max-md:hidden" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
-										{#if has('key')}<span class="shrink-0 text-text-muted tabular-nums max-md:hidden">{i.key}</span>{/if}
+										{#if has('key')}<span class="max-w-20 shrink-0 truncate text-text-muted tabular-nums max-md:hidden">{i.key}</span>{/if}
 										<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>
+										{#if depth && i.parent}<IssueBranch {depth} parent={i.parent.key} />{/if}
 										{#if has('type')}<span class="grid shrink-0 place-items-center max-md:hidden"><JiraIcon url={i.typeIcon} title={i.type} /></span>{/if}
 										<span class="min-w-0 flex-1 truncate text-text {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
 										{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 hover:bg-selected max-md:hidden" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}

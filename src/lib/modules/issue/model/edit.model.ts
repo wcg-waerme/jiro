@@ -7,6 +7,8 @@ import { me } from '#lib/modules/session/model/session.model.ts';
 import { editable, editableOf, issues, mediaIdOf, open, path, put, sprintChange, sprintField, type Editable } from './issue.model.ts';
 import type { Group, Grouping } from './grouping.ts';
 import { queue, send } from './queue.model.ts';
+import { postRequestComment, requestAccess, sameSession, type RequestAudience } from './service-request.ts';
+import { restoreDraft } from './drafts.model.ts';
 import { sprints } from '#lib/modules/views/model/sprints.model.ts';
 
 /**
@@ -140,15 +142,20 @@ async function choice(key: string, field: string, name: string | null) {
 	return opt;
 }
 
-/**
- * A transition Jira won't make until its screen's fields are filled ("Done" wants a resolution): the page shows them as
- * a form and answers with their values as Jira takes them, or null when the user gives up.
- */
-export type Asking = { key: string; to: string; fields: Array<[string, Editable]>; answer: (fields: Record<string, unknown> | null) => void };
+type Message = { audience: RequestAudience; text: string };
+type Answer = { fields: Record<string, unknown>; message?: Message };
+export type Asking = {
+	key: string;
+	to: string;
+	fields: Array<[string, Editable]>;
+	missing: string[];
+	canReply: boolean;
+	answer: (fields: Record<string, unknown> | null, message?: Message) => void;
+};
 export const asking = atom<Asking | null>(null);
 // Only one form can be open. A bulk move owns its answers, including cancellations, across all four-worker rounds.
 // Standalone transitions can share an open form, but never an answer from an earlier action.
-type Answers = Map<string, Promise<Record<string, unknown> | null>>;
+type Answers = Map<string, Promise<Answer | null>>;
 type Move = { answers: Answers; cancelled: number };
 let asked = Promise.resolve();
 const waiting: Answers = new Map();
@@ -157,11 +164,17 @@ function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
 	const fields = [...a.fields].sort(([x], [y]) => x.localeCompare(y)).map(([id, f]) => [
 		id, f.name, f.schema, f.required, f.options?.map(({ id, name }) => [id, name]).sort(([x], [y]) => x.localeCompare(y))
 	]);
-	const same = JSON.stringify([project, target, a.to, fields]);
+	// One reply belongs to exactly one action, even when two tickets have identical screens.
+	const same = a.canReply ? crypto.randomUUID() : JSON.stringify([project, target, a.to, fields, a.missing]);
 	const answers = move?.answers ?? waiting;
 	const previous = answers.get(same);
 	if (previous) return previous;
-	const next = asked.then(() => new Promise<Record<string, unknown> | null>((answer) => asking.set({ ...a, answer: (v) => (asking.set(null), answer(v)) })));
+	const next = asked.then(() => new Promise<Answer | null>((resolve) => {
+		asking.set({ ...a, answer: (fields, message) => {
+			asking.set(null);
+			resolve(fields && { fields, message });
+		} });
+	}));
 	answers.set(same, next);
 	const done = () => {
 		if (!move) waiting.delete(same);
@@ -170,47 +183,107 @@ function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
 	return next;
 }
 
-/**
- * What Jira's refusal `e` of the transition wants filled: the fields of its screen the refusal names, and the required
- * ones the issue has empty, of those Jiro has a control for. None: the refusal is about something else.
- */
-async function wanted(key: string, t: Transition, e: unknown): Promise<Array<[string, Editable]>> {
-	if (!(e instanceof JiraError) || e.status !== 400) return [];
-	const named = e.fields;
-	const r = await api('GET', `${path(key)}/transitions?transitionId=${encodeURIComponent(t.id)}&expand=transitions.fields`).catch(() => null);
-	const i = issues.get()[key];
-	// a resolution is the transition's to set, whatever the issue had; a field Jiro shows itself (the title) is filled
-	const empty = (id: string) => id === 'resolution' || (id === 'assignee' ? !i.assignee : !(id in i) && !i.props?.[id]?.items.length);
-	return Object.entries<any>(r?.transitions?.[0]?.fields ?? {})
-		.map(([id, x]): [string, Editable] => [id, editableOf(x)])
-		.filter(([id, f]) => {
-			const kind = editor(f.schema);
-			return (id in named || (f.required && empty(id))) && kind && kind !== 'team' && kind !== 'sprint';
-		});
+// Keep populated fields unchanged unless explicitly replaced. Never submit an
+// unscoped comment through the Jira transition endpoint on a service request.
+async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
+	const r = await api('GET', `${path(issue.key)}/transitions?transitionId=${encodeURIComponent(t.id)}&expand=transitions.fields`).catch((e) => {
+		throw refusal ?? e;
+	});
+	const step = r?.transitions?.find((x: any) => x.id === t.id);
+	if (!step || step.isAvailable === false || (step.to?.id && step.to.id !== t.to.id) || ((step.hasScreen || t.hasScreen) && !step.fields))
+		throw refusal ?? new Error('Transition unavailable. Refresh the issue or open it in Jira.');
+	const fields: Asking['fields'] = [];
+	const missing: string[] = [];
+	const named = refusal?.fields ?? {};
+	const populated = (id: string) => {
+		if (id === 'resolution') return false;
+		if (id === 'duedate') return !!issue.due;
+		if (id === 'labels') return !!issue.labels?.length;
+		if (id === 'issuetype') return !!issue.type;
+		return !!issue.props?.[id]?.items.length || (Object.hasOwn(issue, id) && !!issue[id as keyof Issue]);
+	};
+	for (const [id, raw] of Object.entries<any>(step.fields ?? {})) {
+		const f = editableOf(raw);
+		f.required = Object.hasOwn(named, id) || (!!f.required && !populated(id));
+		if (refusal && !f.required) continue;
+		const kind = editor(f.schema);
+		const unsupported = id === 'comment' || (raw.operations && !raw.operations.includes('set'))
+			|| (f.schema.type !== 'datetime' && (!kind || kind === 'team' || kind === 'sprint'))
+			|| ((kind === 'option' || kind === 'options') && !f.options?.length);
+		if (unsupported) {
+			if (f.required) missing.push(f.name || id);
+		} else fields.push([id, f]);
+	}
+	return { fields, missing };
 }
 
-/**
- * Moves the issue to the transition's status at once, then tells Jira; Jira's refusal puts it back and throws. One that
- * wants the transition's screen filled is asked of the user (`asking`), and the move made again with the answer.
- */
+/** A known transition screen comes first. Some workflows only reveal validators on a 400. */
 export async function transition(key: string, t: Transition, fields?: Record<string, unknown>, move?: Move): Promise<void> {
 	const before = issues.get()[key];
+	const account = me.get();
+	const service = before.project?.type === 'service_desk';
+	const current = () => sameSession(account) && issues.get()[key]?.status.id === before.status.id;
 	const label = `Moving to ${t.to.name}`;
-	put({ ...before, status: t.to, transitions: undefined });
-	const forget = remember(key, label, { do: 'status', key, id: before.status.id, name: before.status.name });
-	try {
-		if (!(await send(key, 'POST', `${path(key)}/transitions`, { transition: { id: t.id }, ...(fields && { fields }) }, label))) return;
-	} catch (e) {
-		forget();
-		put(before);
-		const want = fields ? [] : await wanted(key, t, e);
-		if (!want.length) throw e;
-		const filled = await ask({ key, to: t.to.name, fields: want }, t.to.id, move);
-		if (filled) return transition(key, t, filled);
-		if (move) move.cancelled++;
-		return;
+	let message: Message | undefined;
+	async function prompt(refusal?: JiraError) {
+		const form = await screen(before, t, refusal);
+		const canReply = !!(service && !move && !form.missing.length && account && await requestAccess(before, account) === 'agent');
+		if (!current()) throw new Error('Issue or session changed. Refresh and try again.');
+		if (!form.fields.length && !form.missing.length) {
+			if (refusal) throw refusal;
+			if (!canReply) return true;
+		}
+		const answer = await ask({ key, to: t.to.name, ...form, canReply }, t.to.id, move);
+		if (!answer || form.missing.length) {
+			if (move) move.cancelled++;
+			return false;
+		}
+		fields = answer.fields;
+		if (canReply) message = answer.message;
+		return true;
 	}
-	await open(key, true);
+
+	const preflight = !fields && (service || t.hasScreen === true);
+	if (preflight && !await prompt()) return;
+	const restore = () => {
+		if (message && sameSession(account)) restoreDraft(account.site, account.user.id, `${key}:jsm:${message.audience}`, message.text);
+	};
+	for (;;) {
+		if (!current()) {
+			restore();
+			throw new Error('Issue or session changed. Refresh and try again.');
+		}
+		const snapshot = issues.get()[key];
+		put({ ...snapshot, status: t.to, transitions: undefined });
+		const forget = remember(key, label, { do: 'status', key, id: before.status.id, name: before.status.name });
+		try {
+			const url = `${path(key)}/transitions`;
+			const body = { transition: { id: t.id }, ...(fields && Object.keys(fields).length && { fields }) };
+			if (message) {
+				// No deferred status update followed by an early reply, or blind replay after a timeout.
+				if (queue.get().some((p) => p.key === key)) throw new Error('Wait for pending edits to sync before moving with a message.');
+				await api('POST', url, body);
+			} else if (!await send(key, 'POST', url, body, label)) return;
+			break;
+		} catch (e) {
+			forget();
+			const issue = issues.get()[key];
+			if (sameSession(account) && issue?.status.id === t.to.id) put({ ...issue, status: snapshot.status, transitions: snapshot.transitions });
+			restore();
+			if (fields || !sameSession(account) || !(e instanceof JiraError) || e.status !== 400) throw e;
+			if (!await prompt(e)) return;
+		}
+	}
+	if (message && account) {
+		try {
+			await postRequestComment(before, account, message.audience, message.text);
+		} catch (e) {
+			restore();
+			if (sameSession(account)) await open(key, true).catch(() => {});
+			throw new Error(`${key} moved. ${(e as Error).message} Check the request before resending.`);
+		}
+	}
+	if (sameSession(account)) await open(key, true);
 }
 
 /** The issue's transitions, fetched when it was never opened. */

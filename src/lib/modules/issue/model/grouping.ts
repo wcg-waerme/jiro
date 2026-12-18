@@ -1,81 +1,196 @@
 import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Sprint, type Status } from '#lib/shared/jira/api.ts';
 
-export type Column = { id: string; name: string; cat: Cat; statuses: string[]; issues: Issue[] };
-
-/**
- * A board's columns. With Jira's column config: its columns in its order, each holding the issues of its statuses
- * (issues in no column stay off the board, as in Jira). Without: one per status among `issues`, plus `extra` (where a
- * dragged card can go), To do → In progress → Done, in the order the statuses first appear.
- */
-export function columns(issues: Issue[], extra: Status[] = [], config?: BoardColumn[]): Column[] {
-	if (config) {
-		const known = new Map([...extra, ...issues.map((i) => i.status)].map((s) => [s.id, s.cat]));
-		return config.map((c, n) => ({
-			id: c.name,
-			name: c.name,
-			// a column's category from a status it holds, else its place: the first is To do, the last Done
-			cat: c.statuses.map((s) => known.get(s)).find(Boolean) ?? (n === 0 ? 'new' : n === config.length - 1 ? 'done' : 'indeterminate'),
-			statuses: c.statuses,
-			issues: issues.filter((i) => c.statuses.includes(i.status.id))
-		}));
-	}
-	const byId = new Map<string, Column>();
-	for (const s of [...issues.map((i) => i.status), ...extra]) if (!byId.has(s.id)) byId.set(s.id, { id: s.id, name: s.name, cat: s.cat, statuses: [s.id], issues: [] });
-	for (const i of issues) byId.get(i.status.id)!.issues.push(i);
-	const all = [...byId.values()];
-	return CATS.flatMap((cat) => all.filter((c) => c.cat === cat));
-}
-
-/** How a list groups its issues, and orders them within a group. */
-export type Grouping = 'cat' | 'status' | 'assignee' | 'type' | 'priority' | 'sprint' | 'none';
-/** A list's grouping until its Display says otherwise: by status, Done's folded (the list's own). */
+export const GROUPS = {
+	status: 'Status', cat: 'Status category', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', priority: 'Priority',
+	sprint: 'Sprint', project: 'Project', team: 'Team', parent: 'Parent', resolution: 'Resolution', none: 'No grouping'
+};
+export type Grouping = keyof typeof GROUPS;
+/** A view's grouping until its Display says otherwise: a Scrum board's list by sprint (its backlog), else by status. */
 export const GROUP: Grouping = 'status';
-/** A view's grouping until its Display says otherwise: a Scrum board's list by sprint (its backlog), else GROUP. */
 export const groupOf = (view: { board?: { type?: string } }): Grouping => (view.board?.type === 'scrum' ? 'sprint' : GROUP);
-export type Ordering = 'jira' | 'updated' | 'created' | 'key' | 'priority' | 'status' | 'assignee' | 'type' | 'summary';
-/** `sprint`: a sprint's group; grouped by sprint, the one without is the backlog. */
-export type Group = { id: string; label: string; cat?: Cat; sprint?: Sprint; issues: Issue[] };
+export const ORDERS = {
+	jira: 'As Jira orders', updated: 'Last updated', created: 'Created', start: 'Start date', due: 'Due date', resolved: 'Resolved',
+	key: 'Key', priority: 'Priority', status: 'Status', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', summary: 'Title',
+	project: 'Project', team: 'Team', parent: 'Parent', sprint: 'Sprint', resolution: 'Resolution'
+};
+export type Ordering = keyof typeof ORDERS;
+export type Direction = 'asc' | 'desc';
+export type Layout = { order?: Ordering; direction?: Direction; subgroup?: Grouping; boardSubgroup?: Grouping; hierarchy?: boolean };
 
-const num = (key: string) => Number(key.split('-').pop());
-const text = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
-// ponytail: Jira's default priority names, Cloud's and Server's; a scheme's own names go after them, by name
+/** Heads are keyed by the first issue so a partially rendered group, the keyboard and bulk selection all use one order. */
+type Rows = { issues: Issue[]; heads?: Map<string, { label: string; count: number }>; depth?: Map<string, number> };
+export type Column = Rows & { id: string; name: string; cat: Cat; statuses: string[] };
+/** `sprint`: a sprint's group. Its issues must remain together even when broken down further for display. */
+export type Group = Rows & { id: string; label: string; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
+
+const text = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+// ponytail: Jira's default priority names, Cloud's and Server's. A scheme's own names follow, by name.
 const PRIORITY = ['blocker', 'highest', 'critical', 'high', 'major', 'medium', 'minor', 'low', 'lowest', 'trivial'];
-const rank = (p: string | null) => (p == null ? 99 : PRIORITY.indexOf(p.toLowerCase()) + 1 || 50);
-const ORDER: Record<Exclude<Ordering, 'jira'>, (a: Issue, b: Issue) => number> = {
-	updated: (a, b) => b.updated.localeCompare(a.updated),
-	created: (a, b) => b.created.localeCompare(a.created),
-	key: (a, b) => a.project.key.localeCompare(b.project.key) || num(b.key) - num(a.key),
-	priority: (a, b) => rank(a.priority) - rank(b.priority) || text(a.priority ?? '', b.priority ?? ''),
-	status: (a, b) => CATS.indexOf(a.status.cat) - CATS.indexOf(b.status.cat) || text(a.status.name, b.status.name),
-	assignee: (a, b) => text(a.assignee?.name ?? '￿', b.assignee?.name ?? '￿'),
-	type: (a, b) => text(a.type, b.type),
-	summary: (a, b) => text(a.summary, b.summary)
+const value: Record<Exclude<Ordering, 'jira'>, (i: Issue) => string | number | undefined | null> = {
+	updated: (i) => Date.parse(i.updated),
+	created: (i) => Date.parse(i.created),
+	resolved: (i) => i.resolved && Date.parse(i.resolved),
+	start: (i) => i.start,
+	due: (i) => i.due,
+	key: (i) => i.key,
+	priority: (i) => i.priority && `${PRIORITY.indexOf(i.priority.toLowerCase()) + 1 || 50} ${i.priority}`,
+	status: (i) => `${CATS.indexOf(i.status.cat)} ${i.status.name}`,
+	assignee: (i) => i.assignee?.name,
+	reporter: (i) => i.reporter?.name,
+	type: (i) => i.type,
+	summary: (i) => i.summary,
+	project: (i) => i.project.name,
+	team: (i) => i.team,
+	parent: (i) => i.parent?.key,
+	sprint: (i) => i.sprint?.name,
+	resolution: (i) => i.resolution
 };
 
+export const defaultDirection = (order: Ordering): Direction => ['updated', 'created', 'resolved', 'key'].includes(order) ? 'desc' : 'asc';
+
+/** Only the rows within a bucket change direction. Keep ties in Jira order, missing values last either way. */
+function sorted(issues: Issue[], order: Ordering, direction = defaultDirection(order)) {
+	if (order === 'jira') return issues;
+	const get = value[order];
+	const sign = direction === 'asc' ? 1 : -1;
+	return issues.map((issue) => ({ issue, v: get(issue) })).sort(({ v: a }, { v: b }) => {
+		if (a == null || b == null) return Number(a == null) - Number(b == null);
+		return sign * (typeof a === 'number' && typeof b === 'number' ? a - b : text.compare(String(a), String(b)));
+	}).map(({ issue }) => issue);
+}
+
 /**
- * The issues in groups (in the order a group first appears; status categories To do → Done), each sorted by `order`.
- * Ties keep Jira's order. By sprint: `sprints` first (a board's, empty ones too), then any other an issue is in, then
- * the backlog.
+ * Use the parent relation, independent of issue type. An absent parent makes its child a root, never a request to add
+ * an issue outside the query. Break one edge per cycle, then walk iteratively even for a very deep hierarchy.
  */
-export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = []): Group[] {
-	const sorted = order === 'jira' ? issues : [...issues].sort(ORDER[order]);
-	if (by === 'none') return sorted.length ? [{ id: '*', label: 'All issues', issues: sorted }] : [];
+function nest(issues: Issue[], depth: Map<string, number>): Issue[] {
+	const keys = new Set(issues.map((i) => i.key));
+	const parent = new Map<string, string>();
+	for (const i of issues) if (i.parent && keys.has(i.parent.key)) parent.set(i.key, i.parent.key);
+	const visited = new Set<string>();
+	for (const i of issues) {
+		if (visited.has(i.key)) continue;
+		const path = new Set<string>();
+		let at: string | undefined = i.key;
+		while (at && !visited.has(at)) {
+			visited.add(at);
+			path.add(at);
+			at = parent.get(at);
+		}
+		if (at && path.has(at)) parent.delete(at);
+	}
+
+	const children = new Map<string | undefined, Issue[]>();
+	for (const i of issues) {
+		const p = parent.get(i.key);
+		if (!children.has(p)) children.set(p, []);
+		children.get(p)!.push(i);
+	}
+	const stack = (children.get(undefined) ?? []).reverse();
+	const rows: Issue[] = [];
+	while (stack.length) {
+		const i = stack.pop()!;
+		const p = parent.get(i.key);
+		depth.set(i.key, p ? depth.get(p)! + 1 : 0);
+		rows.push(i);
+		const kids = children.get(i.key);
+		if (kids) for (let n = kids.length - 1; n >= 0; n--) stack.push(kids[n]);
+	}
+	return rows;
+}
+
+function arrange(rows: Rows, subgroup?: Grouping, hierarchy?: boolean) {
+	if (hierarchy) rows.depth = new Map();
+	if (subgroup && subgroup !== 'none') {
+		const heads = rows.heads = new Map<string, { label: string; count: number }>();
+		rows.issues = buckets(rows.issues, subgroup, []).flatMap((g) => {
+			if (!g.issues.length) return [];
+			const issues = rows.depth ? nest(g.issues, rows.depth) : g.issues;
+			heads.set(issues[0].key, { label: g.label, count: issues.length });
+			return issues;
+		});
+	} else if (rows.depth) rows.issues = nest(rows.issues, rows.depth);
+}
+
+/**
+ * Keep Jira's configured columns in order (including empty ones). Statuses outside the board stay off it. Without a
+ * config, one column per status in the issues or a dragged card's targets, ordered by status category.
+ */
+export function columns(issues: Issue[], extra: Status[] = [], config?: BoardColumn[], layout: Layout = {}): Column[] {
+	const cols: Column[] = [];
+	const byStatus = new Map<string, Column>();
+	const statuses = [...issues.map((i) => i.status), ...extra];
+	if (config) {
+		const known = new Map(statuses.map((s) => [s.id, s.cat]));
+		for (const [n, c] of config.entries()) {
+			// Names need not be unique. A repeated status belongs only to its first column.
+			const mapped = c.statuses.filter((s) => !byStatus.has(s));
+			const col: Column = {
+				id: `column-${n}`,
+				name: c.name,
+				cat: mapped.map((s) => known.get(s)).find(Boolean) ?? (n === 0 ? 'new' : n === config.length - 1 ? 'done' : 'indeterminate'),
+				statuses: mapped,
+				issues: []
+			};
+			cols.push(col);
+			for (const id of col.statuses) byStatus.set(id, col);
+		}
+	} else {
+		for (const s of statuses) if (!byStatus.has(s.id)) byStatus.set(s.id, { id: s.id, name: s.name, cat: s.cat, statuses: [s.id], issues: [] });
+		for (const cat of CATS) for (const col of byStatus.values()) if (col.cat === cat) cols.push(col);
+	}
+	for (const i of issues) byStatus.get(i.status.id)?.issues.push(i);
+	for (const c of cols) {
+		c.issues = sorted(c.issues, layout.order ?? 'jira', layout.direction);
+		arrange(c, layout.boardSubgroup, layout.hierarchy);
+	}
+	return cols;
+}
+
+/** Never send manual rank changes when the order shown is reconstructed from other fields. */
+export const canRank = (l: Layout) => (!l.order || l.order === 'jira') && (!l.boardSubgroup || l.boardSubgroup === 'none') && !l.hierarchy;
+
+/** Group order follows Jira. Keep every sprint, including empty ones, then the backlog. */
+function buckets(issues: Issue[], by: Grouping, sprints: Sprint[]): Group[] {
+	if (by === 'none') return issues.length ? [{ id: '*', label: 'All issues', issues }] : [];
 	if (by === 'sprint') {
 		const byId = new Map<number, Group>();
-		for (const s of [...sprints, ...sorted.flatMap((i) => i.sprint ?? [])]) if (!byId.has(s.id)) byId.set(s.id, { id: `s-${s.id}`, label: s.name, sprint: s, issues: [] });
+		for (const s of [...sprints, ...issues.flatMap((i) => i.sprint ?? [])]) if (!byId.has(s.id)) byId.set(s.id, { id: `s-${s.id}`, label: s.name, sprint: s, issues: [] });
 		const backlog: Group = { id: 'backlog', label: 'Backlog', issues: [] };
-		for (const i of sorted) (i.sprint ? byId.get(i.sprint.id)! : backlog).issues.push(i);
+		for (const i of issues) (i.sprint ? byId.get(i.sprint.id)! : backlog).issues.push(i);
 		return [...byId.values(), backlog];
 	}
-	if (by === 'cat') return CATS.map((cat) => ({ id: cat, label: CAT_LABEL[cat], cat, issues: sorted.filter((i) => i.status.cat === cat) })).filter((g) => g.issues.length);
-	const of = (i: Issue): [string, string, Cat?] =>
-		by === 'status' ? [i.status.id, i.status.name, i.status.cat] : by === 'assignee' ? [i.assignee?.id ?? '-', i.assignee?.name ?? 'Unassigned'] : by === 'type' ? [i.type, i.type || 'No type'] : [i.priority ?? '-', i.priority ?? 'No priority'];
+	if (by === 'cat') return CATS.map((cat) => ({ id: cat, label: CAT_LABEL[cat], cat, issues: issues.filter((i) => i.status.cat === cat) })).filter((g) => g.issues.length);
+	const of = (i: Issue): [string, string, Cat?] => {
+		switch (by) {
+			case 'status': return [i.status.id, i.status.name, i.status.cat];
+			case 'assignee': return [i.assignee?.id ?? '-', i.assignee?.name ?? 'Unassigned'];
+			case 'type': return [i.type, i.type || 'No type'];
+			case 'priority': return [i.priority ?? '-', i.priority ?? 'No priority'];
+			case 'project': return [i.project.key, i.project.name || i.project.key];
+			case 'team': return [i.team ?? '-', i.team ?? 'No team'];
+			case 'reporter': return [i.reporter?.id ?? '-', i.reporter?.name ?? 'No reporter'];
+			case 'parent': return [i.parent?.key ?? '-', i.parent ? `${i.parent.key} ${i.parent.summary}`.trim() : 'No parent'];
+			case 'resolution': return [i.resolution ?? '-', i.resolution ?? 'Unresolved'];
+		}
+	};
 	const byId = new Map<string, Group>();
-	for (const i of sorted) {
+	const readOnly = ['project', 'team', 'reporter', 'parent', 'resolution'].includes(by);
+	for (const i of issues) {
 		const [id, label, cat] = of(i);
-		if (!byId.has(id)) byId.set(id, { id, label, cat, issues: [] });
+		if (!byId.has(id)) byId.set(id, { id, label, cat, issues: [], readOnly });
 		byId.get(id)!.issues.push(i);
 	}
 	const all = [...byId.values()];
 	return by === 'status' ? CATS.flatMap((c) => all.filter((g) => g.cat === c)) : all;
+}
+
+/** Each issue stays in its own group and subgroup. Siblings keep the selected order. */
+export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = [], layout: Layout = {}): Group[] {
+	const all = buckets(issues, by, sprints);
+	for (const g of all) {
+		g.issues = sorted(g.issues, order, layout.direction);
+		arrange(g, by !== 'none' && by !== layout.subgroup ? layout.subgroup : undefined, layout.hierarchy);
+	}
+	return all;
 }
