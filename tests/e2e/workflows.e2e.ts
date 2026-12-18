@@ -335,3 +335,34 @@ test('a second comment refused while sending the first returns to the composer',
 	await expect(reply).toHaveText('Refused');
 	expect(jira.issues[1].fields.comment.comments).toHaveLength(1);
 });
+
+test('the first refusal survives the handoff of the second message in a reopened composer', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const waiting = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	await page.route('**/issue/DEMO-2/comment', async (route) => {
+		waiting.resolve();
+		await release.promise;
+		await route.fulfill({ status: 403, json: { errorMessages: ['First one denied'] } });
+	}, { times: 1 });
+	await signIn(page);
+	const row = page.locator('main [data-key="DEMO-2"]');
+	await row.click();
+	const reply = page.locator('aside form .tiptap');
+	await reply.fill('First text');
+	await reply.press('ControlOrMeta+Enter');
+	await waiting.promise;
+	await expect(reply).toHaveText('');
+	await reply.fill('Second text');
+	await reply.press('ControlOrMeta+Enter');
+	await expect(page.locator('aside form[aria-busy=true]')).toBeVisible();
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	await row.click();
+	await expect(reply).toHaveText('Second text');
+	release.resolve();
+	await expect.poll(() => jira.issues[1].fields.comment.comments.length).toBe(1);
+	await expect(reply).toHaveText('First text');
+	await page.reload();
+	await expect(reply).toHaveText('First text');
+	await expect(page.locator('aside article')).toContainText('Second text');
+});

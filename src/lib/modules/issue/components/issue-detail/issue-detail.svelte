@@ -46,7 +46,7 @@
 	import { arrange, change, editor, quiet, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { wiki } from '#lib/shared/jira/wiki.ts';
 	import { dur, rest, secs, type Attachment, type Change, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
-	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
+	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, beginDraft, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, day, rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import { CreateIssue } from '#lib/modules/issue/components/create-issue/index.ts';
@@ -256,12 +256,12 @@
 				return toAdf(current) ? $state.snapshot(current) : undefined;
 			},
 			replace(value) {
-				if (typeof value === 'string') {
-					draft = value;
+				if (!rich || typeof value === 'string') {
+					draft = typeof value === 'string' ? value : '';
 					return;
 				}
 				const focused = reply?.contains(document.activeElement);
-				back = value;
+				back = value ?? { type: 'doc', content: [{ type: 'paragraph' }] };
 				doc = value;
 				sent++;
 				if (focused) tick().then(focusReply);
@@ -276,20 +276,17 @@
 		const key = issue.key;
 		const lost = rich && doc ? $state.snapshot(doc) : draft;
 		// A second submission can be waiting for another tab. Keep its draft until the queue has it.
+		const finish = account && beginDraft(account.site, account.user.id, key, lost);
+		if (!finish) return;
 		preparing = true;
 		let handedOff = false;
 		comment(key, body, () => {
 			handedOff = true;
 			preparing = false;
-			const current = draftsFor(account?.site, account?.user.id);
-			// A newly opened composer may already have a different draft.
-			if (JSON.stringify(current?.get()[key]) === JSON.stringify(lost)) current?.setKey(key, undefined);
-			draft = '';
-			back = { type: 'doc', content: [{ type: 'paragraph' }] };
-			doc = undefined;
-			sent++;
+			finish(true);
 		}).catch((e) => {
 			preparing = false;
+			finish(false);
 			if (handedOff && account && me.get()?.user.id === account.user.id && me.get()?.site === account.site)
 				restoreDraft(account.site, account.user.id, key, lost);
 			onerror(e);

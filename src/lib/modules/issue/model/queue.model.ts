@@ -53,7 +53,7 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
 		queue.set(queue.get().filter((entry) => entry !== write));
 		throw e;
 	}
-	if (!sameSession(session) || !queue.get().includes(write)) return false;
+	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
 	queued?.();
 	try {
 		await api(write.method, write.path, write.body, { keepalive: true });
