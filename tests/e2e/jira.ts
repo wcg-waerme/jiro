@@ -196,6 +196,7 @@ export async function fakeJira(page: Page) {
 			} else if (method === 'PUT' && i) {
 				const f = body.fields ?? {};
 				if ('summary' in f) i.fields.summary = f.summary;
+				if ('description' in f) i.fields.description = f.description;
 				if ('assignee' in f) i.fields.assignee = f.assignee && (f.assignee.accountId === 'ann' ? ANN : ME);
 				if ('priority' in f) i.fields.priority = PRIORITY.find((p) => p.id === f.priority.id)!;
 				if ('labels' in f) i.fields.labels = f.labels;

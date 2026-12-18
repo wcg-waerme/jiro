@@ -1,5 +1,6 @@
 // What a view shows, per view and remembered in this browser: whose issues and which statuses, types and labels
 // (Filter), and list or board, grouping, order and the properties a row shows (Display).
+import { MediaQuery } from 'svelte/reactivity';
 import type { WritableAtom } from 'nanostores';
 import { and, type Issue } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
@@ -29,12 +30,13 @@ export const choose = (view: string, ids: string[]) => save(chosenPeople, view, 
 export const setFacets = (view: string, facets: string[]) => save(chosenFacets, view, facets);
 export const setDisplay = (view: string, d: Display) => save(displays, view, { ...displays.get()[view], ...d });
 
-/** The properties a display shows: its own choice, else all but the type and the status's name (its icon says it),
- *  and on a phone the key too: the title needs the room. Plus `mrs`, when on. */
-// ponytail: the phone is checked when the display is read, not on a width change; a reactive media store if that matters
+// a phone's width, followed: a page reading shownProps in a $derived changes with it
+const narrow = new MediaQuery('(max-width: 767px)');
+
+// Narrow rows put the key above the title. Explicit Display choices still win.
 export const shownProps = (d: Display): string[] => {
-	const phone = globalThis.matchMedia?.('(max-width: 767px)').matches;
-	const props = d.show ?? PROPS.filter((p) => p !== 'type' && p !== 'status' && !(phone && p === 'key'));
+	const phone = narrow.current;
+	const props = d.show ?? PROPS.filter((p) => p !== 'type' && p !== 'status');
 	return (d.mrs ?? !phone) ? [...props, 'mrs'] : props;
 };
 
