@@ -16,7 +16,7 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import MessageSquare from '@lucide/svelte/icons/message-square';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
@@ -46,7 +46,7 @@
 	import { arrange, change, editor, quiet, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { wiki } from '#lib/shared/jira/wiki.ts';
 	import { dur, rest, secs, type Attachment, type Change, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
-	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
+	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, day, rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import { CreateIssue } from '#lib/modules/issue/components/create-issue/index.ts';
@@ -247,24 +247,51 @@
 	// Remount empty as soon as the optimistic pending comment appears.
 	let sent = $state(0);
 	let replyUploads = $state(0);
+	if (account) {
+		const key = untrack(() => issue.key);
+		onDestroy(registerComposer(account.site, account.user.id, key, {
+			read() {
+				if (!rich) return draft;
+				const current = doc ?? back;
+				return toAdf(current) ? $state.snapshot(current) : undefined;
+			},
+			replace(value) {
+				if (typeof value === 'string') {
+					draft = value;
+					return;
+				}
+				const focused = reply?.contains(document.activeElement);
+				back = value;
+				doc = value;
+				sent++;
+				if (focused) tick().then(focusReply);
+			}
+		}));
+	}
+	let preparing = $state(false);
 	function send() {
-		if (replyUploads) return;
+		if (replyUploads || preparing) return;
 		const body: Rich = rich ? (doc ? toAdf(doc) : null) : draft.trim();
 		if (!body) return;
-		const kept = { draft, doc, key: issue.key };
-		draft = '';
-		back = { type: 'doc', content: [{ type: 'paragraph' }] };
-		sent++;
-		comment(kept.key, body).catch((e) => {
-			// The user may already be on another issue. Restore against the original draft, including newer text.
-			const next = drafts?.get()[kept.key];
-			if (kept.doc) {
-				const tail = typeof next === 'object' ? next.content ?? [] : [];
-				back = { ...kept.doc, content: [...(kept.doc.content ?? []), ...tail] };
-			} else draft = [kept.draft, typeof next === 'string' && next].filter(Boolean).join('\n');
-			if (me.get()?.user.id === account?.user.id && me.get()?.site === account?.site)
-				drafts?.setKey(kept.key, kept.doc ? $state.snapshot(back) : draft);
+		const key = issue.key;
+		const lost = rich && doc ? $state.snapshot(doc) : draft;
+		// A second submission can be waiting for another tab. Keep its draft until the queue has it.
+		preparing = true;
+		let handedOff = false;
+		comment(key, body, () => {
+			handedOff = true;
+			preparing = false;
+			const current = draftsFor(account?.site, account?.user.id);
+			// A newly opened composer may already have a different draft.
+			if (JSON.stringify(current?.get()[key]) === JSON.stringify(lost)) current?.setKey(key, undefined);
+			draft = '';
+			back = { type: 'doc', content: [{ type: 'paragraph' }] };
+			doc = undefined;
 			sent++;
+		}).catch((e) => {
+			preparing = false;
+			if (handedOff && account && me.get()?.user.id === account.user.id && me.get()?.site === account.site)
+				restoreDraft(account.site, account.user.id, key, lost);
 			onerror(e);
 		});
 	}
@@ -974,7 +1001,7 @@
 {/snippet}
 
 {#snippet composer()}
-				<form bind:this={reply} class:order-last={!$newest} class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
+				<form bind:this={reply} inert={preparing} aria-busy={preparing} class:order-last={!$newest} class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
 					{#if rich}
 						{#key sent}
 							<Editor class="min-h-12 px-1" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} />
@@ -987,7 +1014,7 @@
 							onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), send())}
 						></textarea>
 					{/if}
-					<button class="h-control self-end rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={!!replyUploads || (rich ? !(doc && toAdf(doc)) : !draft.trim())}>Comment</button>
+					<button class="h-control self-end rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={preparing || !!replyUploads || (rich ? !(doc && toAdf(doc)) : !draft.trim())}>Comment</button>
 				</form>
 {/snippet}
 

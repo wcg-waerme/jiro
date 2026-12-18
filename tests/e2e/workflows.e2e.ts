@@ -256,3 +256,82 @@ test('reload during an unacknowledged first POST verifies the submission before 
 	await expect(reply).toHaveText('');
 	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(1);
 });
+
+test('a late refusal reaches the reopened editor and survives the next keystroke', async ({ page }) => {
+	await fakeJira(page);
+	const waiting = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	await page.route('**/issue/DEMO-2/comment', async (route) => {
+		waiting.resolve();
+		await release.promise;
+		await route.fulfill({ status: 403, json: { errorMessages: ['Comment denied'] } });
+	});
+	await signIn(page);
+	const row = page.locator('main [data-key="DEMO-2"]');
+	await row.click();
+	const reply = page.locator('aside form .tiptap');
+	await reply.fill('Original draft');
+	await reply.press('ControlOrMeta+Enter');
+	await waiting.promise;
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	await row.click();
+	await reply.fill('Second thought');
+	release.resolve();
+	await expect(reply).toContainText('Original draft');
+	await expect(reply).toContainText('Second thought');
+	await reply.click();
+	await reply.press('ControlOrMeta+End');
+	await page.keyboard.type('!');
+	await page.reload();
+	await expect(reply).toContainText('Original draft');
+	await expect(reply).toContainText('Second thought');
+	await expect(reply).toContainText('!');
+});
+
+test('one tab keeps another tab’s offline comment when posting its own', async ({ page, context }) => {
+	const first = await fakeJira(page);
+	await signIn(page);
+	const second = await context.newPage();
+	const live = await fakeJira(second);
+	await second.goto('/');
+	await second.locator('main [data-key="DEMO-2"]').click();
+	await second.locator('aside form .tiptap').waitFor();
+	await page.locator('main [data-key="DEMO-1"]').click();
+	const reply = page.locator('aside form .tiptap');
+	await reply.fill('Written offline');
+	first.offline = true;
+	await reply.press('ControlOrMeta+Enter');
+	await expect(page.locator('aside article').filter({ hasText: 'Written offline' })).toBeVisible();
+	await expect(reply).toHaveText('');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	await expect(page.getByRole('button', { name: '1 unsent' })).toBeVisible();
+	await page.close();
+	const next = second.locator('aside form .tiptap');
+	await next.fill('New message');
+	await next.press('ControlOrMeta+Enter');
+	await expect.poll(() => live.writes.filter((w) => w.path.endsWith('/comment')).map((w) => w.body.body.content[0].content[0].text)).toEqual(['Written offline', 'New message']);
+});
+
+test('a second comment refused while sending the first returns to the composer', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const release = Promise.withResolvers<void>();
+	jira.holdCommentResponse = release.promise;
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const reply = page.locator('aside form .tiptap');
+	await reply.fill('Accepted');
+	await reply.press('ControlOrMeta+Enter');
+	await expect.poll(() => jira.issues[1].fields.comment.comments.length).toBe(1);
+	await expect(reply).toHaveText('');
+	await reply.fill('Refused');
+	await reply.press('ControlOrMeta+Enter');
+	await expect(page.locator('aside form[aria-busy=true]')).toBeVisible();
+	await expect(reply).toHaveText('Refused');
+	jira.refuse = { status: 403, body: { errorMessages: ['Denied'] } };
+	release.resolve();
+	await expect(page.getByText('Denied', { exact: false })).toBeVisible();
+	await expect(reply).toHaveText('Refused');
+	await page.reload();
+	await expect(reply).toHaveText('Refused');
+	expect(jira.issues[1].fields.comment.comments).toHaveLength(1);
+});

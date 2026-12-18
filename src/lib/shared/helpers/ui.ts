@@ -80,11 +80,11 @@ export type Box = { left: number; top: number; right: number; bottom: number };
  * A phone's keyboard is neither: it changes only the window's height, and iOS scrolls the document (which never scrolls
  * here otherwise) to the field.
  */
-export function dismissOn(inside: () => Array<Element | null | undefined>, onclose: () => void): () => void {
+export function dismissOn(inside: () => Array<Element | null | undefined>, onclose: () => void, onscroll = onclose): () => void {
 	const outside = (e: Event) => e.target !== document && !inside().some((el) => el?.contains(e.target as Node)) && onclose();
 	const width = innerWidth;
 	const resize = () => innerWidth !== width && onclose();
-	const scroll = (e: Event) => e.target !== document && inside().some((el) => el && (e.target as Node).contains(el)) && onclose();
+	const scroll = (e: Event) => e.target !== document && inside().some((el) => el && (e.target as Node).contains(el)) && onscroll();
 	addEventListener('pointerdown', outside, true);
 	addEventListener('scroll', scroll, true);
 	addEventListener('resize', resize);

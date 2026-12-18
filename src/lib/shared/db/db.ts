@@ -89,6 +89,18 @@ export async function everySite<T>(key: string): Promise<T[]> {
 	const rows = sql ? await sql.select<{ value: string }>`SELECT value FROM kv WHERE key = ${key}`.catch(() => []) : [];
 	return rows.map((r) => JSON.parse(r.value));
 }
+// The caller holds the cross-tab queue lock. A failed read must never be treated as an empty queue.
+export async function writeQueue(entries: unknown[]) {
+	const sql = await database();
+	if (sql) await sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, 'queue', ${JSON.stringify(entries)})`;
+}
+
+export async function readQueue<T>(): Promise<T[] | undefined> {
+	const sql = await database();
+	if (!sql) return;
+	const [row] = await sql.select<{ value: string }>`SELECT value FROM kv WHERE site = ${site} AND key = 'queue'`;
+	return row ? JSON.parse(row.value) : [];
+}
 export const set = (key: string, value: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`);
 export const putIssues = (issues: Array<{ key: string }>) => run((sql) => upsert(sql, issues));
 export const dropIssues = (keys: string[]) => run((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);

@@ -120,6 +120,18 @@ test('sprint moves work from the keyboard menu and the bulk toolbar without drag
 	await expect.poll(() => jira.writes.filter((w) => w.path === 'agile/1.0/sprint/2/issue').flatMap((w) => w.body.issues).sort()).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-4']);
 });
 
+test('detail navigation includes unrendered list rows but skips folded groups', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const [open, , , , done] = jira.issues;
+	jira.issues = [open, done];
+	for (let n = 6; n <= 254; n++) jira.issues.push({ ...open, key: 'DEMO-' + n, id: String(1000 + n) });
+	await signIn(page);
+	await expect(page.getByRole('button', { name: /^Open 250/ })).toBeVisible();
+	await expect(row(page, 254)).toHaveCount(0);
+	await row(page, 1).click();
+	await expect(page.getByText('1 / 250', { exact: true })).toBeVisible();
+});
+
 test('back to a long list restores scroll, focus and marks', async ({ page }) => {
 	const jira = await fakeJira(page);
 	for (let n = 6; n <= 60; n++) jira.issues.push({ ...structuredClone(jira.issues[0]), key: `DEMO-${n}`, id: String(1000 + n) });

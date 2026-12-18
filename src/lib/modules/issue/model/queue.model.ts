@@ -1,5 +1,7 @@
 // Pending writes, kept in order per issue until Jira answers.
 import { atom } from 'nanostores';
+import { toPm, type Adf } from '#lib/shared/jira/adf.ts';
+import { restoreDraft } from './drafts.model.ts';
 import * as db from '#lib/shared/db/db.ts';
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
 import { fail, me, unreachable } from '#lib/modules/session/model/session.model.ts';
@@ -23,17 +25,36 @@ function sameSession(session: Me | null): session is Me {
 	return !!session && now?.site === session.site && now.user.id === session.user.id && now.sessionId === session.sessionId;
 }
 
+// The PWA and another tab can share the same SQLite queue. Always reload it under the same
+// account lock before replacing it, including on the very first direct comment submission.
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+	const account = me.get();
+	if (!account || typeof window === 'undefined' || !navigator.locks) return fn();
+	const owner = JSON.stringify([account.site, account.user.id]);
+	return navigator.locks.request(`jiro:queue:${owner}`, async () => {
+		const pending = await db.readQueue<Pending>();
+		if (pending && sameSession(account)) queue.set(pending);
+		return fn();
+	});
+}
+
 async function remove(write: Pending) {
 	if (!queue.get().includes(write)) return;
 	queue.set(queue.get().filter((entry) => entry !== write));
-	await db.set('queue', queue.get());
+	await db.writeQueue(queue.get());
 }
 
 // Record the first attempt before it can reach Jira. Replays wait for this
 // request while the page is alive, and verify its marker after a reload.
-async function postComment(write: Pending, session: Me | null): Promise<boolean> {
-	await db.set('queue', queue.get());
+async function postComment(write: Pending, session: Me | null, queued?: () => void): Promise<boolean> {
+	try {
+		await db.writeQueue(queue.get());
+	} catch (e) {
+		queue.set(queue.get().filter((entry) => entry !== write));
+		throw e;
+	}
 	if (!sameSession(session) || !queue.get().includes(write)) return false;
+	queued?.();
 	try {
 		await api(write.method, write.path, write.body, { keepalive: true });
 	} catch (e) {
@@ -53,7 +74,7 @@ async function postComment(write: Pending, session: Me | null): Promise<boolean>
  * One write. Jira's refusal throws (the caller puts its optimistic change back); no answer queues it and keeps the
  * change, to send when Jira answers again. True when Jira has it now.
  */
-export async function send(key: string, method: string, path: string, body: unknown, label: string): Promise<boolean> {
+export async function send(key: string, method: string, path: string, body: unknown, label: string, queued?: () => void): Promise<boolean> {
 	// One id per press of Send. Capture what was already there before the first POST,
 	// never on replay: after a reload the cached comments might include this submission.
 	let submission: Submission | undefined;
@@ -62,37 +83,48 @@ export async function send(key: string, method: string, path: string, body: unkn
 		submission = { id: crypto.randomUUID(), author: me.get()!.user.id, known, attempted: false };
 		body = { ...(body as object), properties: [{ key: MARKER, value: { id: submission.id } }] };
 	}
-	// behind the writes already waiting, so they reach Jira in the order they were made
-	if (!queue.get().length && !posting) {
-		if (submission) {
-			submission.attempted = true;
-			const session = me.get();
-			const write = { key, method, path, body, label, submission };
-			queue.set([write]);
-			posting = postComment(write, session).finally(() => {
-				posting = undefined;
-				if (queue.get().length && sameSession(session)) flush();
-			});
-			return posting;
-		}
+	const session = me.get();
+	// Independent online edits may run concurrently. Only queue changes need serialization.
+	const direct = !submission && !queue.get().length && !posting;
+	const attempt = async () => {
 		try {
-			// A queued replay must not outlive the page that removes it from storage.
 			await api(method, path, body, { keepalive: method === 'POST' && path.endsWith('/comment') });
 			return true;
 		} catch (e) {
 			if (!unreachable(e)) throw e;
+			return false;
 		}
-	}
-	queue.set([...queue.get(), { key, method, path, body, label, ...(submission && { submission }) }]);
-	await db.set('queue', queue.get());
-	flush();
-	return false;
+	};
+	if (direct && await attempt()) return true;
+	return serialized(async () => {
+		if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+		const write = { key, method, path, body, label, ...(submission && { submission }) };
+		if (!queue.get().length && !posting) {
+			if (submission) {
+				submission.attempted = true;
+				queue.set([write]);
+				posting = postComment(write, session, queued).finally(() => {
+					posting = undefined;
+					if (queue.get().length && sameSession(session)) flush();
+				});
+				return posting;
+			}
+			// A comment completed while this edit waited. Keep the edit's own error path.
+			if (!direct && await attempt()) return true;
+		}
+		const pending = [...queue.get(), write];
+		await db.writeQueue(pending);
+		queue.set(pending);
+		queued?.();
+		if (!direct) flush();
+		return false;
+	});
 }
 
 let flushing: Promise<void> | undefined;
 
 /** Retry in order per issue, one run at a time. Stop on outages and expired sessions. */
-export const flush = (): Promise<void> => (flushing ??= drain().finally(() => (flushing = undefined)));
+export const flush = (): Promise<void> => (flushing ??= serialized(drain).finally(() => (flushing = undefined)));
 
 // Only after a lost response. Jira returns newest first. Check properties only
 // on new comments from this account, even if a busy issue needs several pages.
@@ -172,7 +204,7 @@ async function drain() {
 				const attempted = { ...w, submission: { ...submission, attempted: true } };
 				queue.set(queue.get().map((entry) => entry === w ? attempted : entry));
 				w = attempted;
-				await db.set('queue', queue.get());
+				await db.writeQueue(queue.get());
 			}
 			if (!sameSession(session) || !queue.get().includes(w)) break;
 			try {
@@ -182,6 +214,10 @@ async function drain() {
 				if (e instanceof JiraError && e.status === 401) {
 					if (sameSession(session)) fail(e);
 					break;
+				}
+				if (sameSession(session) && w.method === 'POST' && w.path.endsWith('/comment')) {
+					const body = (w.body as { body?: string | Adf }).body;
+					if (body) restoreDraft(session.site, session.user.id, w.key, typeof body === 'string' ? body : toPm(body, issues.get()[w.key]?.attachments));
 				}
 				notice.set(`${w.label} (${w.key}) was refused: ${(e as Error).message}`);
 			}

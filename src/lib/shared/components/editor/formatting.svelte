@@ -116,6 +116,13 @@
 		if (!editor.isDestroyed) editor.commands.focus();
 	}
 
+	function followCaret() {
+		if (!panel || editor.isDestroyed) return;
+		const anchor = editor.view.coordsAtPos(editor.state.selection.from);
+		if (anchor.bottom < 0 || anchor.top > innerHeight) panel = undefined;
+		else panel = { ...panel, anchor };
+	}
+
 	function open(anchor: Box, field?: Field) {
 		selection = undefined;
 		slash = undefined;
@@ -239,7 +246,7 @@
 		{@render choices()}
 	</Popup>
 {:else if panel}
-	<Popover anchor={panel.anchor} label={field ?? 'Formatting commands'} class="w-64" onclose={() => panel = undefined}>
+	<Popover anchor={panel.anchor} label={field ?? 'Formatting commands'} class="w-64" onanchorscroll={followCaret} onclose={() => panel = undefined}>
 		{#key field}
 			<!-- Escape belongs to the whole picker, including its buttons and selects, before the outer draft form. -->
 			<div class="flex flex-col gap-2 p-2" onkeydowncapture={(e) => { if (e.key === 'Escape') navigate(e); }}>

@@ -68,9 +68,13 @@ export async function completeSprint(board: number, s: Sprint, open: string[], t
 	}
 	// the done ones leave the backlog with it; the sync that follows has their new `updated`
 	const all = { ...issues.get() };
-	for (const i of Object.values(all)) if (i.sprint?.id === s.id) all[i.key] = { ...i, ...sprintChange(i, confirmed.has(i.key) ? to : null) };
+	const changed = Object.values(all).filter((i) => i.sprint?.id === s.id);
+	for (const i of changed) {
+		// Closed sprint names stay in the detail history of completed issues.
+		all[i.key] = { ...i, ...(confirmed.has(i.key) ? sprintChange(i, to) : { sprint: null }) };
+	}
 	issues.set(all);
-	await db.putIssues(Object.values(all).filter((i) => confirmed.has(i.key)));
+	await db.putIssues(changed.map((i) => all[i.key]));
 	await boardSprints(board);
 }
 

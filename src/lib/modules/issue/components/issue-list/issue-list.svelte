@@ -71,6 +71,10 @@
 	let collapsed = $state<Record<string, boolean>>({});
 	// If a bulk change moves a marked issue into a collapsed group, keep the target visible.
 	const folded = (g: Group) => (collapsed[g.id] ?? (g.cat === 'done' && !g.issues.some((i) => i.key === selected))) && !g.issues.some((i) => checked.has(i.key));
+	/** Detail navigation needs the folded groups even beyond the current rendering limit. */
+	export function foldedGroups() {
+		return new Set(groups.filter(folded).map((g) => g.id));
+	}
 	const has = (p: string) => show.includes(p);
 	// the key column as wide as the longest key, so the status icons line up without a gap after DEMO-1
 	const keyWidth = $derived(Math.max(0, ...groups.flatMap((g) => g.issues.map((i) => i.key.length))) + 1);

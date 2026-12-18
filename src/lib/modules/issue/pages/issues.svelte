@@ -134,12 +134,18 @@
 	const groups = $derived(mode !== 'board' ? group(shown, grouping, display.order ?? 'jira', boardSprints) : []);
 	// the rows in the order on screen: J/K step through them
 	const ordered = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns).flatMap((c) => c.issues));
-	// A timeline reorders undated issues. Keep that order and omit folded rows while reading the details.
-	let visibleKeys = $state.raw<string[] | null>(null);
+	// Lists render in chunks. Keep their folded groups and let the order grow as more issues load.
+	// Only the timeline renders all its expanded rows, with undated issues moved to the end.
+	let list = $state<ReturnType<typeof IssueList>>();
+	let foldedGroups = $state.raw<Set<string> | null>(null);
+	let timelineKeys = $state.raw<string[] | null>(null);
 	const order = $derived.by(() => {
-		if (!key || !visibleKeys) return ordered;
+		if (!key) return ordered;
+		const hidden = foldedGroups;
+		if (hidden?.size) return groups.flatMap((g) => hidden.has(g.id) ? [] : g.issues);
+		if (!timelineKeys) return ordered;
 		const byKey = new Map(ordered.map((i) => [i.key, i]));
-		return visibleKeys.flatMap((k) => byKey.get(k) ?? []);
+		return timelineKeys.flatMap((k) => byKey.get(k) ?? []);
 	});
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
 	const clearFilter = () => (choose(view.id, []), setFacets(view.id, []));
@@ -270,7 +276,7 @@
 		clearMarks();
 		cursor = hovered = peek = null;
 		rowProp = moving = menu = completing = picker = null;
-		visibleKeys = null;
+		foldedGroups = timelineKeys = null;
 	});
 	function retain(keep: (k: string) => boolean) {
 		// Multi-pickers can stay open across edits. Never let a second edit reach a row filtered out by the first.
@@ -536,8 +542,9 @@
 		}
 		if (!from?.params || !to?.params || (from.params.view ?? 'mine') !== (to.params.view ?? 'mine')) return;
 		if (!from.params.key && to.params.key) {
-			const rows = mode === 'list' || mode === 'timeline' ? rendered() : [];
-			visibleKeys = rows.includes(to.params.key) ? rows : null;
+			foldedGroups = mode === 'list' && rowFor(to.params.key) ? list?.foldedGroups() ?? null : null;
+			const rows = mode === 'timeline' ? rendered() : [];
+			timelineKeys = rows.includes(to.params.key) ? rows : null;
 			offsets.clear();
 			scrollers().forEach((el) => offsets.set(el.dataset.issueScroll!, [el.scrollLeft, el.scrollTop]));
 		} else if (from.params.key && !to.params.key) {
@@ -713,7 +720,7 @@
 				<button class="flex min-h-11 items-center gap-2 px-4 font-medium hover:bg-hover" onclick={back}>
 					<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
 				</button>
-				<IssueList groups={mode === 'board' || visibleKeys ? [{ id: view.id, label: view.name, issues: order }] : groups} show={['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped} onend={() => more(view)} />
+				<IssueList groups={mode === 'board' || timelineKeys || foldedGroups ? [{ id: view.id, label: view.name, issues: order }] : groups} show={['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped && !timelineKeys} onend={() => more(view)} />
 			</nav>
 		{:else if (!touchIssue && !narrow) || (narrow && (drawer || slid.current > 0.001))}
 			<!-- narrow screens: the sidebar slides over the page; a strip of its colour to the left covers the overshoot.
@@ -899,7 +906,7 @@
 					{:else if mode === 'timeline'}
 						{#key view.id}<IssueTimeline {groups} {show} {marked} onmark={mark} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onprop={pickProp} />{/key}
 					{:else}
-						{#key view.id}<IssueList {groups} {show} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onmove={grouping === 'none' || (grouping === 'sprint' && !planning) ? undefined : (k, g) => moveToGroup(k, grouping, g).catch(report)} actions={sprintList ? sprintActions : undefined} {marked} onmark={mark} onprop={pickProp} more={capped} onend={() => more(view)} />{/key}
+						{#key view.id}<IssueList bind:this={list} {groups} {show} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} onmove={grouping === 'none' || (grouping === 'sprint' && !planning) ? undefined : (k, g) => moveToGroup(k, grouping, g).catch(report)} actions={sprintList ? sprintActions : undefined} {marked} onmark={mark} onprop={pickProp} more={capped} onend={() => more(view)} />{/key}
 					{/if}
 				{/if}
 			</main>
