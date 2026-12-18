@@ -7,7 +7,7 @@ import { me } from '#lib/modules/session/model/session.model.ts';
 import { editable, editableOf, issues, mediaIdOf, open, path, put, sprintChange, sprintField, type Editable } from './issue.model.ts';
 import type { Group, Grouping } from './grouping.ts';
 import { queue, send } from './queue.model.ts';
-import { postRequestComment, requestAccess, sameSession, type RequestAudience } from './service-request.ts';
+import { postRequestComment, projectKind, requestAccess, sameSession, type RequestAudience } from './service-request.ts';
 import { restoreDraft } from './drafts.model.ts';
 import { sprints } from '#lib/modules/views/model/sprints.model.ts';
 
@@ -150,24 +150,25 @@ export type Asking = {
 	fields: Array<[string, Editable]>;
 	missing: string[];
 	canReply: boolean;
+	shared: boolean;
 	answer: (fields: Record<string, unknown> | null, message?: Message) => void;
 };
 export const asking = atom<Asking | null>(null);
 // Only one form can be open. A bulk move owns its answers, including cancellations, across all four-worker rounds.
-// Standalone transitions can share an open form, but never an answer from an earlier action.
+// Separate actions never share an answer, even when the fields match.
 type Answers = Map<string, Promise<Answer | null>>;
-type Move = { answers: Answers; cancelled: number };
+type Move = { answers: Answers; cancelled: number; single: boolean };
 let asked = Promise.resolve();
-const waiting: Answers = new Map();
+
 function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
 	const project = issues.get()[a.key].project?.key || a.key.replace(/-\d+$/, '');
 	const fields = [...a.fields].sort(([x], [y]) => x.localeCompare(y)).map(([id, f]) => [
 		id, f.name, f.schema, f.required, f.options?.map(({ id, name }) => [id, name]).sort(([x], [y]) => x.localeCompare(y))
 	]);
 	// One reply belongs to exactly one action, even when two tickets have identical screens.
-	const same = a.canReply ? crypto.randomUUID() : JSON.stringify([project, target, a.to, fields, a.missing]);
-	const answers = move?.answers ?? waiting;
-	const previous = answers.get(same);
+	const same = a.shared ? JSON.stringify([project, target, a.to, fields]) : crypto.randomUUID();
+	const answers = move?.answers;
+	const previous = answers?.get(same);
 	if (previous) return previous;
 	const next = asked.then(() => new Promise<Answer | null>((resolve) => {
 		asking.set({ ...a, answer: (fields, message) => {
@@ -175,11 +176,8 @@ function ask(a: Omit<Asking, 'answer'>, target: string, move?: Move) {
 			resolve(fields && { fields, message });
 		} });
 	}));
-	answers.set(same, next);
-	const done = () => {
-		if (!move) waiting.delete(same);
-	};
-	asked = next.then(done, done);
+	answers?.set(same, next);
+	asked = next.then(() => {}, () => {});
 	return next;
 }
 
@@ -221,19 +219,25 @@ async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
 export async function transition(key: string, t: Transition, fields?: Record<string, unknown>, move?: Move): Promise<void> {
 	const before = issues.get()[key];
 	const account = me.get();
+	const bulk = !!move && !move.single;
 	const service = before.project?.type === 'service_desk';
+	const resolved = !bulk && account && before.project?.key && projectKind(before) === 'unknown'
+		? await requestAccess(before, account) : null;
 	const current = () => sameSession(account) && issues.get()[key]?.status.id === before.status.id;
 	const label = `Moving to ${t.to.name}`;
 	let message: Message | undefined;
 	async function prompt(refusal?: JiraError) {
 		const form = await screen(before, t, refusal);
-		const canReply = !!(service && !move && !form.missing.length && account && await requestAccess(before, account) === 'agent');
+		// Avoid stamping the first issue's optional values or free text on a whole selection.
+		if (bulk) form.fields = form.fields.filter(([, f]) => f.required);
+		const shared = bulk && !form.missing.length && form.fields.every(([, f]) => editor(f.schema) === 'option');
+		const canReply = !!(!bulk && !form.missing.length && (resolved === 'agent' || (service && account && await requestAccess(before, account) === 'agent')));
 		if (!current()) throw new Error('Issue or session changed. Refresh and try again.');
 		if (!form.fields.length && !form.missing.length) {
 			if (refusal) throw refusal;
 			if (!canReply) return true;
 		}
-		const answer = await ask({ key, to: t.to.name, ...form, canReply }, t.to.id, move);
+		const answer = await ask({ key, to: t.to.name, ...form, canReply, shared }, t.to.id, move);
 		if (!answer || form.missing.length) {
 			if (move) move.cancelled++;
 			return false;
@@ -243,7 +247,7 @@ export async function transition(key: string, t: Transition, fields?: Record<str
 		return true;
 	}
 
-	const preflight = !fields && (service || t.hasScreen === true);
+	const preflight = !fields && (service || resolved === 'agent' || t.hasScreen === true);
 	if (preflight && !await prompt()) return;
 	const restore = () => {
 		if (message && sameSession(account)) restoreDraft(account.site, account.user.id, `${key}:jsm:${message.audience}`, message.text);
@@ -554,7 +558,7 @@ export async function moveToStatus(key: string, name: string, move?: Move) {
 
 /** Move the marked issues together. Report cancellations separately from changes refused by Jira. */
 export async function moveAllToStatus(keys: string[], name: string): Promise<string> {
-	const move: Move = { answers: new Map(), cancelled: 0 };
+	const move: Move = { answers: new Map(), cancelled: 0, single: keys.length === 1 };
 	const failed = await each(keys, async (key) => {
 		if (issues.get()[key]?.status.name !== name) await moveToStatus(key, name, move);
 	});

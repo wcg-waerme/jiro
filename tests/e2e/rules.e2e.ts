@@ -105,3 +105,20 @@ test('refining the current board opens its Jira query as a copy, including the a
 	await expect(page.locator('main [data-key]')).toHaveCount(2);
 	expect(jira.writes).toEqual([]);
 });
+
+test('saving a sprint board includes the current active sprints and mapped column statuses', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.scrum = true;
+	jira.sprints = [{ id: 17, name: 'Active', state: 'active' }, { id: 19, name: 'Next', state: 'future' }];
+	jira.issues[0].fields.customfield_6 = [jira.sprints[0]];
+	await signIn(page);
+	await page.getByRole('button', { name: 'DEMO board' }).click();
+	await expect(page.locator('main [data-key]')).toHaveCount(1);
+	await page.getByRole('button', { name: 'Display' }).click();
+	await page.getByPlaceholder('Save as filter…').fill('Current sprint');
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect.poll(() => jira.filters.find((f) => f.name === 'Current sprint')?.jql).toContain('sprint in (17)');
+	const saved = jira.filters.find((f) => f.name === 'Current sprint')!.jql;
+	expect(saved).toContain('status in (1, 2, 3)');
+	expect(saved).toMatch(/ORDER BY Rank ASC$/);
+});

@@ -20,6 +20,7 @@ test('a lost confirmation survives a refused lookup, a reload and an account cha
 	const checked: string[] = [];
 	let check: 'refused' | 'incomplete' | 'confirmed' | 'expired' = 'refused';
 	globalThis.fetch = (async (url: string, init?: RequestInit) => {
+		if (url.endsWith('issue/RETRY-1?fields=project')) return json({ key, fields: { project: { key: 'RETRY', projectTypeKey: 'software' } } });
 		if (init?.method === 'PUT') {
 			edits.push(url.split('/').at(-1)!);
 			return json({});
@@ -102,7 +103,8 @@ test('the first POST is already queued while in flight and its response still re
 	let calls = 0;
 	const started = Promise.withResolvers<void>();
 	const response = Promise.withResolvers<Response>();
-	globalThis.fetch = (async () => {
+	globalThis.fetch = (async (url: string) => {
+		if (url.endsWith('issue/RETRY-1?fields=project')) return json({ key, fields: { project: { key: 'RETRY', projectTypeKey: 'software' } } });
 		calls++;
 		started.resolve();
 		return response.promise;

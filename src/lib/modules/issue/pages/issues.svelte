@@ -150,14 +150,31 @@
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
 	const unsupportedFilter = $derived(facets.some((f) => f.startsWith('m:') || (f.startsWith('v:') && !$reviewerField)));
 	let searchFields = $state<ReturnType<typeof SearchFields>>();
+	/** The same Jira query backs both the visual editor and Save as filter. */
+	function filterQuery() {
+		if (pending) throw new Error('Press Enter to apply the query first.');
+		if (unsupportedFilter) throw new Error('This filter needs a Jira field ID. Set the team or reviewer in JQL.');
+		if (query.trim()) throw new Error('Clear the local title filter first. Jira cannot save this match.');
+		if (!view.jql) throw new Error('Wait for the Jira query to load.');
+		let jql = withFilter(view.jql, chosen, facets, $reviewerField);
+		if (mode === 'board' && view.board) {
+			if (scrum) {
+				if (!active.size) throw new Error('There is no active sprint on this board.');
+				jql = and(jql, 'sprint in (' + [...active].join(', ') + ')');
+			}
+			const statuses = new Set(view.board.columns?.flatMap((column) => column.statuses));
+			if (!statuses.size) throw new Error('Wait for the board columns to load.');
+			jql = and(jql, 'status in (' + [...statuses].join(', ') + ')');
+		}
+		return jql;
+	}
 	async function refine() {
 		filterPicker = null;
-		if (unsupportedFilter) return say('This filter needs a Jira field ID. Set the team or reviewer in JQL.');
-		if (query.trim()) return say('Clear the local title filter before refining this view in Search.');
-		let jql = withFilter(view.jql, chosen, facets, $reviewerField);
-		if (scrum && mode === 'board') {
-			if (!active.size) return say('There is no active sprint on this board.');
-			jql = and(jql, 'sprint in (' + [...active].join(', ') + ')');
+		let jql: string;
+		try {
+			jql = filterQuery();
+		} catch (e) {
+			return report(e);
 		}
 		// Expand a copy in Search. A board or built-in view never acquires a private rules overlay.
 		choose('search', []);
@@ -171,13 +188,10 @@
 	/** Saves the view as it is now as a favourite Jira filter (its Filter folded into the JQL, its Display kept here), and goes there. */
 	async function saveAs(name: string) {
 		displayMenu = null;
-		if (pending) return say('Press Enter to apply the query before saving.');
-		if (unsupportedFilter)
-			return say('This filter needs a Jira field ID. Set the team or reviewer in JQL before saving.');
 		const scope = selectionScope;
 		const layout = { ...display, mode };
 		try {
-			const v = await saveFilter(name, withFilter(view.jql, chosen, facets, $reviewerField));
+			const v = await saveFilter(name, filterQuery());
 			setDisplay(v.id, layout);
 			if (scope === selectionScope && !key && !pending) go(v.id, null);
 		} catch (e) {

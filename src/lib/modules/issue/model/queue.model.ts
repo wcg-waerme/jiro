@@ -40,6 +40,14 @@ async function remove(write: Pending) {
 	await db.writeQueue(queue.get());
 }
 
+// The issue can move to another project while an editor or a queued write is open.
+// Recheck the live target and session immediately before any ordinary comment write.
+async function checkComment(key: string, session: Me | null) {
+	if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+	if (!await ordinaryCommentTarget(key)) throw new JiraError('Could not verify an ordinary Jira comment. Check the audience in Jira.', 400);
+	if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+}
+
 // Record the first attempt before it can reach Jira. Replays wait for this
 // request while the page is alive, and verify its marker after a reload.
 async function postComment(write: Pending, session: Me | null, queued?: () => void): Promise<boolean> {
@@ -52,6 +60,7 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
 	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
 	queued?.();
 	try {
+		await checkComment(write.key, session);
 		await api(write.method, write.path, write.body, { keepalive: true });
 	} catch (e) {
 		if (unreachable(e)) return false;
@@ -87,6 +96,7 @@ export async function send(key: string, method: string, path: string, body: unkn
 	const direct = !submission && !queue.get().length && !posting;
 	const attempt = async () => {
 		try {
+			if (COMMENT.test(path)) await checkComment(key, session);
 			await api(method, path, body, { keepalive: method === 'POST' && path.endsWith('/comment') });
 			return true;
 		} catch (e) {
@@ -209,8 +219,8 @@ async function drain() {
 			try {
 				// Pre-upgrade comments carry no audience. Check the live ticket, not the
 				// local cache, before replaying a Jira comment after a move or a reload.
-				if (w.path.startsWith('servicedeskapi/') || (COMMENT.test(w.path) && !(await ordinaryCommentTarget(w.key))))
-					throw new JiraError('Could not verify an ordinary Jira comment. Check the audience in Jira.', 400);
+				if (w.path.startsWith('servicedeskapi/')) throw new JiraError('Choose an audience in the service request.', 400);
+				if (COMMENT.test(w.path)) await checkComment(w.key, session);
 				if (!sameSession(session) || !queue.get().includes(w)) break;
 				await api(w.method, w.path, w.body);
 			} catch (e) {

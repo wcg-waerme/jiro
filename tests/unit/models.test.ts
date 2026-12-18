@@ -9,7 +9,7 @@ import { error, me, offline } from '#lib/modules/session/model/index.ts';
 
 const raw = (key: string, updated: string) => ({
 	key,
-	fields: { summary: key, status: { id: '1', name: 'To Do', statusCategory: { key: 'new' } }, project: { key: 'A', name: 'A' }, updated }
+	fields: { summary: key, status: { id: '1', name: 'To Do', statusCategory: { key: 'new' } }, project: { key: 'A', name: 'A', projectTypeKey: 'software' }, updated }
 });
 
 useSite('https://demo.atlassian.net');
@@ -256,15 +256,19 @@ test('a transition Jira wants a field for: asked, then made again with the answe
 		expect(sent).toHaveLength(3);
 		expect(asking.get()).toBeNull();
 
-		// two at once (marked rows): one form, its answer for both
+		// Two independent actions with the same screen must never reuse the other answer.
 		issues.set({ ...issues.get(), 'A-8': { ...issues.get()['A-7'], key: 'A-8' } });
 		const both = Promise.all([transition('A-7', done), transition('A-8', done)]);
 		await until(() => sent.length === 5);
 		await until(() => !!asking.get());
-		asking.get()!.answer({ resolution: { id: '5' } });
+		const first = asking.get()!;
+		first.answer({ resolution: { id: '5' } });
+		await until(() => !!asking.get());
+		expect(asking.get()!.key).not.toBe(first.key);
+		asking.get()!.answer({ resolution: { id: '6' } });
 		await both;
 		expect(asking.get()).toBeNull();
-		expect(sent.slice(5)).toEqual([{ transition: { id: '31' }, fields: { resolution: { id: '5' } } }, { transition: { id: '31' }, fields: { resolution: { id: '5' } } }]);
+		expect(sent.slice(5).map((body) => body.fields.resolution.id)).toEqual(['5', '6']);
 	} finally {
 		jiraSays = undefined;
 	}
@@ -433,5 +437,37 @@ test('changing a sprint from either view keeps the other view and past sprints i
 		sprintField.set(previous.field);
 		sprints.set(previous.values);
 		issues.set(previous.issues);
+	}
+});
+
+test('bulk transition screens omit optional edits and require a separate text answer per issue', async () => {
+	me.set({ user: { id: 'u', name: 'U' }, site: 'https://x.atlassian.net', kind: 'cloud' });
+	const t = { id: '32', hasScreen: true, name: 'Start', to: { id: '4', name: 'Started', cat: 'indeterminate' as const } };
+	const keys = ['A-51', 'A-52'];
+	issues.set(Object.fromEntries(keys.map((k) => [k, { ...normalize(raw(k, 'now')), transitions: [t] }])));
+	const writes: Record<string, unknown> = {};
+	const questions: string[][] = [];
+	jiraSays = (method, url, body) => {
+		const key = url.match(/\/issue\/(A-5[12])/i)?.[1];
+		if (!key) return;
+		if (url.includes('transitionId=')) return Response.json({ transitions: [{ id: '32', fields: {
+			description: { name: 'Description', schema: { type: 'string' } },
+			customfield_37: { name: 'Reason', required: true, schema: { type: 'string' } }
+		} }] });
+		if (method === 'POST') writes[key] = body.fields;
+		return Response.json({ ...raw(key, 'now'), names: {}, schema: {} });
+	};
+	const stop = asking.listen((q) => {
+		if (!q) return;
+		questions.push(q.fields.map(([id]) => id));
+		queueMicrotask(() => q.answer({ customfield_37: q.key }));
+	});
+	try {
+		expect(await moveAllToStatus(keys, 'Started')).toBe('');
+		expect(questions).toEqual([['customfield_37'], ['customfield_37']]);
+		expect(writes).toEqual({ 'A-51': { customfield_37: 'A-51' }, 'A-52': { customfield_37: 'A-52' } });
+	} finally {
+		stop();
+		jiraSays = undefined;
 	}
 });

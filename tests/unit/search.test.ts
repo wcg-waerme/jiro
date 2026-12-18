@@ -44,6 +44,8 @@ test('Search’s fields write into the text and read from it', async () => {
 	expect(withValues(or, 'issuetype', ['Bug'])).toBe('(a = 1 OR b = 2) AND labels in ("ui") AND issuetype in ("Bug")');
 	// a value with a quote and a comma survives the round trip
 	expect(valuesOf(withValues('', 'labels', ['a "b", c']), 'labels')).toEqual(['a "b", c']);
+	expect(valuesOf("status IN ('To Do', 'Review, later', 'A (B)')", 'status')).toEqual(['To Do', 'Review, later', 'A (B)']);
+	expect(withValues("status = 'In progress' ORDER BY updated", 'status', ['Done'])).toBe('status in ("Done") ORDER BY updated');
 	// Team by the site's field; none: the text as it was
 	teamField.set('customfield_10001');
 	expect(withValues('', 'team', ['t-1'])).toBe('cf[10001] in ("t-1")');

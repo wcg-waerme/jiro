@@ -151,3 +151,27 @@ test('a queued comment on an issue now in a service project is restored for revi
 		forgetDrafts(account.site, account.user.id);
 	}
 });
+
+test('normal comments and edits check the live target before the first write, even with an ordinary cached project', async () => {
+	const saved = issues.get();
+	const key = ticket.key;
+	let writes = 0;
+	issues.set({ [key]: { ...ticket, project: { ...ticket.project, type: 'software' } } as any });
+	try {
+		for (const [live, type] of [[key, 'service_desk'], ['OTHER-1', 'software']]) {
+			globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+				if (init?.method !== 'GET') writes++;
+				return json({ key: live, fields: { project: { key: 'DESK', projectTypeKey: type } } });
+			}) as typeof fetch;
+			for (const version of ['2', '3']) {
+				const path = 'api/' + version + '/issue/' + key + '/comment';
+				await expect(send(key, 'POST', path, { body: 'Private' }, 'Commenting')).rejects.toThrow('Check the audience');
+				await expect(send(key, 'PUT', path + '/42', { body: 'Edited' }, 'Editing')).rejects.toThrow('Check the audience');
+			}
+			expect(queue.get()).toEqual([]);
+		}
+		expect(writes).toBe(0);
+	} finally {
+		issues.set(saved);
+	}
+});

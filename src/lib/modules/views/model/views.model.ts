@@ -243,8 +243,9 @@ function jqlName(f: Field) {
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // `name in (…)`, its list may hold a quoted ")" or a call (currentUser()); or `name = value`, one value: quoted, a call
 // or a word (`!=` is no choice); a person's `name is EMPTY` too, the same as `in (EMPTY)`
+const literal = String.raw`(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\w+\(\)|[\w.-]+)`;
 const clauseOf = (name: string, person = false) =>
-	new RegExp(`(?<![\\w\\[])${escape(name)}\\s*(?:\\s+in\\s*\\(((?:"(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[^)"])*)\\)|=\\s*("(?:[^"\\\\]|\\\\.)*"|\\w+\\(\\)|[\\w.-]+)${person ? '|\\s+is\\s+(EMPTY)\\b' : ''})`, 'i');
+	new RegExp(String.raw`${escape(name)}\s*(?:\s+in\s*\((\s*${literal}(?:\s*,\s*${literal})*\s*)\)|=\s*(${literal})${person ? '|\\s+is\\s+(EMPTY)\\b' : ''})`, 'i');
 // Only edit whole, top-level conjuncts. Quoted text, nested expressions and ORs belong to the user.
 function fieldClause(q: string, f: Field, name: string) {
 	const { terms, order, or } = splitQuery(q);
@@ -263,8 +264,8 @@ export function valuesOf(q: string, f: Field): string[] {
 	const name = jqlName(f);
 	const m = name && fieldClause(q, f, name).match;
 	if (!m) return [];
-	return [...(m[1] ?? m[2] ?? m[3]).matchAll(/"((?:[^"\\]|\\.)*)"|([^,\s][^,]*)/g)]
-		.map((x) => (x[1] !== undefined ? x[1].replace(/\\(.)/g, '$1') : x[2].trim()))
+	return [...(m[1] ?? m[2] ?? m[3]).matchAll(new RegExp(literal, 'g'))]
+		.map(([v]) => /^["']/.test(v) ? v.slice(1, -1).replace(/\\(["'\\])/g, '$1') : v)
 		.map((v) => (PERSON.includes(f) && /^currentUser\(\)$/i.test(v) ? 'me' : PERSON.includes(f) && /^EMPTY$/i.test(v) ? 'none' : v));
 }
 
