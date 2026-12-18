@@ -30,7 +30,7 @@ test('Create more keeps context and clears the content only on success', async (
 	const form = page.getByRole('dialog', { name: 'New issue' });
 	const title = form.getByLabel('Title');
 	const submit = form.getByRole('button', { name: 'Create issue' });
-	await expect(form.getByLabel('Type')).toHaveValue('100');
+	await expect(form.getByRole('button', { name: 'Type, Task' })).toBeVisible();
 	await form.getByLabel('Create more').check();
 	await title.fill('First defect');
 	await form.locator('.tiptap').fill('Reproduction');
@@ -45,8 +45,8 @@ test('Create more keeps context and clears the content only on success', async (
 	await expect(title).toBeFocused();
 	await expect(title).toHaveValue('');
 	await expect(form.locator('.tiptap')).toHaveText('');
-	await expect(form.getByLabel('Project')).toHaveValue('DEMO');
-	await expect(form.getByLabel('Type')).toHaveValue('100');
+	await expect(form.getByRole('button', { name: 'Space, Demo project (DEMO)' })).toBeVisible();
+	await expect(form.getByRole('button', { name: 'Type, Task' })).toBeVisible();
 	await title.fill('Second defect');
 	await form.getByLabel('Create more').uncheck();
 	await submit.click();
@@ -91,8 +91,10 @@ test('the latest search wins, keeps its keys on Back, and supports a removable M
 	await page.keyboard.press('Escape');
 	await expect(box).toHaveValue('demo-1');
 	await expect(rows).toHaveAttribute('data-key', 'DEMO-1');
-	const mine = page.getByRole('button', { name: 'Assigned to me' });
-	await mine.click();
+	const assignee = page.getByRole('button', { name: 'Assignee', exact: true });
+	await assignee.click();
+	await page.getByRole('option', { name: /^Me\b/ }).click();
+	await page.keyboard.press('Escape');
 	await expect(box).toHaveValue('key = DEMO-1 AND assignee in (currentUser())');
 	await page.getByRole('button', { name: 'Remove Assignee filter' }).click();
 	await expect(box).toHaveValue('key = DEMO-1');
@@ -154,6 +156,8 @@ test('drafts, last search and queued comments stay with their account on the sam
 	await reply.press('ControlOrMeta+Enter');
 	await expect(page.locator('aside article')).toContainText('Awaiting delivery');
 	await expect(reply).toHaveText('');
+	// The legacy login fixtures below predate session IDs.
+	jira.sessionId = undefined;
 	const login = '**/api/login';
 	const myself = '**/api/2/myself';
 	await page.route(myself, (route) => route.fulfill({ json: { accountId: 'alternate', displayName: 'Alternate' } }));
@@ -220,6 +224,7 @@ test('a different login on the same host retires the previous tab before it can 
 	await expect(reply).toHaveText('');
 	const other = await context.newPage();
 	const current = await fakeJira(other);
+	current.sessionId = 'other';
 	await other.route('**/api/login', (route) => route.fulfill({ json: { user: { id: 'alternate', name: 'Alternate' }, sessionId: 'other', site: 'https://demo.atlassian.net', kind: 'cloud' } }));
 	await other.route('**/api/2/myself', (route) => route.fulfill({ json: { accountId: 'alternate', displayName: 'Alternate' } }));
 	await signIn(other);

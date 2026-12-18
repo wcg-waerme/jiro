@@ -49,8 +49,8 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		const type = res.headers.get('Content-Type') ?? 'application/json';
 		const headers = new Headers({
 			'Content-Type': type,
-			// data is IndexedDB's to keep; files (attachments, avatars, icons) never change under their URL: kept a day
-			'Cache-Control': res.ok && !type.includes('json') ? 'private, max-age=86400' : 'no-store',
+			// Jira preferences are account data even when returned as plain text.
+			'Cache-Control': res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
 			// an attachment opens under Jiro's address: an HTML or SVG one must run nothing here
 			...inert(type)
 		});

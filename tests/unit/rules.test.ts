@@ -90,3 +90,35 @@ test('unsupported and partial JQL stays in the text editor, never a partial rewr
 		'('.repeat(40) + 'key = OR-1' + ')'.repeat(40)
 	]) expect(parseRules(q)).toBeNull();
 });
+
+test('status category matches across spaces and remains independent of status names and Jira IDs', async () => {
+	const { CATEGORY, matches, statusChoices, withFilter } = await import('#lib/modules/views/model/display.model.ts');
+	const { valuesOf, withValues } = await import('#lib/modules/views/model/views.model.ts');
+	const first = { status: { id: '10', name: 'Review', cat: 'indeterminate' }, project: { key: 'A' }, labels: [] } as import('#lib/shared/jira/api.ts').Issue;
+	const second = { ...first, status: { id: '20', name: 'Review', cat: 'done' as const }, project: { key: 'B', name: 'Beta' } };
+	const choices = statusChoices([first.status, second.status, first.status, { ...first.status, id: '' }]);
+	expect(choices.map((o) => o.id)).toEqual(['10', '20']);
+	expect(choices[0].label).toContain('In Progress');
+	expect(choices[1].label).toContain('Done');
+	expect(matches(['s:10'], first)).toBe(true);
+	expect(matches(['s:10'], second)).toBe(false);
+	expect(matches(['s:Review', 'c:In Progress'], first)).toBe(true);
+	expect(matches(['s:Review', 'c:In Progress'], second)).toBe(false);
+	expect(matches(['c:In Progress', 'c:Done'], second)).toBe(true);
+	expect(withFilter('project = B ORDER BY rank', [], ['s:20', 'c:Done'])).toBe('(project = B) AND (status in ("20") AND statusCategory in ("Done")) ORDER BY rank');
+	const source = '(status = Review OR status = Open) ORDER BY rank';
+	const q = withValues(source, 'statusCategory', [CATEGORY.new, CATEGORY.indeterminate]);
+	expect(q).toBe('(status = Review OR status = Open) AND statusCategory in ("To Do", "In Progress") ORDER BY rank');
+	expect(valuesOf(q, 'statusCategory')).toEqual(['To Do', 'In Progress']);
+	expect(valuesOf(q, 'status')).toEqual([]);
+	expect(withValues(q, 'statusCategory', [])).toBe(source);
+	expect(operators('statusCategory')).toEqual(['=', '!=', 'IN', 'NOT IN']);
+});
+
+test('quick filters keep quoted Jira literals separate from person shortcuts', async () => {
+	const { valuesOf, withValues } = await import('#lib/modules/views/model/views.model.ts');
+	const q = 'assignee in ("currentUser()", "EMPTY", currentUser(), EMPTY)';
+	expect(valuesOf(q, 'assignee')).toEqual(['currentUser()', 'EMPTY', 'me', 'none']);
+	expect(withValues(q, 'assignee', valuesOf(q, 'assignee'))).toBe(q);
+	expect(withValues('assignee = "me"', 'assignee', ['me'])).toBe('assignee = "me" AND assignee in (currentUser())');
+});

@@ -356,7 +356,6 @@ test('staged files stay scoped to the request through preview, full view, closin
 	await expect(page.getByText('Unsent files · DEMO-1')).toBeVisible();
 	await preview();
 	await expect(remove).toBeVisible();
-	await page.getByRole('button', { name: 'Issue actions' }).click();
 	await page.getByRole('button', { name: 'Open full' }).click();
 	await expect(page).toHaveURL(/\/mine\/DEMO-1$/);
 	await expect(remove).toBeVisible();

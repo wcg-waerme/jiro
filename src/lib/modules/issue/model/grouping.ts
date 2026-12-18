@@ -2,7 +2,7 @@ import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Sprint, t
 
 export const GROUPS = {
 	status: 'Status', cat: 'Status category', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', priority: 'Priority',
-	sprint: 'Sprint', project: 'Project', team: 'Team', parent: 'Parent', resolution: 'Resolution', none: 'No grouping'
+	sprint: 'Sprint', project: 'Space', team: 'Team', parent: 'Parent', resolution: 'Resolution', none: 'No grouping'
 };
 export type Grouping = keyof typeof GROUPS;
 /** A view's grouping until its Display says otherwise: a Scrum board's list by sprint (its backlog), else by status. */
@@ -11,7 +11,7 @@ export const groupOf = (view: { board?: { type?: string } }): Grouping => (view.
 export const ORDERS = {
 	jira: 'As Jira orders', updated: 'Last updated', created: 'Created', start: 'Start date', due: 'Due date', resolved: 'Resolved',
 	key: 'Key', priority: 'Priority', status: 'Status', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', summary: 'Title',
-	project: 'Project', team: 'Team', parent: 'Parent', sprint: 'Sprint', resolution: 'Resolution'
+	project: 'Space', team: 'Team', parent: 'Parent', sprint: 'Sprint', resolution: 'Resolution'
 };
 export type Ordering = keyof typeof ORDERS;
 export type Direction = 'asc' | 'desc';
@@ -21,7 +21,7 @@ export type Layout = { order?: Ordering; direction?: Direction; subgroup?: Group
 type Rows = { issues: Issue[]; heads?: Map<string, { label: string; count: number }>; depth?: Map<string, number> };
 export type Column = Rows & { id: string; name: string; cat: Cat; statuses: string[] };
 /** `sprint`: a sprint's group. Its issues must remain together even when broken down further for display. */
-export type Group = Rows & { id: string; label: string; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
+export type Group = Rows & { parents?: Set<string>; id: string; label: string; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
 
 const text = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 // ponytail: Jira's default priority names, Cloud's and Server's. A scheme's own names follow, by name.
@@ -186,11 +186,28 @@ function buckets(issues: Issue[], by: Grouping, sprints: Sprint[]): Group[] {
 }
 
 /** Each issue stays in its own group and subgroup. Siblings keep the selected order. */
-export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = [], layout: Layout = {}): Group[] {
+export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = [], layout: Layout = {}, collapsed?: ReadonlySet<string>): Group[] {
 	const all = buckets(issues, by, sprints);
 	for (const g of all) {
 		g.issues = sorted(g.issues, order, layout.direction);
 		arrange(g, by !== 'none' && by !== layout.subgroup ? layout.subgroup : undefined, layout.hierarchy);
+		// A parent's descendants are contiguous after nesting. A depth of zero also starts
+		// each new subgroup, so collapsing a branch never hides unrelated matches.
+		if (g.depth && collapsed) {
+			const depth = g.depth;
+			const parents = g.parents = new Set<string>();
+			let hiddenBelow = Infinity;
+			g.issues = g.issues.filter((issue, index, rows) => {
+				const level = depth.get(issue.key) ?? 0;
+				if (level > hiddenBelow) return false;
+				hiddenBelow = Infinity;
+				if (index + 1 < rows.length && (depth.get(rows[index + 1].key) ?? 0) > level) {
+					parents.add(issue.key);
+					if (collapsed.has(issue.key)) hiddenBelow = level;
+				}
+				return true;
+			});
+		}
 	}
 	return all;
 }

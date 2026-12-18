@@ -154,7 +154,7 @@
 	<section class="group/card flex min-w-0 flex-col rounded-lg border bg-card">
 		<h3 class="flex items-center gap-1.5 px-3 pt-3 pb-2 font-medium">{title}{@render info(about)}{@render eye(id)}<span class="ml-auto text-text-faint tabular-nums">{list.length}</span></h3>
 		{#if open(id)}
-		<div class="flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto">
+		<div class="flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto max-md:max-h-none max-md:overflow-visible">
 			{#each list as i (i.key)}
 				{@render issueRow(i, when, tone)}
 			{:else}
@@ -166,7 +166,7 @@
 	</section>
 {/snippet}
 
-<div class="flex-1 overflow-y-auto">
+<div class="min-h-0 flex-1 overflow-y-auto">
 	<div class="mx-auto flex max-w-[60rem] flex-col gap-4 p-4 pb-[calc(1rem+var(--page-bottom)+var(--tab-bar))] md:p-6">
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
 			<p class="min-w-0 flex-1 basis-64 text-small text-text-faint">
@@ -227,7 +227,7 @@
 					{#if open('epics')}<span class="text-small text-text-faint">{stalled ? `${stalled} still for ${STILL}+ days · ` : ''}the longest still first</span>{/if}
 				</div>
 				{#if open('epics')}
-				<div class="flex max-h-[calc(10*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto">
+				<div class="flex max-h-[calc(10*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto max-md:max-h-none max-md:overflow-visible">
 					{#each big as e (e.issue.key)}
 						{@const done = e.total ? Math.round((e.counts.done / e.total) * 100) : 0}
 						<button class="flex h-row w-full min-w-0 shrink-0 items-center gap-2 rounded-md px-1 text-left hover:bg-hover" onclick={() => onopen(e.issue.key)}>
@@ -257,7 +257,7 @@
 					{#each CATS as c (c)}<span class="flex items-center gap-1.5"><span class="size-2 rounded-full" style:background={COLOR[c]}></span>{CAT_LABEL[c]} <span class="text-text tabular-nums">{usd(stake[c])}</span></span>{/each}
 				</div>
 				<!-- the issues the sums come from, the most first -->
-				<div class="-mx-3 flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto">
+				<div class="-mx-3 flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto max-md:max-h-none max-md:overflow-visible">
 					{#each worth as i (i.key)}{@render issueRow(i, (x) => usd(money(x.summary)), () => 'text-text')}{/each}
 				</div>
 				{/if}
@@ -275,7 +275,7 @@
 					</div>
 					<div class="flex"><span class="flex h-2 min-w-0 flex-1 gap-[2px]"><span class="h-full rounded-sm bg-[var(--st-done)]" style:width={pct(dated.onTime / dated.measured)}></span>{#if dated.late.length}<span class="h-full flex-1 rounded-sm bg-danger"></span>{/if}</span></div>
 					{#if dated.late.length}
-						<div class="-mx-3 flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto">
+						<div class="-mx-3 flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto max-md:max-h-none max-md:overflow-visible">
 							{#each dated.late as l (l.issue.key)}{@render issueRow(l.issue, () => `late by ${bd(l.by)}`, () => 'text-danger')}{/each}
 						</div>
 					{/if}
@@ -292,7 +292,7 @@
 						{#if open(l.title)}<span class="text-small text-text-faint">business days, median · 85%</span>{/if}
 					</div>
 					{#if open(l.title)}
-					<div class="flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto">
+					<div class="flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto max-md:max-h-none max-md:overflow-visible">
 						{#each l.rows as r (r.label)}
 							<div class="flex h-row shrink-0 items-center gap-2 px-1" data-tip="{r.n} done: half in {Math.round(r.median)} days or less, 85% in {Math.round(r.p85)}">
 								<span class="w-24 shrink-0 truncate">{r.label}</span>
@@ -320,7 +320,7 @@
 					<h3 class="flex items-center gap-1.5 font-medium {open(s.by) ? 'mb-1' : ''}">{s.title}{@render info("This view's issues per value by status: grey to do, amber in progress, blue done. The most open first; a row's click searches Jira for exactly its issues.")}{@render eye(s.by)}</h3>
 					<!-- every row, eight tall: the rest scrolls -->
 					{#if open(s.by)}
-					<div class="flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto">
+					<div class="flex max-h-[calc(8*var(--h-row))] flex-col overflow-x-hidden overflow-y-auto max-md:max-h-none max-md:overflow-visible">
 						{#each s.rows as r (r.id)}
 							<!-- ponytail: no click on a team: its JQL field's name differs per site -->
 							{@const by = s.by === 'team' ? undefined : s.by}

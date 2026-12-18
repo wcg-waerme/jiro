@@ -62,6 +62,9 @@
 	   height (62pt bar, ~30pt of fade on an iPhone 17 Pro), measure again if it shows on another one */
 	--safe-area-top: calc(env(safe-area-inset-top, 0px) * 1.25);
 	--safe-area-right: env(safe-area-inset-right, 0px);
+	/* Dialogs, drawers and notifications live outside the padded flow. */
+	--action-inset-top: var(--safe-area-top);
+	--action-inset-right: var(--safe-area-right);
 	--safe-area-bottom: env(safe-area-inset-bottom, 0px);
 	--safe-area-left: env(safe-area-inset-left, 0px);
 	/* how far the page runs on below the layout viewport (html, body below): in a Safari tab, under its floating
@@ -88,7 +91,7 @@
    status bar (safe-top); a scroller in it runs to the screen's bottom and pads its own end by --page-bottom, so its
    content scrolls on under the home indicator rather than being cut above it. The sides are the body's. */
 @utility safe-top {
-	padding-top: var(--safe-area-top);
+	padding-top: var(--action-inset-top);
 }
 /* a layer with nothing to scroll to its bottom edge (the image viewer): clear of every edge */
 @utility safe-inset {
@@ -119,6 +122,7 @@
 	--tab-bar: 0px;
 	@media (max-width: 767px) {
 		--tab-bar: 4.25rem;
+		--action-inset-top: max(0.5rem, var(--safe-area-top));
 		--fs-ui: 0.9375rem;
 		--fs-small: 0.8125rem;
 		--fs-tiny: 0.75rem;
@@ -137,6 +141,18 @@
 	}
 }
 
+/* A compact portrait PWA with the status cluster down the upper right edge. Use the
+   lower end of that inset for tabs only when five comfortable targets fit there. */
+@media (display-mode: standalone) and (pointer: coarse) and (max-width: 34rem) and (min-aspect-ratio: 16/25) and (max-aspect-ratio: 5/7) {
+	:root {
+		--action-inset-right: max(var(--safe-area-right), 14vw, 3.5rem);
+		@media (min-height: 34rem) {
+			--tab-bar: 0px;
+			--tabs-direction: column;
+		}
+	}
+}
+
 /* a phone's icons a touch lighter, nearer SF Symbols at 22px than Lucide's 2 */
 @media (max-width: 767px) {
 	.lucide-icon {
@@ -147,7 +163,7 @@
    option, a menu item): a whole row shrinking reads as the page jumping. In base, so a button's own transition-*
    utility still wins */
 @layer base {
-	button:not(:disabled, .w-full, [role='option'], [role='menuitem']) {
+	button:not(:disabled, .w-full, [aria-expanded], [role='option'], [role='menuitem']) {
 		transition: scale var(--spring-transition);
 		-webkit-tap-highlight-color: transparent;
 		&:active {
@@ -298,7 +314,7 @@
 		height: 100vh;
 	}
 	body {
-		padding-inline: var(--safe-area-left) var(--safe-area-right);
+		padding-inline: var(--safe-area-left) var(--action-inset-right);
 		@apply relative bg-surface font-sans text-ui text-text antialiased;
 		font-optical-sizing: auto;
 	}

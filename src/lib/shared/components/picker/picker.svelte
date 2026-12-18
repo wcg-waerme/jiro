@@ -77,10 +77,11 @@
 		if (!multi) popover?.close();
 	}
 
-	// Linear's property picker: ↑/↓/Enter, a number picks directly
+	// Numbers belong to a typed query or a new value (for example a sprint ID).
+	const shortcuts = $derived(!touch && !create && !query);
 	function keydown(e: KeyboardEvent) {
 		if (e.metaKey || e.ctrlKey) return;
-		if (/^[1-9]$/.test(e.key) && shown[Number(e.key) - 1]) pick(shown[Number(e.key) - 1]);
+		if (shortcuts && /^[1-9]$/.test(e.key) && shown[Number(e.key) - 1]) pick(shown[Number(e.key) - 1]);
 		else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') active = (active + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % Math.max(1, shown.length);
 		else if (e.key === 'Enter') pick(shown[active]);
 		else if (e.key === 'Escape') popover?.close();
@@ -108,7 +109,7 @@
 				<span class="flex-1 truncate">{o.label}</span>
 				{#if checked(o.id)}<Check class="size-icon-sm text-text-muted" />{/if}
 				{@render trail?.(o.value)}
-				{#if i < 9 && !touch}<span class="w-3 text-right text-small text-text-faint tabular-nums">{i + 1}</span>{/if}
+				{#if i < 9 && shortcuts}<span class="w-3 text-right text-small text-text-faint tabular-nums">{i + 1}</span>{/if}
 			</button>
 		{:else}
 			<p class="px-2 py-1.5 text-text-faint max-md:px-3">No results</p>

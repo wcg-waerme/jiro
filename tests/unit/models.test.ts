@@ -86,13 +86,16 @@ test('open: the issue shows from the fast half, transitions and changes join it;
 
 test('look: unread once updated after the last look; most recent last', async () => {
 	const { look, seen, unread } = await import('#lib/modules/issue/model/index.ts');
-	const i = issues.get()['A-1'];
+	const i = { ...issues.get()['A-1'], updated: '2026-12-01T10:00:00.000+0100' };
 	expect(unread(seen.get(), i)).toBe(false); // never opened
 	look(i);
 	look(issues.get()['A-2']);
 	look(i);
 	expect(Object.keys(seen.get()).slice(-2)).toEqual(['A-2', 'A-1']);
-	expect(unread(seen.get(), { ...i, updated: `${i.updated}z` })).toBe(true);
+	// A list and its detail can represent one update with different offsets.
+	expect(unread(seen.get(), { ...i, updated: '2026-12-01T09:00:00.000Z' })).toBe(false);
+	expect(unread(seen.get(), { ...i, updated: '2026-12-01T09:01:00.000Z' })).toBe(true);
+	expect(unread(seen.get(), { ...i, updated: '2026-12-01T10:10:00.000+0200' })).toBe(false);
 });
 
 const ok = (data: unknown = {}) => new Response(JSON.stringify(data));

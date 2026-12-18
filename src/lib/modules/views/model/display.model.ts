@@ -1,7 +1,7 @@
 // Filter choices and Display, per view. Jira filters persist the query. A layout only changes how matches are shown.
 import { MediaQuery } from 'svelte/reactivity';
 import { atom, computed, type WritableAtom } from 'nanostores';
-import { and, type Issue } from '#lib/shared/jira/api.ts';
+import { and, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import type { Grouping, Layout } from '#lib/modules/issue/model/grouping.ts';
@@ -10,14 +10,14 @@ import type { Grouping, Layout } from '#lib/modules/issue/model/grouping.ts';
 export type Mode = 'list' | 'board' | 'insights' | 'timeline';
 export type Display = Layout & { mode?: Mode; group?: Grouping; show?: string[]; mrs?: boolean };
 /** The properties a row or card can show. */
-export const PROPS = ['priority', 'key', 'type', 'labels', 'status', 'assignee', 'updated'] as const;
+export const PROPS = ['priority', 'key', 'type', 'labels', 'status', 'assignee', 'reporter', 'due', 'created', 'updated'] as const;
 
 /** The ones a timeline's row has room for, beside its title. */
 export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'assignee'];
 
 /** Whose issues each view shows (account ids, or UNASSIGNED); a view with none here shows its default. Empty: everyone. */
 export const chosenPeople = kept<Record<string, string[]>>('people', {});
-/** The rest of Filter, per view: `s:<status>`, `t:<type>`, `l:<label>`, `m:<team>`, `y:<priority>`, `j:<project key>`, `r:<reporter's id>`, `v:<reviewer's id>`. */
+/** The rest of Filter, per view: `s:<status>`, `c:<status category>`, `t:<type>`, `l:<label>`, `m:<team>`, `y:<priority>`, `j:<project key>`, `r:<reporter's id>`, `v:<reviewer's id>`. */
 export const chosenFacets = kept<Record<string, string[]>>('facets', {});
 // Keep the original display preferences compatible with other tabs and older releases. New controls only arrange
 // the current session's matches. A saved Jira filter contains the query alone.
@@ -60,16 +60,34 @@ export function setDisplay(view: string, d: Display) {
 // a phone's width, followed: a page reading shownProps in a $derived changes with it
 const narrow = new MediaQuery('(max-width: 767px)');
 
-// Narrow rows put the key above the title. Explicit Display choices still win.
+// Default the phone list to a single title line. Explicit property choices still win.
 export const shownProps = (d: Display): string[] => {
 	const phone = narrow.current;
-	const props = d.show ?? PROPS.filter((p) => p !== 'type' && p !== 'status');
+	const props = d.show ?? (phone && (!d.mode || d.mode === 'list') ? ['priority', 'assignee'] : ['priority', 'key', 'labels', 'assignee', 'updated']);
 	return (d.mrs ?? !phone) ? [...props, 'mrs'] : props;
 };
 
-const KINDS = ['s:', 't:', 'l:', 'm:', 'y:', 'j:', 'r:', 'v:'];
+// Jira's three status categories are shared across spaces, even when their workflows use different status names.
+export const CATEGORY: Record<Cat, string> = { new: 'To Do', indeterminate: 'In Progress', done: 'Done' };
+
+/** A shared name can describe different statuses in two spaces. Keep Jira's ID for those choices. */
+export function statusChoices(statuses: Status[]) {
+	// Older catalogs may only have a name. Let a cached issue with an ID fill that gap.
+	const known = new Set(statuses.filter((s) => s.id).map((s) => s.name));
+	const byId = new Map(statuses.filter((s) => s.id || !known.has(s.name)).map((s) => [s.id || s.name, s]));
+	const counts = new Map<string, number>();
+	for (const { name } of byId.values()) counts.set(name.toLowerCase(), (counts.get(name.toLowerCase()) ?? 0) + 1);
+	return [...byId.values()].map(({ name, id, cat }) => {
+		const ambiguous = id && counts.get(name.toLowerCase())! > 1;
+		return { statusId: id || name, id: ambiguous ? id : name, label: ambiguous ? `${name} · ${CATEGORY[cat]} (#${id})` : name, cat };
+	});
+}
+
+const KINDS = ['s:', 'c:', 't:', 'l:', 'm:', 'y:', 'j:', 'r:', 'v:'];
 const facetsOf = (i: Issue) => [
 	`s:${i.status.name}`,
+	`s:${i.status.id}`,
+	`c:${CATEGORY[i.status.cat]}`,
 	`t:${i.type}`,
 	`j:${i.project.key}`,
 	...i.labels.map((l) => `l:${l}`),
@@ -97,6 +115,6 @@ export function withFilter(jql: string, people: string[], facets: string[], revi
 	const ids = people.filter((p) => p !== UNASSIGNED);
 	const who = [any('assignee', ids), people.includes(UNASSIGNED) && 'assignee is EMPTY'].filter(Boolean);
 	const of = (k: string) => facets.filter((f) => f.startsWith(k)).map((f) => f.slice(2));
-	const parts = [who.length > 1 ? `(${who.join(' OR ')})` : who[0], any('status', of('s:')), any('issuetype', of('t:')), any('labels', of('l:')), any('priority', of('y:')), any('project', of('j:')), any('reporter', of('r:')), reviewer && any(`cf[${reviewer.replace('customfield_', '')}]`, of('v:'))].filter(Boolean);
+	const parts = [who.length > 1 ? `(${who.join(' OR ')})` : who[0], any('status', of('s:')), any('statusCategory', of('c:')), any('issuetype', of('t:')), any('labels', of('l:')), any('priority', of('y:')), any('project', of('j:')), any('reporter', of('r:')), reviewer && any(`cf[${reviewer.replace('customfield_', '')}]`, of('v:'))].filter(Boolean);
 	return parts.length ? and(jql, parts.join(' AND ')) : jql;
 }

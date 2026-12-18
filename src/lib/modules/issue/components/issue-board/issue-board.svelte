@@ -166,8 +166,11 @@
 							</span>
 						</span>
 						<!-- a chip only around an icon Jira has: a priority without one would be an empty frame -->
-						{#if show.includes('status') || (show.includes('priority') && i.priorityIcon) || (show.includes('type') && i.typeIcon) || (show.includes('labels') && i.labels.length) || (show.includes('mrs') && mrsOf(i, $linked).length)}
+						{#if show.includes('status') || (show.includes('reporter') && i.reporter) || show.includes('created') || (show.includes('due') && i.due) || (show.includes('priority') && i.priorityIcon) || (show.includes('type') && i.typeIcon) || (show.includes('labels') && i.labels.length) || (show.includes('mrs') && mrsOf(i, $linked).length)}
 							<span class="flex min-w-0 flex-wrap items-center gap-1">
+								{#if show.includes('due') && i.due}<span class="rounded-md border px-1 text-small text-text-muted" title="Due {i.due}">Due {day(i.due + 'T12:00:00')}</span>{/if}
+								{#if show.includes('created')}<span class="text-small text-text-muted">Created {day(i.created)}</span>{/if}
+								{#if show.includes('reporter') && i.reporter}<span class="truncate text-small text-text-muted">By {i.reporter.name}</span>{/if}
 								{#if show.includes('status')}<span class="truncate text-small text-text-muted">{i.status.name}</span>{/if}
 								{#if show.includes('priority') && i.priorityIcon}<span class="grid size-5 shrink-0 place-items-center rounded-full border hover:bg-hover" data-prop="priority"><JiraIcon url={i.priorityIcon} title={i.priority ?? ''} /></span>{/if}
 								{#if show.includes('type') && i.typeIcon}<span class="grid size-5 shrink-0 place-items-center rounded-full border"><JiraIcon url={i.typeIcon} title={i.type} /></span>{/if}

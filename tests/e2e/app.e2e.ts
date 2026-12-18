@@ -35,12 +35,12 @@ test('list and board, Display grouping, Filter', async ({ page }) => {
 	await page.keyboard.press('Escape');
 
 	await page.getByRole('button', { name: 'Filter', exact: true }).click();
-	await picker(page).getByRole('option', { name: 'Status' }).click();
+	await picker(page).getByRole('option', { name: /^Status\s*\d?$/ }).click();
 	await picker(page).getByRole('option', { name: /In Development/ }).click();
 	await expect(page.locator('main [data-key]')).toHaveCount(2);
-	// back to the kinds: Status counts its choice, and Clear filters drops it
+	// Back at the top level, Status shows the selected value and Clear filters drops it.
 	await picker(page).getByRole('button', { name: 'Back' }).click();
-	await expect(picker(page).getByRole('option', { name: 'Status · 1 selected' })).toBeVisible();
+	await expect(picker(page).getByRole('option', { name: 'Status · In Development' })).toBeVisible();
 	await picker(page).getByRole('option', { name: 'Clear filters' }).click();
 	// typed at the top: a value of any kind, no need to open its kind first
 	await picker(page).getByRole('textbox').fill('frontend');
@@ -420,7 +420,7 @@ test('C creates an issue and opens it', async ({ page }) => {
 	await row(page, 'DEMO-1').waitFor();
 	await page.keyboard.press('c');
 	const form = page.getByRole('dialog', { name: 'New issue' });
-	await expect(form.getByLabel('Type')).toHaveValue('100');
+	await expect(form.getByRole('button', { name: 'Type, Task' })).toBeVisible();
 	await form.getByLabel('Title').fill('Typo on the pricing page');
 	await form.locator('.tiptap').click();
 	await page.keyboard.type('The word is “recieve”');
@@ -580,7 +580,7 @@ test('the sidebar drags wider, no narrower than its least, is kept on reload and
 	await expect(edge).toHaveAttribute('aria-valuenow', '14');
 });
 
-test('Search: words or JQL, then saved as a favourite Jira filter; × takes it off the favourites', async ({ page }) => {
+test('Search saves a named favorite and removing its star preserves the Jira filter', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
 	await page.getByRole('button', { name: 'Search', exact: true }).click();
@@ -590,19 +590,19 @@ test('Search: words or JQL, then saved as a favourite Jira filter; × takes it o
 	await expect(row(page, 'DEMO-2')).toBeVisible();
 	await expect(row(page, 'DEMO-1')).toHaveCount(0);
 
-	await page.getByRole('button', { name: 'Save as filter' }).click();
+	await page.getByRole('button', { name: 'Save search to Favorites' }).click();
 	await page.getByRole('textbox', { name: 'Filter name' }).fill('Exports');
 	await page.keyboard.press('Enter');
 	await expect(page.getByRole('heading', { name: 'Exports' })).toBeVisible();
 	await expect(row(page, 'DEMO-2')).toBeVisible();
-	const entry = page.locator('nav').getByRole('button', { name: 'Exports' });
+	const entry = page.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Exports' });
 	await expect(entry).toBeVisible();
 	expect(jira.filters).toEqual([{ id: '500', name: 'Exports', jql: 'text ~ "export*" ORDER BY updated DESC' }]);
-
-	await entry.hover();
-	await entry.getByRole('button', { name: 'Remove from favourites' }).click();
+	await page.locator('main header').getByRole('button', { name: 'Remove from Favorites' }).click();
 	await expect(entry).toHaveCount(0);
-	expect(jira.filters).toEqual([]);
+	expect(jira.favoriteFilters.size).toBe(0);
+	expect(jira.filters).toHaveLength(1);
+	await expect(page.getByRole('region', { name: 'Filters', exact: true }).getByRole('button', { name: 'Exports' })).toBeVisible();
 });
 
 test('Search’s fields make JQL, as Jira’s basic search does', async ({ page }) => {
@@ -633,11 +633,11 @@ test('Search’s fields offer the site’s projects offline too, as they were la
 	const jira = await fakeJira(page);
 	await signIn(page);
 	await page.getByRole('button', { name: 'Search', exact: true }).click();
-	await page.getByRole('button', { name: 'Project', exact: true }).click();
+	await page.getByRole('button', { name: 'Space', exact: true }).click();
 	await expect(page.getByRole('option', { name: /Operations/ })).toBeVisible();
 	jira.offline = true;
 	await page.reload();
-	await page.getByRole('button', { name: 'Project', exact: true }).click();
+	await page.getByRole('button', { name: 'Space', exact: true }).click();
 	await expect(page.getByRole('option', { name: /Operations/ })).toBeVisible();
 });
 
@@ -871,11 +871,11 @@ test.describe('a touch screen', () => {
 	// no motion: a sheet still sliding in is no target for a tap (Playwright scrolls to one that moves, which swipes the sheet shut)
 	test.use({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
 
-	test('W watches with the compact actions menu closed', async ({ page }) => {
+	test('W watches from the compact issue header', async ({ page }) => {
 		const jira = await fakeJira(page);
 		await signIn(page);
 		await row(page, 'DEMO-1').tap();
-		await expect(detail(page).getByRole('button', { name: 'Issue actions' })).toHaveAttribute('aria-expanded', 'false');
+		await expect(detail(page).getByRole('button', { name: 'Watch', exact: true })).toBeVisible();
 		await page.keyboard.press('w');
 		await expect.poll(() => jira.writes.at(-1)?.path).toMatch(/DEMO-1\/watchers$/);
 	});
@@ -967,11 +967,11 @@ test.describe('a touch screen', () => {
 		await signIn(page);
 		await row(page, 'DEMO-1').waitFor();
 		await page.getByRole('button', { name: 'Filter', exact: true }).tap();
-		await picker(page).getByRole('option', { name: 'Status' }).tap();
+		await picker(page).getByRole('option', { name: /^Status\s*\d?$/ }).tap();
 		await picker(page).getByRole('option', { name: /In Development/ }).tap();
 		await expect(page.locator('main [data-key]')).toHaveCount(2);
 		await picker(page).getByRole('button', { name: 'Back' }).tap();
-		await expect(picker(page).getByRole('option', { name: 'Status · 1 selected' })).toBeVisible();
+		await expect(picker(page).getByRole('option', { name: 'Status · In Development' })).toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(picker(page)).toHaveCount(0);
 
@@ -1166,7 +1166,7 @@ test('a sub-issue from the issue: a sub-task type first, its parent set, then on
 	await detail(page).getByRole('button', { name: 'Add sub-issue' }).click();
 	const form = page.getByRole('dialog', { name: 'New issue' });
 	await expect(form).toContainText('Sub-issue of DEMO-1');
-	await expect(form.getByLabel('Type')).toHaveValue('102');
+	await expect(form.getByRole('button', { name: 'Type, Sub-task' })).toBeVisible();
 	await form.getByLabel('Title').fill('Write the test');
 	await form.getByRole('button', { name: 'Create issue' }).click();
 	await expect(detail(page).getByRole('heading', { name: /Sub-issues/ })).toBeVisible();
@@ -1271,7 +1271,8 @@ test('a required person or labels of the create screen are picked in the form', 
 	await row(page, 'DEMO-1').waitFor();
 	await page.keyboard.press('c');
 	const form = page.getByRole('dialog', { name: 'New issue' });
-	await form.getByLabel('Type').selectOption('101');
+	await form.getByRole('button', { name: /^Type,/ }).click();
+	await picker(page).getByRole('option', { name: /Bug/ }).click();
 	await form.getByLabel('Title').fill('Crash on start');
 	await form.getByRole('button', { name: 'Reviewer' }).click();
 	await picker(page).getByRole('option', { name: /Ann Lee/ }).click();

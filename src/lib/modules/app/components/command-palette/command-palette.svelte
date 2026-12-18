@@ -5,9 +5,9 @@
 <script lang="ts">
 	import Search from '@lucide/svelte/icons/search';
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
-	import { boards, favourite, filters, findFilters, projects, releases, views } from '#lib/modules/views/model/index.ts';
+	import { boards, filters, findFilters, openFilter, projects, releases, views } from '#lib/modules/views/model/index.ts';
 	import { issues } from '#lib/modules/issue/model/index.ts';
-	import { fail, me, offline } from '#lib/modules/session/model/index.ts';
+	import { me, offline } from '#lib/modules/session/model/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 
@@ -76,10 +76,10 @@
 		if (q)
 			for (const v of [...$views, ...$boards, ...$releases, ...$projects].filter((v: View) => v.name.toLowerCase().includes(q)).slice(0, 5))
 				out.push({ section: 'Views', id: `v:${v.id}`, label: v.name, run: () => onview(v.id) });
-		// Jira's other filters: picking one makes it a favourite, so it stays in the sidebar (its × takes it off again)
+		// Shared filters open without changing the user's Jira favorites.
 		if (remote.q === query.trim())
 			for (const v of remote.filters.filter((f) => !$filters.some((x) => x.id === f.id)))
-				out.push({ section: 'Jira filters', id: `jf:${v.id}`, label: v.name, hint: 'Add to Filters', run: () => favourite(v).then(() => onview(v.id), fail) });
+				out.push({ section: 'Jira filters', id: `jf:${v.id}`, label: v.name, run: () => (openFilter(v), onview(v.id)) });
 		for (const i of more) add(i);
 		return out;
 	});
