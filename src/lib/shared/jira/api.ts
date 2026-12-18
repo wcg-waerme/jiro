@@ -374,13 +374,14 @@ export async function api<T = any>(
   method: string,
   path: string,
   body?: unknown,
+  options?: { keepalive: boolean },
 ): Promise<T> {
   const form = body instanceof FormData;
   if (Date.now() < quiet) throw new JiraError("Jira asked for a pause: trying again shortly", 429);
   const payload = body === undefined ? undefined : form ? body : JSON.stringify(body);
   // A reload between posting and receiving the reply could queue a second copy.
   // Reserve keepalive for small comments, leaving room for other in-flight requests.
-  const keepalive = method === "POST" && path.endsWith("/comment") &&
+  const keepalive = !!options?.keepalive &&
     typeof payload === "string" && new TextEncoder().encode(payload).length <= 16 * 1024;
   const res = await fetch(rest(path), {
     keepalive,

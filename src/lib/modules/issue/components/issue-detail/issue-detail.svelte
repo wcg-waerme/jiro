@@ -526,7 +526,6 @@
 				aria-pressed={issue.watching}
 				aria-label={issue.watching ? 'Stop watching' : 'Watch'}
 				title="{issue.watching ? 'Stop watching' : 'Watch'} (W)"
-				data-watch
 				onclick={() => watch(issue.key, !issue.watching).catch(onerror)}
 			>
 				{#if issue.watching}<Eye class="size-icon" />{:else}<EyeOff class="size-icon" />{/if}{#if issue.watchers}<span>{issue.watchers}</span>{/if}

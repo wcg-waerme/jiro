@@ -839,6 +839,15 @@ test.describe('a touch screen', () => {
 	// no motion: a sheet still sliding in is no target for a tap (Playwright scrolls to one that moves, which swipes the sheet shut)
 	test.use({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
 
+	test('W watches with the compact actions menu closed', async ({ page }) => {
+		const jira = await fakeJira(page);
+		await signIn(page);
+		await row(page, 'DEMO-1').tap();
+		await expect(detail(page).getByRole('button', { name: 'Issue actions' })).toHaveAttribute('aria-expanded', 'false');
+		await page.keyboard.press('w');
+		await expect.poll(() => jira.writes.at(-1)?.path).toMatch(/DEMO-1\/watchers$/);
+	});
+
 	test('folding keeps a checklist draft, its focus and the submit button in view', async ({ page }) => {
 		const jira = await fakeJira(page);
 		await signIn(page);

@@ -41,7 +41,7 @@
 	import { columns, group, GROUP } from '#lib/modules/issue/model/grouping.ts';
 	import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import type { Issue, Transition } from '#lib/shared/jira/api.ts';
-	import { flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, transition, undo, unread } from '#lib/modules/issue/model/index.ts';
+	import { flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { findReleases, overdue, releaseLine, RELEASES, releases } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
@@ -294,11 +294,13 @@
 					{ id: 'labels', label: `Change labels of ${t.key}…`, hint: 'L', run: () => setTimeout(() => editProp('labels')) }
 				);
 		}
-		if (t && (key || peek))
+		if (t && (key || peek)) {
 			out.push(
-				{ id: 'time', label: `Log time on ${t.key}…`, hint: 'T', run: () => setTimeout(() => editProp('time')) },
-				{ id: 'watch', label: `${t.watching ? 'Stop watching' : 'Watch'} ${t.key}`, hint: 'W', run: () => document.querySelector<HTMLElement>('[data-watch]')?.click() }
+				{ id: 'time', label: `Log time on ${t.key}…`, hint: 'T', run: () => setTimeout(() => editProp('time')) }
 			);
+			if (t.watching !== undefined)
+				out.push({ id: 'watch', label: `${t.watching ? 'Stop watching' : 'Watch'} ${t.key}`, hint: 'W', run: () => watch(t.key, !t.watching).catch(report) });
+		}
 		out.push({ id: 'new', label: 'New issue…', hint: 'C', run: () => (creating = true) });
 		out.push({ id: 'undo', label: 'Undo the last change', hint: '⌘Z', run: takeBack });
 		out.push({ id: 'keys', label: 'Keyboard shortcuts', hint: '?', run: () => (help = true) });
@@ -432,7 +434,7 @@
 		else if (k === 't' && (key || peek)) {
 			e.preventDefault();
 			editProp('time');
-		} else if (k === 'w' && (key || peek)) document.querySelector<HTMLElement>('[data-watch]')?.click();
+		} else if (k === 'w' && (key || peek) && target?.watching !== undefined) watch(target.key, !target.watching).catch(report);
 		else if (e.key === 'Escape') {
 			if (marked.length && !key) marked = [];
 			else if (key) back();
