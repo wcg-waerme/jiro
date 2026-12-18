@@ -122,7 +122,9 @@ test('edits: what Jira is sent, shown at once; a refusal (the read-only proxy) p
 test('offline: writes queue and keep showing; back online they go in order, a refused one is dropped with a notice', async () => {
 	let online = false;
 	const sent: string[] = [];
-	jiraSays = (method, url) => {
+	const lifetimes: boolean[] = [];
+	jiraSays = (method, url, _body, init) => {
+		if (url.endsWith('/comment')) lifetimes.push(!!init?.keepalive);
 		if (method === 'GET' || url.includes('/search')) return online ? undefined : (() => { throw new TypeError('Failed to fetch'); })();
 		if (!online) throw new TypeError('Failed to fetch');
 		sent.push(`${method} ${url.replace('/api/jira/demo.atlassian.net/api/', '')}`);
@@ -140,6 +142,7 @@ test('offline: writes queue and keep showing; back online they go in order, a re
 	online = true;
 	await flush();
 	expect(sent).toEqual(['PUT 2/issue/A-2', 'POST 3/issue/A-2/comment', 'PUT 2/issue/A-2']);
+	expect(lifetimes).toEqual([false]);
 	expect(queue.get()).toEqual([]);
 	expect(notice.get()).toBe('Commenting (A-2) was refused: Comments are closed');
 	jiraSays = undefined;

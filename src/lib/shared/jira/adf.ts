@@ -1,5 +1,5 @@
 // Jira Cloud's rich text (ADF, the Atlassian Document Format) to and from Tiptap's JSON. Both are ProseMirror documents,
-// so most nodes map one to one, tables and mentions included. What Tiptap has no node or mark for (attachments, panels,
+// so most nodes map one to one, tables and mentions included. What Tiptap has no node or mark for (attachments,
 // emoji, text colour…) becomes an opaque atom that holds the original ADF in `adf`: shown, not editable, and written
 // back exactly as it came, so editing the text around it loses nothing in Jira. Its `view` is only how it shows.
 // A table's, cell's or paragraph's extras Tiptap has no use for (layout, background, alignment) ride along in `adf` too.
@@ -95,6 +95,9 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 	// block marks (alignment, indentation) kept in `adf`
 	const extra = (n: Adf) => (n.marks?.length ? { adf: { marks: n.marks } } : {});
 
+	// a task list's item, its id kept: ADF's holds inline content, Tiptap's a paragraph
+	const task = (content: Pm[], checked: boolean, localId?: string): Pm => ({ type: 'taskItem', attrs: { checked, adf: localId ? { localId } : null }, content });
+
 	function block(n: Adf): Pm[] {
 		const kids = () => (n.content ?? []).flatMap(block);
 		switch (n.type) {
@@ -105,6 +108,26 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 			case 'bulletList':
 			case 'blockquote':
 				return [{ type: NODES[n.type], content: kids() }];
+			case 'panel': {
+				const { panelType = 'info', ...rest } = n.attrs ?? {};
+				const content = kids();
+				return [{ type: 'panel', attrs: { panelType, adf: Object.keys(rest).length ? rest : null }, content: content.length ? content : [para([])] }];
+			}
+			case 'expand':
+			case 'nestedExpand': {
+				const { title = '', ...rest } = n.attrs ?? {};
+				const content = kids();
+				return [{ type: 'expand', attrs: { title, nested: n.type === 'nestedExpand', adf: Object.keys(rest).length ? rest : null }, content: content.length ? content : [para([])] }];
+			}
+			case 'taskList': {
+				// a nested task list follows the item it belongs to, in ADF; in Tiptap it is inside that item
+				const items: Pm[] = [];
+				for (const c of n.content ?? []) {
+					if (c.type === 'taskItem') items.push(task([para((c.content ?? []).flatMap(inline))], c.attrs?.state === 'DONE', c.attrs?.localId));
+					else if (c.type === 'taskList') (items.at(-1) ?? items[items.push(task([para([])], false)) - 1]).content!.push(...block(c));
+				}
+				return items.length ? [{ type: 'taskList', attrs: { adf: n.attrs?.localId ? { localId: n.attrs.localId } : null }, content: items }] : [];
+			}
 			case 'listItem': {
 				// a list item opens with a paragraph in Tiptap; ADF lets it open with a code block or a media
 				const content = kids();
@@ -142,8 +165,29 @@ export function toAdf(doc: Pm): Adf | null {
 		if (out.some((m) => m.type === 'code')) out = out.filter((m) => m.type === 'code' || m.type === 'link');
 		return out.length ? out : undefined;
 	}
+	// Pasting an existing task or splitting a list can duplicate a local id. Jira needs one per node.
+	const ids = new Set<string>();
+	function id(n: Pm): string {
+		const previous = n.attrs?.adf?.localId;
+		const next = previous && !ids.has(previous) ? previous : crypto.randomUUID();
+		ids.add(next);
+		return next;
+	}
+	/** A Tiptap task list as ADF's: an item's paragraphs as its inline content, a list inside it after it. */
+	function tasks(n: Pm): Adf {
+		const content = (n.content ?? []).flatMap((item): Adf[] => {
+			const [lines, lists] = [(item.content ?? []).filter((c) => c.type === 'paragraph'), (item.content ?? []).filter((c) => c.type === 'taskList')];
+			const inline = lines.flatMap((p, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(p.content ?? [])]).map(node).filter((c): c is Adf => !!c);
+			return [{ type: 'taskItem', attrs: { localId: id(item), state: item.attrs?.checked ? 'DONE' : 'TODO' }, ...(inline.length ? { content: inline } : {}) }, ...lists.map(tasks)];
+		});
+		return { type: 'taskList', attrs: { localId: id(n) }, content };
+	}
 	function node(n: Pm): Adf | null {
 		if (n.type === 'adfBlock' || n.type === 'adfInline') return n.attrs?.adf ?? null;
+		if (n.type === 'taskList') return tasks(n);
+		const kids = () => (n.content ?? []).map(node).filter((c): c is Adf => !!c);
+		if (n.type === 'panel') return { type: 'panel', attrs: { ...n.attrs?.adf, panelType: n.attrs?.panelType ?? 'info' }, content: kids() };
+		if (n.type === 'expand') return { type: n.attrs?.nested ? 'nestedExpand' : 'expand', attrs: { ...n.attrs?.adf, title: n.attrs?.title ?? '' }, content: kids() };
 		const type = BACK_NODES[n.type];
 		if (!type) return null;
 		if (type === 'text') return n.text ? { type, text: n.text, ...(marks(n.marks) ? { marks: marks(n.marks) } : {}) } : null;

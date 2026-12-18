@@ -20,7 +20,8 @@ export async function send(key: string, method: string, path: string, body: unkn
 	// behind the writes already waiting, so they reach Jira in the order they were made
 	if (!queue.get().length) {
 		try {
-			await api(method, path, body);
+			// A queued replay must not outlive the page that removes it from storage.
+			await api(method, path, body, { keepalive: method === 'POST' && path.endsWith('/comment') });
 			return true;
 		} catch (e) {
 			if (!unreachable(e)) throw e;

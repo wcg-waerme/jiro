@@ -76,3 +76,46 @@ test('media show the file whose media id they name, else the file of their name'
 	const views = toPm(doc(media('uuid-7'), media('uuid-x', 'named.png'), media('uuid-gone')), [shot, named]).content!.map((n) => n.attrs?.view);
 	expect(views).toEqual([{ files: [shot] }, { files: [named] }, { text: 'attachment', kind: 'missing' }]);
 });
+
+test('Jira’s task lists are Tiptap’s and back, their ids and states kept; a nested one rides inside its item', () => {
+	const adf: Adf = doc({
+		type: 'taskList',
+		attrs: { localId: 'l1' },
+		content: [
+			{ type: 'taskItem', attrs: { localId: 'a', state: 'DONE' }, content: [t('ship it')] },
+			{ type: 'taskList', attrs: { localId: 'l2' }, content: [{ type: 'taskItem', attrs: { localId: 'b', state: 'TODO' }, content: [t('tests')] }] },
+			{ type: 'taskItem', attrs: { localId: 'c', state: 'TODO' } }
+		]
+	});
+	const pm = toPm(adf);
+	expect(pm.content![0].type).toBe('taskList');
+	expect(pm.content![0].content![0].attrs!.checked).toBe(true);
+	expect(pm.content![0].content![0].content![1].type).toBe('taskList');
+	schema.nodeFromJSON(pm).check();
+	// through the editor's schema: its checked state and ids survive
+	expect(roundTrip(adf)).toEqual(adf);
+});
+
+test('Jira’s panels and expands hold their blocks, edited as any; their type, title and extras come back', () => {
+	const adf: Adf = doc(
+		{ type: 'panel', attrs: { panelType: 'warning' }, content: [p(t('careful', 'strong')), { type: 'bulletList', content: [{ type: 'listItem', content: [p(t('one'))] }] }] },
+		{ type: 'panel', attrs: { panelType: 'custom', panelColor: '#abcdef', panelIcon: ':star:' }, content: [p(t('custom'))] },
+		{ type: 'expand', attrs: { title: 'Logs' }, content: [{ type: 'codeBlock', content: [t('x = 1')] }] }
+	);
+	const pm = toPm(adf);
+	expect(pm.content!.map((n) => n.type)).toEqual(['panel', 'panel', 'expand']);
+	schema.nodeFromJSON(pm).check();
+	expect(roundTrip(adf)).toEqual(adf);
+	// an expand in a table cell stays a nested one
+	const cell: Adf = doc({ type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'nestedExpand', attrs: { title: 'More' }, content: [p(t('in'))] }] }] }] });
+	expect(roundTrip(cell)).toEqual(cell);
+});
+
+test('pasting a Jira task keeps the original id and gives its copy its own', () => {
+	const task = { type: 'taskItem', attrs: { localId: 'original', state: 'TODO' }, content: [t('Test')] };
+	const list = { type: 'taskList', attrs: { localId: 'list' }, content: [task, task] };
+	const [a, b] = roundTrip(doc(list))!.content![0].content!;
+	expect(a).toEqual(task);
+	expect(b.attrs?.localId).toBeTruthy();
+	expect(b.attrs?.localId).not.toBe('original');
+});

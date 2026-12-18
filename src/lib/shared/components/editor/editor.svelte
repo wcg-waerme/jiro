@@ -12,6 +12,16 @@
 </script>
 
 <script lang="ts">
+	import ListChecks from '@lucide/svelte/icons/list-checks';
+	import List from '@lucide/svelte/icons/list';
+	import ListOrdered from '@lucide/svelte/icons/list-ordered';
+	import Bold from '@lucide/svelte/icons/bold';
+	import Italic from '@lucide/svelte/icons/italic';
+	import Strikethrough from '@lucide/svelte/icons/strikethrough';
+	import Code from '@lucide/svelte/icons/code';
+	import Heading from '@lucide/svelte/icons/heading';
+	import Quote from '@lucide/svelte/icons/quote';
+	import SquareCode from '@lucide/svelte/icons/square-code';
 	import { onDestroy, onMount } from 'svelte';
 	import type { User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
@@ -37,10 +47,27 @@
 		people?: (query: string, early?: (cached: User[]) => void) => Promise<User[]>;
 		/** Attaches pasted or dropped files and answers the nodes that show them, put in at the cursor. */
 		upload?: (files: File[]) => Promise<Pm[]>;
-		onsave?: (doc: Pm) => void;
+		onsave?: (doc: Pm) => Promise<boolean>;
 		onsubmit?: () => void;
 		class?: string;
 	} = $props();
+
+	const tools = [
+		{ icon: ListChecks, label: 'Checklist', type: 'taskList', apply: (e: Editor) => e.chain().focus().toggleTaskList().run() },
+		{ icon: List, label: 'Bullet list', type: 'bulletList', apply: (e: Editor) => e.chain().focus().toggleBulletList().run() },
+		{ icon: ListOrdered, label: 'Numbered list', type: 'orderedList', apply: (e: Editor) => e.chain().focus().toggleOrderedList().run() },
+		{ icon: Bold, label: 'Bold', type: 'bold', apply: (e: Editor) => e.chain().focus().toggleBold().run() },
+		{ icon: Italic, label: 'Italic', type: 'italic', apply: (e: Editor) => e.chain().focus().toggleItalic().run() },
+		{ icon: Strikethrough, label: 'Strikethrough', type: 'strike', apply: (e: Editor) => e.chain().focus().toggleStrike().run() },
+		{ icon: Code, label: 'Inline code', type: 'code', apply: (e: Editor) => e.chain().focus().toggleCode().run() },
+		{ icon: Heading, label: 'Heading', type: 'heading', apply: (e: Editor) => e.chain().focus().toggleHeading({ level: 2 }).run() },
+		{ icon: Quote, label: 'Quote', type: 'blockquote', apply: (e: Editor) => e.chain().focus().toggleBlockquote().run() },
+		{ icon: SquareCode, label: 'Code block', type: 'codeBlock', apply: (e: Editor) => e.chain().focus().toggleCodeBlock().run() },
+	];
+	let active = $state<string[]>([]);
+	function formats(e: Editor) {
+		active = tools.filter((t) => e.isActive(t.type)).map((t) => t.type);
+	}
 
 	let host: HTMLDivElement;
 	let editor = $state.raw<Editor>();
@@ -61,8 +88,17 @@
 		if (!editor || !onsave) return;
 		const json = JSON.stringify(editor.getJSON());
 		if (json === baseline) return;
+		const before = baseline;
 		baseline = json;
-		onsave(editor.getJSON());
+		onsave(editor.getJSON()).then((ok) => {
+			if (ok || !editor || editor.isDestroyed || baseline !== json) return;
+			baseline = before;
+			// A tick leaves Tiptap focused, so the usual sync skips Jira's rollback. Never erase typed text.
+			const withoutTicks = (s: string) => JSON.stringify(JSON.parse(s), (key, value) => key === 'checked' ? undefined : value);
+			if (JSON.stringify(editor.getJSON()) === json && withoutTicks(before) === withoutTicks(json)) {
+				editor.commands.setContent(JSON.parse(before), { emitUpdate: false });
+			}
+		});
 	}
 
 	// pasted or dropped files are attached to the issue, then shown where the cursor is; text goes Tiptap's way
@@ -116,7 +152,10 @@
 				handlePaste: (_v, e) => files(e.clipboardData),
 				handleDrop: (_v, e) => files(e.dataTransfer)
 			},
+			onFocus: ({ editor: e }) => formats(e),
+			onSelectionUpdate: ({ editor: e }) => formats(e),
 			onUpdate: ({ editor: e }) => {
+				formats(e);
 				doc = e.getJSON();
 				clearTimeout(timer);
 				timer = setTimeout(save, 800);
@@ -144,7 +183,23 @@
 	const at = $derived(menu?.clientRect?.());
 </script>
 
-<div bind:this={host} class="{cls} {uploading ? 'opacity-60' : ''}" aria-busy={uploading > 0}></div>
+<div class="group/editor min-w-0">
+	<div bind:this={host} class="{cls} {uploading ? 'opacity-60' : ''}" aria-busy={uploading > 0}></div>
+	<!-- Keep the selection when a pointer uses the strip. A keyboard can Tab into it. -->
+	<div role="group" aria-label="Formatting" class="sticky bottom-0 z-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border bg-card p-0.5 {onsubmit ? 'flex' : 'hidden group-focus-within/editor:flex'}">
+		{#each tools as tool (tool.type)}
+			<button
+				type="button"
+				class="grid size-control shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11 {active.includes(tool.type) ? 'bg-accent-tint text-accent' : 'text-text-muted'}"
+				title={tool.label}
+				aria-label={tool.label}
+				aria-pressed={active.includes(tool.type)}
+				onmousedown={(e) => e.preventDefault()}
+				onclick={() => editor && tool.apply(editor)}
+			><tool.icon class="size-icon-sm" /></button>
+		{/each}
+	</div>
+</div>
 
 {#if menu && at && found.length}
 	<!-- at the caret: under it, above when the window ends first -->

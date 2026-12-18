@@ -19,6 +19,9 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import Ellipsis from '@lucide/svelte/icons/ellipsis';
+	import MessageSquare from '@lucide/svelte/icons/message-square';
+	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
 	import Check from '@lucide/svelte/icons/check';
@@ -75,6 +78,65 @@
 		onstatus: (el: Element, issue: Issue) => void;
 		onerror: (e: unknown) => void;
 	} = $props();
+
+	let width = $state(0);
+	const compact = $derived(width < 48 * rem());
+	const shortHeader = $derived(width < 38 * rem());
+	let actions = $state<HTMLButtonElement>();
+	let scroller: HTMLDivElement;
+	let reply = $state<HTMLFormElement>();
+	let showReplyLink = $state(false);
+
+	// One editor across rotation, folding and keyboard changes. Keep the whole reply visible where it fits.
+	function focusReply() {
+		reply?.querySelector<HTMLElement>('[contenteditable=true], textarea')?.focus({ preventScroll: true });
+	}
+	$effect(() => {
+		const form = reply;
+		if (!form) return;
+		const viewport = window.visualViewport;
+		let frame = 0;
+		function reveal() {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(() => {
+				const focused = document.activeElement;
+				if (!form?.contains(focused)) return;
+				const box = scroller.getBoundingClientRect();
+				const top = Math.max(box.top, viewport?.offsetTop ?? 0);
+				const bottom = Math.min(box.bottom, (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight));
+				scroller.style.scrollPaddingBottom = scroller.style.paddingBottom = 'max(var(--page-bottom), ' + (box.bottom - bottom) + 'px)';
+				const rect = form.getBoundingClientRect();
+				if (rect.height > bottom - top) {
+					const caret = getSelection()?.rangeCount ? getSelection()?.getRangeAt(0).getBoundingClientRect() : null;
+					if (!caret?.height || !(focused instanceof HTMLElement && focused.isContentEditable)) return;
+					if (caret.bottom > bottom || caret.top < top) scroller.scrollTop += caret.top - (bottom + top) / 2;
+				} else if (rect.bottom > bottom) scroller.scrollTop += rect.bottom - bottom;
+				else if (rect.top < top) scroller.scrollTop += rect.top - top;
+			});
+		}
+		function clear() {
+			if (!form?.matches(':focus-within')) scroller.style.scrollPaddingBottom = scroller.style.paddingBottom = '';
+		}
+		const visible = new IntersectionObserver(([entry]) => (showReplyLink = !entry.isIntersecting));
+		visible.observe(form);
+		const size = new ResizeObserver(reveal);
+		size.observe(scroller);
+		size.observe(form);
+		form.addEventListener('focusin', reveal);
+		form.addEventListener('focusout', clear);
+		viewport?.addEventListener('resize', reveal);
+		viewport?.addEventListener('scroll', reveal);
+		return () => {
+			cancelAnimationFrame(frame);
+			visible.disconnect();
+			size.disconnect();
+			form.removeEventListener('focusin', reveal);
+			form.removeEventListener('focusout', clear);
+			viewport?.removeEventListener('resize', reveal);
+			viewport?.removeEventListener('scroll', reveal);
+			clear();
+		};
+	});
 
 	const site = $derived($me?.site ?? '');
 	// the issue's link in Jira, copied from beside its key; a tick for a moment says it took
@@ -428,32 +490,28 @@
 	</div>
 {/snippet}
 
-<aside class="@container flex min-h-0 w-full flex-1 flex-col bg-surface" onclickcapture={look} {ontouchstart} {ontouchend}>
-	<div class="flex h-11 shrink-0 items-center gap-1.5 px-3 text-text-muted">
-		{#if full}
-			<button class="grid size-control place-items-center rounded-md hover:bg-hover hover:text-text" aria-label="Back to list" title="Back to list (Esc)" onclick={onclose}><ArrowLeft class="size-icon" /></button>
-		{/if}
-		<ProjectIcon name={issue.project.name} avatar={issue.project.avatar} />
-		<span class="truncate max-sm:hidden">{issue.project.name}</span>
-		{#if issue.parent}
-			<span class="text-text-faint">›</span>
-			<button class="flex min-w-0 items-center gap-1.5 rounded px-1 hover:bg-hover hover:text-text" title="{issue.parent.key} {issue.parent.summary}" onclick={() => onopen(issue.parent!.key)}>
-				<JiraIcon url={issue.parent.typeIcon} title={issue.parent.type} />
-				<span class="shrink-0 tabular-nums">{issue.parent.key}</span>
-				<span class="max-w-48 truncate max-md:hidden">{issue.parent.summary}</span>
-			</button>
-		{/if}
-		<span class="text-text-faint">›</span>
-		<span class="group/key flex shrink-0 items-center gap-0.5">
-			<span class="text-text tabular-nums">{issue.key}</span>
-			<button
-				class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text max-md:size-9 focus-visible:opacity-100 {copied ? '' : 'opacity-0 group-hover/key:opacity-100 pointer-coarse:opacity-100'}"
-				aria-label="Copy link to {issue.key}"
-				title="Copy link to Jira (⌘.)"
-				onclick={copyLink}>{#if copied}<Check class="size-icon-sm text-success" />{:else}<Copy class="size-icon-sm" />{/if}</button
-			>
-		</span>
-		<span class="ml-auto"></span>
+{#snippet basics()}
+	{@render prop('Status')}
+	<dd class="flex h-row min-w-0 items-center">
+		<button class="-ml-2 flex h-control items-center gap-2 rounded-md px-2 text-text hover:bg-hover" data-status-button title="Change status (S)" onclick={(e) => onstatus(e.currentTarget, issue)}>
+			<StatusIcon cat={issue.status.cat} name={issue.status.name} /><span class="truncate">{issue.status.name}</span>
+		</button>
+	</dd>
+	{#if issue.priority || can.priority}
+		{@render prop('Priority')}
+		<dd class="flex min-h-row min-w-0 items-center">
+			{#snippet priority()}{#if issue.priority}<JiraIcon url={issue.priorityIcon} title={issue.priority} /><span class="truncate">{issue.priority}</span>{:else}<span class="text-text-faint">Set priority</span>{/if}{/snippet}
+			{@render value({ id: 'priority', name: 'Priority', kind: 'option' }, priority)}
+		</dd>
+	{/if}
+	{@render prop('Assignee')}
+	<dd class="flex min-h-row min-w-0 items-center">
+		{#snippet assignee()}<Avatar user={issue.assignee} />{#if issue.assignee}<span class="truncate">{issue.assignee.name}</span>{:else}<span class="text-text-faint">{can.assignee ? 'Assign' : 'Unassigned'}</span>{/if}{/snippet}
+		{@render value({ id: 'assignee', name: 'Assignee', kind: 'user' }, assignee)}
+	</dd>
+{/snippet}
+
+{#snippet controls()}
 		{#if nav}
 			<span class="text-small text-text-faint tabular-nums max-sm:hidden">{nav.index + 1} / {nav.total}</span>
 			<button class="grid size-control place-items-center rounded-md hover:bg-hover hover:text-text disabled:opacity-40" aria-label="Previous issue" title="Previous (K)" disabled={!nav.prev} onclick={nav.prev}><ChevronUp class="size-icon" /></button>
@@ -468,11 +526,54 @@
 				aria-pressed={issue.watching}
 				aria-label={issue.watching ? 'Stop watching' : 'Watch'}
 				title="{issue.watching ? 'Stop watching' : 'Watch'} (W)"
-				data-watch
 				onclick={() => watch(issue.key, !issue.watching).catch(onerror)}
 			>
 				{#if issue.watching}<Eye class="size-icon" />{:else}<EyeOff class="size-icon" />{/if}{#if issue.watchers}<span>{issue.watchers}</span>{/if}
 			</button>
+		{/if}
+{/snippet}
+
+<aside bind:clientWidth={width} class="@container group/detail flex min-h-0 w-full flex-1 flex-col bg-surface" onclickcapture={look} {ontouchstart} {ontouchend}>
+	<div class="flex h-11 shrink-0 items-center gap-1.5 px-3 text-text-muted @max-[38rem]:gap-0 @max-[38rem]:px-1 [&>button]:shrink-0 [&>a]:shrink-0 pointer-coarse:[&>button]:size-11 pointer-coarse:[&>a]:size-11">
+		{#if full}
+			<button class="grid size-control place-items-center rounded-md hover:bg-hover hover:text-text" aria-label="Back to list" title="Back to list (Esc)" onclick={onclose}><ArrowLeft class="size-icon" /></button>
+		{/if}
+		{#if !shortHeader}
+			<div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+				<ProjectIcon name={issue.project.name} avatar={issue.project.avatar} />
+				<span class="truncate max-sm:hidden">{issue.project.name}</span>
+				{#if issue.parent}
+					<span class="text-text-faint">›</span>
+					<button class="flex min-w-0 items-center gap-1.5 rounded px-1 hover:bg-hover hover:text-text" title="{issue.parent.key} {issue.parent.summary}" onclick={() => onopen(issue.parent!.key)}>
+						<JiraIcon url={issue.parent.typeIcon} title={issue.parent.type} />
+						<span class="truncate tabular-nums">{issue.parent.key}</span>
+						<span class="max-w-48 truncate max-md:hidden">{issue.parent.summary}</span>
+					</button>
+				{/if}
+				<span class="text-text-faint">›</span>
+			</div>
+		{/if}
+		<span class="group/key flex min-w-0 items-center gap-0.5 @min-[38rem]:shrink-0">
+			<span class="truncate text-text tabular-nums" title={issue.key}>{issue.key}</span>
+			<button
+				class="grid size-6 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text shrink-0 pointer-coarse:size-11 max-md:size-11 focus-visible:opacity-100 {copied ? '' : 'opacity-0 group-hover/key:opacity-100 pointer-coarse:opacity-100'}"
+				aria-label="Copy link to {issue.key}"
+				title="Copy link to Jira (⌘.)"
+				onclick={copyLink}>{#if copied}<Check class="size-icon-sm text-success" />{:else}<Copy class="size-icon-sm" />{/if}</button
+			>
+		</span>
+		<span class="ml-auto"></span>
+		{#if shortHeader && (nav || !full || issue.watching !== undefined)}
+			<button class="grid size-11 shrink-0 place-items-center rounded-md hover:bg-hover" aria-label="Issue actions" aria-expanded={!!actions} onclick={(e) => (actions = actions ? undefined : e.currentTarget)}><Ellipsis class="size-icon" /></button>
+			{#if actions}
+				<Popover anchor={actions.getBoundingClientRect()} owner={actions} label="Issue actions" class="p-2" onclose={() => (actions = undefined)}>
+					<div class="flex items-center justify-around gap-2 p-2 [&>button]:min-h-11 [&>button]:min-w-11">
+						{@render controls()}
+					</div>
+				</Popover>
+			{/if}
+		{:else}
+			{@render controls()}
 		{/if}
 		<a class="grid size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text" href="{site}/browse/{issue.key}" target="_blank" rel="noreferrer" aria-label="Open in Jira" title="Open in Jira (O)"><ExternalLink class="size-icon" /></a>
 		{#if !full}
@@ -480,12 +581,17 @@
 		{/if}
 	</div>
 
-	<!-- a grid: the text, then the activity under it, with the properties beside both (wide) or between them (narrow).
+	<!-- a grid: the text, then the activity under it, with the properties beside both (wide) or under the text (narrow).
 	     Wide, as Linear's: the text column stops at a readable width and the pair is centred in the panel -->
-	<div class="grid min-h-0 flex-1 content-start overflow-y-auto pb-(--page-bottom) @min-[48rem]:grid-cols-[minmax(0,51rem)_var(--props)] @min-[48rem]:grid-rows-[auto_1fr] @min-[48rem]:justify-center" style:--props="{$propsWidth}rem">
+	<div bind:this={scroller} class="grid min-h-0 flex-1 content-start overflow-y-auto pb-(--page-bottom) @min-[48rem]:grid-cols-[minmax(0,51rem)_var(--props)] @min-[48rem]:grid-rows-[auto_1fr] @min-[48rem]:justify-center" style:--props="{$propsWidth}rem">
 		<!-- the text in a readable column: 46rem and its padding -->
 		<div class="flex min-w-0 flex-col gap-6 p-5 pt-4 @min-[48rem]:px-10 @min-[48rem]:pt-8 @min-[48rem]:[grid-area:1/1]">
 			<div class="mx-auto flex w-full max-w-[46rem] flex-col gap-2">
+				{#if shortHeader && issue.parent}
+					<button class="flex min-h-control w-full min-w-0 items-center gap-1.5 text-left pointer-coarse:min-h-11 rounded-md text-small text-text-muted hover:text-text" title={issue.parent.summary} onclick={() => onopen(issue.parent!.key)}>
+						<ChevronUp class="size-icon-sm shrink-0" /><span class="max-w-32 truncate">{issue.parent.key}</span><span class="min-w-0 flex-1 truncate">{issue.parent.summary}</span>
+					</button>
+				{/if}
 				<!-- a one-line title that wraps: Enter saves instead of breaking the line -->
 				{#key issue.summary}
 					<textarea
@@ -496,10 +602,15 @@
 						onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), e.currentTarget.blur())}
 					></textarea>
 				{/key}
+				{#if compact}
+					<dl class="flex flex-wrap items-center gap-1.5 pb-1 text-small [&>dt]:sr-only [&>dd]:h-auto [&>dd]:max-w-full [&>dd]:rounded-md [&>dd]:bg-hover [&>dd]:px-2 [&>dd>button]:mr-[-0.5rem] [&>dd>button]:min-w-0 pointer-coarse:[&>dd>*]:min-h-11">
+						{@render basics()}
+					</dl>
+				{/if}
 				{#if !loaded}
 					{@render skeleton(4)}
 				{:else if description}
-					<Editor class="-mx-2 rounded-md px-2 py-1" content={description} placeholder="Add description…" people={findPeople} {upload} onsave={(d) => describe(issue.key, toAdf(d)).catch(onerror)} />
+					<Editor class="-mx-2 rounded-md px-2 py-1" content={description} placeholder="Add description…" people={findPeople} {upload} onsave={(d) => describe(issue.key, toAdf(d)).then(() => true, (e) => (onerror(e), false))} />
 				{:else if issue.description}
 					<!-- Server/DC's wiki markup; wiki.ts escapes it and links only http(s) -->
 					<div class="tiptap">{@html wiki(text(issue.description))}</div>
@@ -567,29 +678,12 @@
 		</div>
 
 		<!-- properties: Jiro's own, then the fields the project actually uses; the rest folded under More. Beside the text when
-		     there is room, else between the text and the comments, never above the title -->
+		     there is room, narrow, the three most used are under the title -->
 		<div class="relative px-5 @min-[48rem]:pt-6 @min-[48rem]:pb-3 @min-[48rem]:[grid-area:1/2/3/3]">
 			<!-- the column's edge drags only where it is a column -->
 			<Resizer bind:width={$propsWidth} min={13.75} max={30} initial={PROPS} edge="left" label="Resize properties" class="@max-[48rem]:hidden" />
 			<dl class="mx-auto grid w-full max-w-[46rem] grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 max-md:grid-cols-1 border-t pt-3 @min-[48rem]:sticky @min-[48rem]:top-0 @min-[48rem]:border-t-0 @min-[48rem]:pt-0">
-				{@render prop('Status')}
-				<dd class="flex h-row min-w-0 items-center">
-					<button class="-ml-2 flex h-control items-center gap-2 rounded-md px-2 text-text hover:bg-hover" data-status-button title="Change status (S)" onclick={(e) => onstatus(e.currentTarget, issue)}>
-						<StatusIcon cat={issue.status.cat} name={issue.status.name} /><span class="truncate">{issue.status.name}</span>
-					</button>
-				</dd>
-				{#if issue.priority || can.priority}
-					{@render prop('Priority')}
-					<dd class="flex min-h-row min-w-0 items-center">
-						{#snippet priority()}{#if issue.priority}<JiraIcon url={issue.priorityIcon} title={issue.priority} /><span class="truncate">{issue.priority}</span>{:else}<span class="text-text-faint">Set priority</span>{/if}{/snippet}
-						{@render value({ id: 'priority', name: 'Priority', kind: 'option' }, priority)}
-					</dd>
-				{/if}
-				{@render prop('Assignee')}
-				<dd class="flex min-h-row min-w-0 items-center">
-					{#snippet assignee()}<Avatar user={issue.assignee} />{#if issue.assignee}<span class="truncate">{issue.assignee.name}</span>{:else}<span class="text-text-faint">{can.assignee ? 'Assign' : 'Unassigned'}</span>{/if}{/snippet}
-					{@render value({ id: 'assignee', name: 'Assignee', kind: 'user' }, assignee)}
-				</dd>
+				{#if !compact}{@render basics()}{/if}
 				{@render prop('Type')}
 				<dd class="flex min-h-row min-w-0 items-center">
 					{#snippet type()}<JiraIcon url={issue.typeIcon} title={issue.type} /><span class="truncate">{issue.type}</span>{/snippet}
@@ -699,7 +793,8 @@
 										<div class="tiptap" bind:clientHeight={heights[c.id]}>{@html wiki(text(c.body))}</div>
 									{:else}
 										<!-- generateHTML escapes text, and adf.ts keeps only http(s) and mailto links -->
-										<div class="tiptap" bind:clientHeight={heights[c.id]}>{@html html(c.body, issue.attachments)}</div>
+										<!-- Static task boxes reflect Jira. Only the edit form may change them. -->
+										<fieldset disabled class="tiptap min-w-0 [&_label]:cursor-default" bind:clientHeight={heights[c.id]}>{@html html(c.body, issue.attachments)}</fieldset>
 									{/if}
 								</div>
 								{#if long(c.id)}<button class="self-start text-small text-text-muted hover:text-text" onclick={() => (unfolded[c.id] = !unfolded[c.id])}>{unfolded[c.id] ? 'Show less' : 'Show more'}</button>{/if}
@@ -733,6 +828,13 @@
 			</section>
 		</div>
 	</div>
+	{#if compact && !editing && showReplyLink}
+		<div class="shrink-0 border-t px-3 pt-1 pb-[calc(var(--page-bottom)+0.25rem)] group-has-[[contenteditable=true]:focus,textarea:focus,[aria-label=Formatting]:focus-within]/detail:hidden">
+			<button class="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-text-muted hover:bg-hover" onclick={focusReply}>
+				<MessageSquare class="size-icon-sm" />{(rich ? doc && toAdf(doc) : draft.trim()) ? 'Continue draft' : 'Add a comment…'}
+			</button>
+		</div>
+	{/if}
 </aside>
 
 {#snippet created()}
@@ -743,7 +845,7 @@
 {/snippet}
 
 {#snippet composer()}
-				<form class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
+				<form bind:this={reply} class="flex flex-col gap-2 rounded-lg border bg-card p-2 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
 					{#if rich}
 						{#key sent}
 							<Editor class="min-h-12 px-1" content={back} bind:doc people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} />
@@ -756,7 +858,7 @@
 							onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), send())}
 						></textarea>
 					{/if}
-					<button class="h-control self-end rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50" disabled={rich ? !(doc && toAdf(doc)) : !draft.trim()}>Comment</button>
+					<button class="h-control self-end rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={rich ? !(doc && toAdf(doc)) : !draft.trim()}>Comment</button>
 				</form>
 {/snippet}
 

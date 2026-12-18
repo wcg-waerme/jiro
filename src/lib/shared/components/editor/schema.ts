@@ -2,6 +2,7 @@
 // Jira document is lost by editing it here.
 import { Extension, Mark, Node } from '@tiptap/core';
 import type { DOMOutputSpec } from '@tiptap/pm/model';
+import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Mention from '@tiptap/extension-mention';
 import { TableKit } from '@tiptap/extension-table';
 import { Placeholder } from '@tiptap/extensions';
@@ -53,7 +54,55 @@ const AdfMarks = Mark.create({
 /** Keeps the ADF extras Tiptap has no use for (a table's layout, a cell's background, a paragraph's alignment). */
 const AdfAttrs = Extension.create({
 	name: 'adfAttrs',
-	addGlobalAttributes: () => [{ types: ['table', 'tableCell', 'tableHeader', 'paragraph', 'heading'], attributes: { adf: { default: null, rendered: false } } }]
+	addGlobalAttributes: () => [{ types: ['table', 'tableCell', 'tableHeader', 'paragraph', 'heading'], attributes: { adf: { default: null, rendered: false } } },
+		{ types: ['taskList', 'taskItem'], attributes: { adf: { default: null, rendered: false, keepOnSplit: false } } }]
+});
+
+/** Jira's panel (info, note, warning, error, success): its blocks, edited as any; its type and colour kept. */
+const Panel = Node.create({
+	name: 'panel',
+	group: 'block',
+	// what ADF lets a panel hold: no table, no other panel
+	content: '(paragraph|heading|bulletList|orderedList|codeBlock|taskList|horizontalRule|adfBlock)+',
+	defining: true,
+	addAttributes: () => ({ panelType: { default: 'info', rendered: false }, adf: { default: null, rendered: false } }),
+	renderHTML: ({ node }) => ['div', { class: 'adf-panel', 'data-panel': node.attrs.panelType }, 0]
+});
+
+/**
+ * Jira's expand: its title, then its blocks, edited as any; shut, as in Jira, till its title is clicked. A comment's
+ * HTML has a <details>; the editor its own toggle, which an edit inside doesn't redraw (a <details> there would be).
+ */
+const Expand = Node.create({
+	name: 'expand',
+	group: 'block',
+	content: 'block+',
+	defining: true,
+	addAttributes: () => ({ title: { default: '', rendered: false }, nested: { default: false, rendered: false }, adf: { default: null, rendered: false } }),
+	renderHTML: ({ node }) => ['details', { class: 'adf-expand' }, ['summary', { class: 'adf-expand-title' }, node.attrs.title || 'Details'], ['div', 0]],
+	addNodeView: () => ({ node }) => {
+		const dom = document.createElement('div');
+		dom.className = 'adf-expand';
+		dom.toggleAttribute('data-shut', true);
+		const title = document.createElement('button');
+		title.type = 'button';
+		title.className = 'adf-expand-title';
+		title.contentEditable = 'false';
+		title.textContent = node.attrs.title || 'Details';
+		title.setAttribute('aria-expanded', 'false');
+		title.onclick = () => title.setAttribute('aria-expanded', String(!dom.toggleAttribute('data-shut')));
+		// the focus stays where it was: folding one while writing keeps the caret
+		title.onmousedown = (e) => e.preventDefault();
+		const contentDOM = document.createElement('div');
+		dom.append(title, contentDOM);
+		return {
+			dom,
+			contentDOM,
+			update: (n) => n.type === node.type && ((title.textContent = n.attrs.title || 'Details'), true),
+			stopEvent: (e) => title.contains(e.target as globalThis.Node),
+			ignoreMutation: (m) => title.contains(m.target) || (m.target === dom && m.type === 'attributes')
+		};
+	}
 });
 
 export type Person = { id: string; label: string };
@@ -62,7 +111,13 @@ export type Person = { id: string; label: string };
 export const extensions = (placeholder = '', people?: Partial<SuggestionOptions<Person>>) => [
 	StarterKit.configure({ link: { autolink: true, openOnClick: false, defaultProtocol: 'https' }, trailingNode: false }),
 	TableKit.configure({ table: { resizable: false } }),
+	TaskList,
+	// the editor's own view of an item names its type too, as the static HTML of a comment does: the CSS finds both
+	// Jira's task items hold inline text and subtasks. Don't offer block transforms we cannot serialize.
+	TaskItem.extend({ content: () => 'paragraph+ taskList*' }).configure({ nested: true, HTMLAttributes: { 'data-type': 'taskItem' } }),
 	Mention.configure({ HTMLAttributes: { class: 'mention' }, ...(people && { suggestion: people }) }),
+	Panel,
+	Expand,
 	opaque('adfBlock', false),
 	opaque('adfInline', true),
 	AdfMarks,

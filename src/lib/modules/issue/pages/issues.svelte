@@ -41,7 +41,7 @@
 	import { columns, group, GROUP } from '#lib/modules/issue/model/grouping.ts';
 	import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import type { Issue, Transition } from '#lib/shared/jira/api.ts';
-	import { flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, transition, undo, unread } from '#lib/modules/issue/model/index.ts';
+	import { flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { findReleases, overdue, releaseLine, RELEASES, releases } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
@@ -294,11 +294,13 @@
 					{ id: 'labels', label: `Change labels of ${t.key}…`, hint: 'L', run: () => setTimeout(() => editProp('labels')) }
 				);
 		}
-		if (t && (key || peek))
+		if (t && (key || peek)) {
 			out.push(
-				{ id: 'time', label: `Log time on ${t.key}…`, hint: 'T', run: () => setTimeout(() => editProp('time')) },
-				{ id: 'watch', label: `${t.watching ? 'Stop watching' : 'Watch'} ${t.key}`, hint: 'W', run: () => document.querySelector<HTMLElement>('[data-watch]')?.click() }
+				{ id: 'time', label: `Log time on ${t.key}…`, hint: 'T', run: () => setTimeout(() => editProp('time')) }
 			);
+			if (t.watching !== undefined)
+				out.push({ id: 'watch', label: `${t.watching ? 'Stop watching' : 'Watch'} ${t.key}`, hint: 'W', run: () => watch(t.key, !t.watching).catch(report) });
+		}
 		out.push({ id: 'new', label: 'New issue…', hint: 'C', run: () => (creating = true) });
 		out.push({ id: 'undo', label: 'Undo the last change', hint: '⌘Z', run: takeBack });
 		out.push({ id: 'keys', label: 'Keyboard shortcuts', hint: '?', run: () => (help = true) });
@@ -368,6 +370,18 @@
 		requestAnimationFrame(() => cursor && document.querySelector(`[data-key="${CSS.escape(cursor)}"]`)?.scrollIntoView({ block: 'nearest' }));
 	}
 	const at = $derived(key ? order.findIndex((i) => i.key === key) : -1);
+	// The body already excludes iOS safe areas. Change the neighbour of the issue, never the editor itself.
+	let available = $state(0);
+	const touchIssue = $derived(touch && !!key && available < 75 * rem());
+	const split = $derived(touchIssue && available >= 50 * rem() && at >= 0);
+	let rail = $state<HTMLElement>();
+	$effect(() => {
+		const selected = key;
+		const el = rail;
+		if (!el || !selected) return;
+		const frame = requestAnimationFrame(() => el.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' }));
+		return () => cancelAnimationFrame(frame);
+	});
 	const step = (by: number) => {
 		const from = key ?? peek ?? cursor;
 		// the rows on screen when the list is (a folded group's are not), else the list's order
@@ -420,7 +434,7 @@
 		else if (k === 't' && (key || peek)) {
 			e.preventDefault();
 			editProp('time');
-		} else if (k === 'w' && (key || peek)) document.querySelector<HTMLElement>('[data-watch]')?.click();
+		} else if (k === 'w' && (key || peek) && target?.watching !== undefined) watch(target.key, !target.watching).catch(report);
 		else if (e.key === 'Escape') {
 			if (marked.length && !key) marked = [];
 			else if (key) back();
@@ -485,8 +499,15 @@
 {/snippet}
 
 {#if $ready && $me}
-	<div class="flex h-full safe-top {narrow ? 'bg-surface' : 'bg-sidebar'}">
-		{#if !narrow || drawer || slid.current > 0.001}
+	<div bind:clientWidth={available} class="flex h-full safe-top {narrow ? 'bg-surface' : 'bg-sidebar'}">
+		{#if split}
+			<nav bind:this={rail} class="flex w-72 flex-col pt-2" aria-label="Issues in this view">
+				<button class="flex min-h-11 items-center gap-2 px-4 font-medium hover:bg-hover" onclick={back}>
+					<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
+				</button>
+				<IssueList groups={mode === 'board' ? [{ id: view.id, label: 'Board', issues: order }] : groups} show={['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped} onend={() => more(view)} />
+			</nav>
+		{:else if (!touchIssue && !narrow) || (narrow && (drawer || slid.current > 0.001))}
 			<!-- narrow screens: the sidebar slides over the page; a strip of its colour to the left covers the overshoot.
 			     A swipe to the left shuts it, as a tap beside it does -->
 			{#if narrow}<button class="absolute inset-0 z-20 w-full bg-black/40" style:opacity={Math.min(1, slid.current)} aria-label="Close menu" onclick={() => (drawer = false)}></button>{/if}

@@ -88,6 +88,53 @@ test('timeline: a bar from the start date to the due date, the undated folded at
 	await expect(picker(page).getByRole('option', { name: /In Development/ })).toBeVisible();
 });
 
+test('a description’s task list shows its boxes; a tick reaches Jira as done', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const item = (localId: string, state: string, text: string) => ({ type: 'taskItem', attrs: { localId, state }, content: [{ type: 'text', text }] });
+	jira.issues.find((i) => i.key === 'DEMO-1')!.fields.description = { type: 'doc', version: 1, content: [{ type: 'taskList', attrs: { localId: 'l1' }, content: [item('a', 'TODO', 'cancel the old pipeline'), item('b', 'DONE', 'keep deploys')] }] } as any;
+	const fields = jira.issues[0].fields;
+	fields.comment.comments[0].body = fields.description;
+	await signIn(page);
+	await row(page, 'DEMO-1').click();
+	const readOnly = detail(page).locator('article input[type=checkbox]');
+	await expect(readOnly.first()).toBeDisabled();
+	await expect(readOnly.last()).toBeChecked();
+	const boxes = detail(page).locator('.tiptap[contenteditable] input[type="checkbox"]');
+	await expect(boxes).toHaveCount(2);
+	await expect(boxes.nth(1)).toBeChecked();
+	await expect(detail(page).locator('li[data-type="taskItem"] > div').first()).toHaveText('cancel the old pipeline');
+	await boxes.first().check();
+	await expect
+		.poll(() => (jira.writes.findLast((w) => w.body?.fields?.description) as any)?.body.fields.description.content[0].content.map((i: any) => [i.attrs.localId, i.attrs.state]))
+		.toEqual([['a', 'DONE'], ['b', 'DONE']]);
+	await page.reload();
+	await expect(boxes.first()).toBeChecked();
+	await expect(readOnly.first()).not.toBeChecked();
+	expect(jira.writes).toHaveLength(1);
+	jira.refuse = { status: 403, body: { errorMessages: ['Cannot edit this description'] } };
+	await boxes.first().uncheck();
+	await expect(page.getByRole('alert')).toContainText('Cannot edit this description');
+	await expect(boxes.first()).toBeChecked();
+});
+
+test('a description’s expand is shut, as in Jira, and opens at its title; an edit inside leaves it open', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.issues.find((i) => i.key === 'DEMO-1')!.fields.description = { type: 'doc', version: 1, content: [{ type: 'expand', attrs: { title: 'Logs' }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'stack trace here' }] }] }] } as any;
+	await signIn(page);
+	await row(page, 'DEMO-1').click();
+	const expand = detail(page).locator('.adf-expand');
+	await expect(expand.getByRole('button', { name: 'Logs' })).toBeVisible();
+	await expect(expand.getByText('stack trace here')).toBeHidden();
+	await expand.getByRole('button', { name: 'Logs' }).click();
+	await expect(expand.getByText('stack trace here')).toBeVisible();
+	await expand.getByText('stack trace here').click();
+	// a click inside an expand has its caret some 30ms later (Chrome, beside the title it keeps out of the text): keys
+	// typed sooner go nowhere, which no person is fast enough for
+	await expect.poll(() => page.evaluate(() => getSelection()?.type)).toBe('Caret');
+	await page.keyboard.type('XYZ');
+	await expect(expand.getByText(/XYZ/)).toBeVisible();
+});
+
 test('an issue in full: text, properties, activity; Esc goes back', async ({ page }) => {
 	await fakeJira(page);
 	await signIn(page);
@@ -791,6 +838,55 @@ test('a phone’s sidebar on a short screen scrolls instead of squeezing its row
 test.describe('a touch screen', () => {
 	// no motion: a sheet still sliding in is no target for a tap (Playwright scrolls to one that moves, which swipes the sheet shut)
 	test.use({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
+
+	test('W watches with the compact actions menu closed', async ({ page }) => {
+		const jira = await fakeJira(page);
+		await signIn(page);
+		await row(page, 'DEMO-1').tap();
+		await expect(detail(page).getByRole('button', { name: 'Issue actions' })).toHaveAttribute('aria-expanded', 'false');
+		await page.keyboard.press('w');
+		await expect.poll(() => jira.writes.at(-1)?.path).toMatch(/DEMO-1\/watchers$/);
+	});
+
+	test('folding keeps a checklist draft, its focus and the submit button in view', async ({ page }) => {
+		const jira = await fakeJira(page);
+		await signIn(page);
+		const first = row(page, 'DEMO-1');
+		await expect(first).toContainText('DEMO-1');
+		await first.tap();
+		const issue = detail(page);
+		const rail = page.getByRole('navigation', { name: 'Issues in this view' });
+		await expect(rail).toHaveCount(0);
+		await issue.getByRole('button', { name: 'Add a comment…' }).tap();
+		const form = issue.locator('form');
+		const draft = form.locator('[contenteditable=true]');
+		await expect(draft).toBeFocused();
+		await form.getByRole('button', { name: 'Checklist' }).tap();
+		await page.keyboard.type('Test with Wi-Fi off');
+		await expect(draft.getByRole('checkbox')).not.toBeChecked();
+		for (const width of [885, 347]) {
+			await page.setViewportSize({ width, height: width === 885 ? 669 : 425 });
+			await expect(rail).toHaveCount(width === 885 ? 1 : 0);
+			await expect(draft).toBeFocused();
+			await expect(draft).toContainText('Test with Wi-Fi off');
+			await expect(form).toBeInViewport({ ratio: 0.99 });
+		}
+		await form.getByRole('button', { name: 'Comment', exact: true }).tap();
+		await expect.poll(() => jira.writes.at(-1)?.body.body.content[0].type).toBe('taskList');
+		const own = issue.locator('article').filter({ hasText: 'Test with Wi-Fi off' });
+		await expect(own.getByRole('checkbox')).toBeDisabled();
+		await own.getByRole('button', { name: 'Edit comment' }).tap();
+		await own.getByRole('checkbox').check();
+		await own.getByRole('button', { name: 'Save' }).tap();
+		await expect.poll(() => jira.writes.at(-1)?.body.body.content[0].content[0].attrs.state).toBe('DONE');
+		await page.reload();
+		await expect(own.getByRole('checkbox')).toBeChecked();
+		await page.setViewportSize({ width: 885, height: 669 });
+		await rail.locator('[data-key="DEMO-2"]').tap();
+		await expect(issue.locator('textarea').first()).toHaveValue('Export report as CSV');
+		await issue.getByRole('button', { name: 'Back to list' }).tap();
+		await expect(first).toBeVisible();
+	});
 
 	test('the status picker opens with no keyboard, and a keyboard showing (a shorter window, the document nudged) keeps it', async ({ page }) => {
 		const jira = await fakeJira(page);

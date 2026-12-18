@@ -64,7 +64,7 @@
 
 	// a group folded or unfolded by hand; untouched, a Done one (the category, or a status in it) starts folded
 	let collapsed = $state<Record<string, boolean>>({});
-	const folded = (g: Group) => collapsed[g.id] ?? g.cat === 'done';
+	const folded = (g: Group) => collapsed[g.id] ?? (g.cat === 'done' && !g.issues.some((i) => i.key === selected));
 	const has = (p: string) => show.includes(p);
 	// the key column as wide as the longest key, so the status icons line up without a gap after DEMO-1
 	const keyWidth = $derived(Math.max(0, ...groups.flatMap((g) => g.issues.map((i) => i.key.length))) + 1);
@@ -132,8 +132,9 @@
 				{#if !folded(g)}
 					{#each g.issues.slice(0, room[n]) as i (i.key)}
 						<button
-							class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left max-md:h-12 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] {marked.includes(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {drag === i.key ? 'opacity-40' : ''}"
+							class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-12 @max-[34rem]:h-auto @max-[34rem]:min-h-14 @max-[34rem]:gap-1.5 @max-[34rem]:px-2 @max-[34rem]:py-2 @max-[34rem]:[contain-intrinsic-size:auto_3.5rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] {marked.includes(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {drag === i.key ? 'opacity-40' : ''}"
 							data-key={i.key}
+							aria-current={selected === i.key ? 'true' : undefined}
 							aria-pressed={marked.includes(i.key) || undefined}
 							draggable={!!onmove && !touch}
 							ondragstart={(e) => (e.dataTransfer!.setData('text/plain', `${i.key} ${i.summary}`), requestAnimationFrame(() => (drag = i.key)))}
@@ -141,28 +142,31 @@
 							onclick={(e) => click(e, i)}
 						>
 							{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 max-md:-my-3 max-md:py-3 {onprop ? 'hover:bg-selected' : ''}" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
-							{#if has('key')}<span class="shrink-0 truncate text-text-muted tabular-nums @max-sm:hidden" style:width="{keyWidth}ch">{i.key}</span>{/if}
-							<span class="-m-1 grid place-items-center rounded p-1 hover:bg-selected max-md:-mx-2.5 max-md:-my-3 max-md:px-2.5 max-md:py-3" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>
+							{#if has('key')}<span class="shrink-0 truncate text-text-muted tabular-nums @max-[34rem]:hidden" style:width="{keyWidth}ch">{i.key}</span>{/if}
+							<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected pointer-coarse:size-11 max-md:size-11" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>
 							{#if has('type')}<JiraIcon url={i.typeIcon} title={i.type} />{/if}
 							<!-- the title and the chips give way together, as Linear's: the longer the more; a chip down to its icon, its
 							     text clipped, the title down to a few words -->
-							<span class="min-w-24 flex-auto truncate text-text {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
+							<span class="min-w-24 flex-auto truncate @max-[34rem]:min-w-0 @max-[34rem]:flex-1 @max-[34rem]:whitespace-normal">
+								{#if has('key')}<span class="hidden truncate text-small text-text-muted tabular-nums @max-[34rem]:block">{i.key}</span>{/if}
+								<span class="text-text @max-[34rem]:line-clamp-2 @max-[34rem]:[overflow-wrap:anywhere] {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
+							</span>
 							{#if unread(i)}<span class="size-1.5 shrink-0 rounded-full bg-accent" title="Updated since you looked"></span>{/if}
-							<span class="flex min-w-0 items-center justify-end gap-1 overflow-x-clip"><!-- clipped sideways only: a chip stands a little above and below the row's text -->
+							<span class="flex min-w-0 items-center justify-end gap-1 overflow-x-clip @max-[34rem]:max-w-[22%] @max-[26rem]:hidden"><!-- clipped sideways only: a chip stands a little above and below the row's text -->
 								{#if has('labels') && !i.labels.length && onprop}
 									<!-- no labels: a faint tag on the row's hover, to add the first -->
 									<span class="grid size-5 place-items-center rounded-full text-text-faint opacity-0 group-hover/row:opacity-100 pointer-coarse:hidden hover:bg-selected hover:text-text" data-prop="labels" title="Add labels (L)"><Tag class="size-icon-sm" /></span>
 								{:else if has('labels') && i.labels.length}
 									<span class="-my-1 flex min-w-0 items-center gap-1 overflow-hidden rounded-full p-0.5 {onprop ? 'hover:bg-selected' : ''}" data-prop="labels" title="Change labels (L)">
 										{#each i.labels.slice(0, 2) as l (l)}
-											<span class="flex h-5 max-w-32 min-w-5.5 items-center gap-1.5 overflow-hidden rounded-full border px-2 text-tiny text-text-muted" title={l}><span class="size-1.5 shrink-0 rounded-full" style:background={color(l)}></span><span class="min-w-0 overflow-hidden whitespace-nowrap">{l}</span></span>
+											<span class="flex h-5 max-w-32 min-w-5.5 items-center gap-1.5 overflow-hidden rounded-full border px-2 text-tiny text-text-muted" title={l}><span class="size-1.5 shrink-0 rounded-full" style:background={color(l)}></span><span class="min-w-0 truncate">{l}</span></span>
 										{/each}
 									</span>
 								{/if}
 								{#if has('mrs')}{#each mrsOf(i, $linked) as u (u)}<MrStatus url={u} compact />{/each}{/if}
 							</span>
 							{#if has('status')}<span class="shrink-0 truncate text-small text-text-faint @max-xl:hidden">{i.status.name}</span>{/if}
-							{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 max-md:-mx-2.5 max-md:-my-3 max-md:px-2.5 max-md:py-3 {onprop ? 'hover:bg-selected' : ''}" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}
+							{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 pointer-coarse:size-11 max-md:size-11 {onprop ? 'hover:bg-selected' : ''}" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}
 							{#if has('updated')}<span class="w-12 shrink-0 text-right text-small text-text-faint @max-md:hidden">{day(i.updated)}</span>{/if}
 						</button>
 					{/each}
