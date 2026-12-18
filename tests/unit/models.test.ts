@@ -155,6 +155,7 @@ test('offline: writes queue and keep showing; back online they go in order, a re
 test('attach: the files go as a form; each comes back with its media id from the redirect', async () => {
 	let form: FormData | undefined;
 	jiraSays = (method, url, body) => {
+		if (url.endsWith('A-1?fields=project')) return ok(raw('A-1', 'now'));
 		if (url.endsWith('/attachments')) return (form = body), ok([{ id: 7, filename: 'a.png', mimeType: 'image/png', size: 3 }]);
 		if (url.includes('/attachment/content/7')) return new Response('x', { headers: { 'X-Jira-Location': 'https://api.media.atlassian.com/file/3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6/binary?token=t' } });
 	};

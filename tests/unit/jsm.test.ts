@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { error, me, offline } from '#lib/modules/session/model/session.model.ts';
 import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
-import { sendCustomerDocument, projectKind, requestAccess, postRequestComment, requestAudiences, ordinaryCommentTarget } from '#lib/modules/issue/model/service-request.ts';
+import { requestFiles, setRequestFiles, sendCustomerDocument, projectKind, requestAccess, postRequestComment, requestAudiences, ordinaryCommentTarget } from '#lib/modules/issue/model/service-request.ts';
 import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
+import { attach } from '#lib/modules/issue/model/edit.model.ts';
 import { issues, open } from '#lib/modules/issue/model/issue.model.ts';
 import { flush, notice, queue, send } from '#lib/modules/issue/model/queue.model.ts';
 
@@ -153,7 +154,7 @@ test('a queued comment on an issue now in a service project is restored for revi
 	}
 });
 
-test('normal comments and edits check the live target before the first write, even with an ordinary cached project', async () => {
+test('ordinary files, comments and edits check the live target before the first write, even with an ordinary cached project', async () => {
 	const saved = issues.get();
 	const key = ticket.key;
 	let writes = 0;
@@ -164,6 +165,7 @@ test('normal comments and edits check the live target before the first write, ev
 				if (init?.method !== 'GET') writes++;
 				return json({ key: live, fields: { project: { key: 'DESK', projectTypeKey: type } } });
 			}) as typeof fetch;
+			await expect(attach(key, [new File(['Private'], 'private.txt')])).rejects.toThrow('Check the audience');
 			for (const version of ['2', '3']) {
 				const path = 'api/' + version + '/issue/' + key + '/comment';
 				await expect(send(key, 'POST', path, { body: 'Private' }, 'Commenting')).rejects.toThrow('Check the audience');
@@ -263,4 +265,15 @@ test('a successful platform write still needs customer visibility confirmation f
 	expect(writes).toBe(1);
 	expect(queue.get()).toEqual([]);
 	expect(updateLocks.get()).toBe(0);
+});
+
+test('unsent files stay in the current login and cannot be restored by a stale composer', () => {
+	const files = [new File(['Private'], 'trace.txt')];
+	setRequestFiles(account, ticket.key, 'internal', files);
+	me.set({ ...account });
+	expect(requestFiles.get()[ticket.key]).toEqual({ internal: files, public: [] });
+	me.set({ ...account, sessionId: 'other' });
+	expect(requestFiles.get()).toEqual({});
+	setRequestFiles(account, ticket.key, 'public', files);
+	expect(requestFiles.get()).toEqual({});
 });

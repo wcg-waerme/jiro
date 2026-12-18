@@ -17,7 +17,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { Spring } from 'svelte/motion';
 	import { tick, untrack } from 'svelte';
-	import { goto, onNavigate } from '$app/navigation';
+	import { beforeNavigate, goto, onNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { CommandPalette, type Action } from '#lib/modules/app/components/command-palette/index.ts';
@@ -41,7 +41,7 @@
 	import { columns, group, groupOf, type Group } from '#lib/modules/issue/model/grouping.ts';
 	import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import { and, type Issue, type Sprint, type Transition } from '#lib/shared/jira/api.ts';
-	import { each, flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, seen, sprintField, toSprint, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
+	import { each, flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, requestFiles, setRequestFiles, seen, sprintField, toSprint, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
@@ -551,6 +551,17 @@
 		return () => clearInterval(tick);
 	});
 
+	// File objects survive in-app navigation but cannot be restored after leaving the tab.
+	beforeNavigate(({ cancel, willUnload }) => {
+		if (willUnload && Object.keys(requestFiles.get()).length) cancel();
+	});
+
+	function discardFiles(ticket: string) {
+		if (!$me || !confirm('Discard all unsent files for ' + ticket + '?')) return;
+		setRequestFiles($me, ticket, 'internal', []);
+		setRequestFiles($me, ticket, 'public', []);
+	}
+
 	// a view or an opened issue is a new history entry; stepping to the next or previous issue (J/K) replaces it, so Back
 	// leaves the issue rather than walking every one passed
 	const go = (viewId: string, issue: string | null, replace = false) =>
@@ -799,6 +810,16 @@
 						</div>
 					{/if}
 				{:else}
+					{#if Object.keys($requestFiles).length}
+						<div class="flex shrink-0 gap-1 overflow-x-auto px-3 py-1 text-small text-text-muted" aria-label="Unsent files" role="group">
+							{#each Object.keys($requestFiles) as ticket (ticket)}
+								<div class="flex shrink-0 items-center rounded-md border">
+									<button class="min-h-control px-2 hover:bg-hover pointer-coarse:min-h-11" onclick={() => openIssue(ticket)}>Unsent files · {ticket}</button>
+									<button class="grid size-7 place-items-center hover:bg-hover pointer-coarse:size-11" aria-label={'Discard unsent files for ' + ticket} onclick={() => discardFiles(ticket)}><X class="size-icon-sm" /></button>
+								</div>
+							{/each}
+						</div>
+					{/if}
 					<!-- a phone's is Linear's iOS one: round glass buttons on top, the name large under them -->
 					<header class="flex h-11 shrink-0 items-center gap-1 px-3 max-md:h-auto max-md:flex-wrap max-md:gap-y-3 max-md:px-5 max-md:pt-1 max-md:pb-2">
 						{#if narrow}<button class="grid size-8 place-items-center max-md:size-control rounded-md text-text-faint hover:bg-hover hover:text-text max-md:glass max-md:rounded-full max-md:text-text" aria-label="Menu" onclick={() => (drawer = true)}><Menu class="size-icon" /></button>{/if}

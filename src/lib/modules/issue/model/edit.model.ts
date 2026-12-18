@@ -501,15 +501,25 @@ export const deleteComment = (key: string, id: string) => rewrite(key, (all) => 
 
 /** Attaches files to the issue (a paste, a drop) and answers them, each with its media id on Cloud. Not queued offline. */
 export async function attach(key: string, files: File[]): Promise<Attachment[]> {
-	const form = new FormData();
-	for (const f of files) form.append('file', f, f.name);
-	const cloud = me.get()?.kind === 'cloud';
-	const added = await Promise.all(
-		(await api<any[]>('POST', `${path(key)}/attachments`, form)).map(attachment).map(async (a) => ({ ...a, mediaId: cloud ? await mediaIdOf(a.id) : undefined }))
-	);
-	const i = issues.get()[key];
-	if (i) put({ ...i, attachments: [...(i.attachments ?? []), ...added] });
-	return added;
+	const owner = me.get();
+	const release = holdUpdate();
+	try {
+		if (!owner || !await ordinaryCommentTarget(key) || !sameSession(owner))
+			throw new Error('Check the audience before attaching files. Reopen the issue.');
+		const form = new FormData();
+		for (const f of files) form.append('file', f, f.name);
+		const uploaded = await api<any[]>('POST', path(key) + '/attachments', form);
+		if (!sameSession(owner)) throw new Error('Session changed. Check the files in Jira.');
+		const added = await Promise.all(uploaded.map(attachment).map(async (a) => ({
+			...a, mediaId: owner.kind === 'cloud' ? await mediaIdOf(a.id) : undefined
+		})));
+		if (!sameSession(owner)) throw new Error('Session changed. Check the files in Jira.');
+		const i = issues.get()[key];
+		if (i) put({ ...i, attachments: [...(i.attachments ?? []), ...added] });
+		return added;
+	} finally {
+		release();
+	}
 }
 
 /** Takes the file off the issue at once; Jira's refusal (only its author or an admin may) puts it back and throws. */

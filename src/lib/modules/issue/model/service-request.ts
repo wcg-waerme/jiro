@@ -1,3 +1,4 @@
+import { atom } from 'nanostores';
 import { api, JiraError, type Issue, type Me } from '#lib/shared/jira/api.ts';
 import type { Adf } from '#lib/shared/jira/adf.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
@@ -31,6 +32,22 @@ async function resolveKind(project: { key: string; type?: string }) {
 export function sameSession(account: Me | null): account is Me {
 	const now = me.get();
 	return !!account && now?.site === account.site && now.user.id === account.user.id && now.sessionId === account.sessionId;
+}
+
+// Files belong to the current tab and login, across list previews and full views.
+// Never serialize a File or restore it in a different account.
+export const requestFiles = atom<Record<string, Record<RequestAudience, File[]>>>({});
+me.listen((_, previous) => {
+	if (!previous || !sameSession(previous)) requestFiles.set({});
+});
+
+export function setRequestFiles(owner: Me, key: string, audience: RequestAudience, files: File[]) {
+	if (!sameSession(owner)) return;
+	const next = { ...requestFiles.get() };
+	const current = next[key] ?? { internal: [], public: [] };
+	next[key] = { ...current, [audience]: files };
+	if (!next[key].internal.length && !next[key].public.length) delete next[key];
+	requestFiles.set(next);
 }
 
 /** An older queued Jira comment has no intended JSM audience. The issue may have moved in the meantime. */

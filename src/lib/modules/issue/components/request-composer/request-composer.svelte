@@ -1,14 +1,12 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { beforeNavigate } from '$app/navigation';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import X from '@lucide/svelte/icons/x';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
-	import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 	import { toAdf, type Pm } from '#lib/shared/jira/adf.ts';
 	import LockKeyhole from '@lucide/svelte/icons/lock-keyhole';
 	import Mail from '@lucide/svelte/icons/mail';
-	import { beginDraft, draftsFor, findPeople, open, sendCustomerDocument, postRequestComment, registerComposer, sameSession, type RequestAudience } from '#lib/modules/issue/model/index.ts';
+	import { beginDraft, draftsFor, findPeople, open, sendCustomerDocument, postRequestComment, registerComposer, requestFiles, setRequestFiles, sameSession, type RequestAudience } from '#lib/modules/issue/model/index.ts';
 	import type { Issue, Me } from '#lib/shared/jira/api.ts';
 
 	let { issue, account, newest, form = $bindable(), hasDraft = $bindable(false), onerror }: {
@@ -36,11 +34,11 @@
 	const saved = drafts?.get()[slot('formatted')];
 	const empty = (): Pm => ({ type: 'doc', content: [{ type: 'paragraph' }] });
 	let doc = $state<Pm>(typeof saved === 'object' ? saved : empty());
-	let formatted = $state(owner.kind === 'cloud' && !!saved);
+	let formatted = $state(owner.kind === 'cloud' && !!saved && !requestFiles.get()[key]?.public.length);
 	const rich = $derived(audience === 'public' && formatted);
 	const documentBody = $derived(toAdf(doc));
 	let picker = $state<HTMLInputElement>();
-	const files = $state<Record<RequestAudience, File[]>>({ internal: [], public: [] });
+	const files = $derived($requestFiles[key] ?? { internal: [], public: [] });
 	const staged = $derived(files.internal.length + files.public.length);
 	let sending = $state(false);
 	let fileHint = $state(false);
@@ -56,25 +54,37 @@
 		read: () => doc,
 		replace: (value) => (doc = typeof value === 'object' ? value : empty())
 	}));
-	$effect(() => {
-		if (rich && sameSession(owner)) drafts?.setKey(slot('formatted'), documentBody ? $state.snapshot(doc) : undefined);
-	});
+	function editDocument(value: Pm) {
+		doc = value;
+		if (sameSession(owner)) drafts?.setKey(slot('formatted'), toAdf(value) ? value : undefined);
+	}
+
+	// Another tab can edit, send or discard a draft while this editor is hidden.
+	// Opening a composer must never write an older snapshot over that newer state.
+	function refreshReply() {
+		const latest = draftsFor(owner.site, owner.user.id)?.get();
+		const richDraft = latest?.[slot('formatted')];
+		const plainDraft = latest?.[slot('public')];
+		doc = typeof richDraft === 'object' ? richDraft : empty();
+		bodies.public = typeof plainDraft === 'string' ? plainDraft : '';
+	}
+
+	function selectAudience(target: RequestAudience) {
+		if (target === audience || !sameSession(owner)) return;
+		if (target === 'public') refreshReply();
+		else bodies.internal = read('internal');
+		audience = target;
+	}
 	const hasText = $derived(rich ? !!documentBody : !!bodies[audience].trim());
 	$effect(() => {
 		hasDraft = hasText || !!staged || !!documentBody || !!bodies.public || !!bodies.internal;
-	});
-	$effect(() => {
-		if (staged) return holdUpdate();
-	});
-	beforeNavigate(({ cancel, willUnload, to }) => {
-		if (!staged || !sameSession(owner) || to?.url.pathname.endsWith('/' + key)) return;
-		if (willUnload || !window.confirm('Leave this request and discard unsent files?')) cancel();
 	});
 
 	// Workflow failures can restore a separate plain-text reply. Never overwrite it
 	// or silently flatten formatting to satisfy JSM's string-only attachment field.
 	function toggleFormat() {
 		if (!sameSession(owner)) return;
+		refreshReply();
 		if (formatted && documentBody && !bodies.public && doc.content?.every((p) => p.type === 'paragraph' &&
 			(p.content ?? []).every((node) => node.type === 'text' && !node.marks?.length))) {
 			// A simple paragraph draft can travel back to the file composer losslessly.
@@ -106,7 +116,7 @@
 			fileHint = true;
 			return;
 		}
-		files[audience].push(...list);
+		setRequestFiles(owner, key, audience, [...files[audience], ...list]);
 	}
 	function write(value: string) {
 		bodies[audience] = value;
@@ -126,7 +136,10 @@
 			if (rich && documentBody) await sendCustomerDocument(issue, owner, documentBody);
 			else await postRequestComment(issue, owner, target, text, attachments);
 			finish(sameSession(owner));
-			files[target] = [];
+			if (attachments.length) {
+				const current = requestFiles.get()[key]?.[target] ?? [];
+				setRequestFiles(owner, key, target, current.filter((file) => !attachments.includes(file)));
+			}
 			if (rich) formatted = false;
 			fileHint = false;
 			audience = 'internal';
@@ -151,7 +164,7 @@
 		{#each ['internal', 'public'] as const as target (target)}
 			<button type="button" aria-pressed={audience === target} disabled={sending}
 				class="flex min-h-control items-center justify-center gap-1 rounded-md p-1 text-text-muted hover:text-text aria-pressed:bg-accent-tint aria-pressed:font-medium aria-pressed:text-text pointer-coarse:min-h-11"
-				onclick={() => (audience = target)}>
+				onclick={() => selectAudience(target)}>
 				{#if target === 'internal'}
 					<LockKeyhole class="size-icon-sm shrink-0" />Internal note
 				{:else}
@@ -164,7 +177,7 @@
 	<p class="px-1 text-small text-text-muted">{audience === 'internal' ? 'Hidden from customers.' : 'Visible to customers. Jira handles notifications.'}</p>
 	{#if rich}
 		<div inert={sending}>
-			<Editor class="min-h-16 px-1" content={doc} bind:doc people={findPeople} placeholder="Write a formatted reply…" onsubmit={send} />
+			<Editor class="min-h-16 px-1" content={doc} onchange={editDocument} people={findPeople} placeholder="Write a formatted reply…" onsubmit={send} />
 		</div>
 	{:else}
 		<textarea
@@ -182,7 +195,7 @@
 				<Paperclip class="size-icon-sm shrink-0" />
 				<span class="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
 				<button type="button" class="grid size-7 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11"
-					disabled={sending} aria-label={'Remove ' + file.name} onclick={() => files[audience].splice(i, 1)}>
+					disabled={sending} aria-label={'Remove ' + file.name} onclick={() => setRequestFiles(owner, key, audience, files[audience].filter((_, index) => index !== i))}>
 					<X class="size-icon-sm" />
 				</button>
 			</div>

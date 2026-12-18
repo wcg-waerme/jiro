@@ -311,3 +311,64 @@ test('a formatted customer reply survives reload and can be edited only with ver
 	expect(api.posts).toEqual([]);
 	expect(jira.writes).toEqual([]);
 });
+
+test('opening a second composer cannot erase or resurrect a formatted reply from the first tab', async ({ page, context }) => {
+	const { start } = await serviceDesk(page);
+	await start();
+	const other = await context.newPage();
+	await serviceDesk(other);
+	await other.goto(page.url());
+	const reply = (p: Page) => p.getByRole('button', { name: /^Reply to customer/ });
+	const editor = (p: Page) => p.locator('aside form [contenteditable=true]');
+	await reply(other).click();
+	await reply(page).click();
+	await page.getByRole('button', { name: 'Format reply' }).click();
+	await editor(page).fill('Unsaved response');
+	await other.getByRole('button', { name: /Format reply/ }).click();
+	await expect(editor(other)).toHaveText('Unsaved response');
+	await page.reload();
+	await reply(page).click();
+	await expect(editor(page)).toHaveText('Unsaved response');
+	await editor(page).fill('');
+	await other.getByRole('button', { name: /^Internal note/ }).click();
+	await reply(other).click();
+	await expect(editor(other)).toHaveText('');
+	await page.reload();
+	await reply(page).click();
+	await expect(page.getByLabel('Customer reply')).toHaveValue('');
+});
+
+test('staged files stay scoped to the request through preview, full view, closing and discarding', async ({ page }) => {
+	const { api, jira } = await serviceDesk(page);
+	await signIn(page);
+	const preview = async () => {
+		await page.locator('main [data-key="DEMO-1"]').hover();
+		await page.keyboard.press('Space');
+		await page.getByLabel('Request attachments').waitFor({ state: 'attached' });
+	};
+	const file = { name: 'unsent.txt', buffer: Buffer.from('local file'), mimeType: 'text/plain' };
+	const remove = page.getByRole('button', { name: 'Remove unsent.txt' });
+	await preview();
+	await page.getByLabel('Request attachments').setInputFiles(file);
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(remove).toHaveCount(0);
+	await expect(page.getByText('Unsent files · DEMO-1')).toBeVisible();
+	await preview();
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Issue actions' }).click();
+	await page.getByRole('button', { name: 'Open full' }).click();
+	await expect(page).toHaveURL(/\/mine\/DEMO-1$/);
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Back to list' }).click();
+	await page.getByText('Unsent files · DEMO-1').click();
+	await expect(remove).toBeVisible();
+	await page.getByRole('button', { name: 'Back to list' }).click();
+	page.once('dialog', (d) => d.accept());
+	await page.getByRole('button', { name: 'Discard unsent files for DEMO-1' }).click();
+	await expect(page.getByText('Unsent files · DEMO-1')).toHaveCount(0);
+	await preview();
+	await expect(remove).toHaveCount(0);
+	expect(api.posts).toHaveLength(0);
+	expect(jira.writes).toHaveLength(0);
+});

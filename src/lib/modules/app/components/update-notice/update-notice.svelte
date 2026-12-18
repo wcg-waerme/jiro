@@ -2,11 +2,12 @@
 	import { onMount } from 'svelte';
 	import { updated } from '$app/state';
 	import { activateUpdate } from '#lib/modules/app/model/index.ts';
-	import { draftsFor, queue } from '#lib/modules/issue/model/index.ts';
+	import { draftsFor, queue, requestFiles } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { drafts } from '#lib/modules/views/model/index.ts';
 	import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
 
+	const unsent = $derived(Object.keys($requestFiles));
 	let online = $state(true);
 	let later = $state(false);
 	let loading = $state(false);
@@ -59,7 +60,7 @@
 	}
 
 	function blocked() {
-		return !navigator.onLine || document.hidden || updateLocks.get() > 0 || queue.get().length > 0 ||
+		return !navigator.onLine || document.hidden || Object.keys(requestFiles.get()).length > 0 || updateLocks.get() > 0 || queue.get().length > 0 ||
 			document.querySelector('dialog[open], [role="dialog"]:not(dialog), [aria-busy="true"]');
 	}
 
@@ -98,7 +99,9 @@
 	>
 		<div role="status" class="mr-auto pr-2">
 			<span class="font-medium">Update available</span>
-			{#if $updateLocks || $queue.length}
+			{#if unsent.length}
+				<p class="text-small text-text-muted">Unsent files on {unsent[0]}</p>
+			{:else if $updateLocks || $queue.length}
 				<p class="text-small text-text-muted">Waiting for pending changes</p>
 			{:else if message}
 				<p class="text-small text-text-muted">{message}</p>
@@ -108,7 +111,7 @@
 		<button
 			type="button"
 			class="h-control rounded-lg bg-accent px-3 text-on-accent disabled:opacity-50 pointer-coarse:min-h-11"
-			disabled={loading || $updateLocks > 0 || $queue.length > 0}
+			disabled={loading || unsent.length > 0 || $updateLocks > 0 || $queue.length > 0}
 			onclick={reload}
 		>{loading ? 'Updating…' : 'Reload'}</button>
 	</div>
