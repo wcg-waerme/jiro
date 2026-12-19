@@ -1,17 +1,19 @@
 <script lang="ts">
-	// The fields a Jira screen won't go without (creating an issue, a transition), each with the control of its kind.
+	// The fields on a Jira screen (creating an issue, a transition), each with the control of its kind.
 	// Inside a modal <dialog>, its pickers with it: a modal one makes the rest of the page inert.
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import type { User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { change, editor } from '#lib/shared/jira/fields.ts';
+	import { toAdf } from '#lib/shared/jira/adf.ts';
 	import { issues, people, searchPeople, type ScreenField } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 
-	let { fields, prefix, class: cls = '' }: { fields: Array<[string, ScreenField]>; /** Starts the controls' ids. */ prefix: string; class?: string } = $props();
+	let { fields, prefix, documents = false, class: cls = '' }: { fields: Array<[string, ScreenField]>; /** Starts the controls' ids. */ prefix: string; /** Cloud creates use v3. Transitions and Server use plain strings. */ documents?: boolean; class?: string } = $props();
 
 	const rich = $derived($me?.kind === 'cloud');
+	const multiline = (id: string, f: ScreenField) => id === 'description' || id === 'environment' || f.schema.custom?.endsWith(':textarea');
 	/** The values of choices, dates, numbers and text, as their controls give them. */
 	let typed = $state<Record<string, string>>({});
 	const child = $state<Record<string, string>>({});
@@ -45,6 +47,9 @@
 				out[id] = sub ? { id: v, child: { id: sub.id } } : change.option(opt).body;
 			}
 			else if (kind === 'options') out[id] = change.options((f.options ?? []).filter((o) => multiple[id].includes(o.id))).body;
+			else if (documents && kind === 'text' && multiline(id, f)) out[id] = toAdf({
+				type: 'doc', content: v.split(/\r?\n/).map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] }))
+			});
 			else if (kind === 'date' || kind === 'number' || kind === 'text') out[id] = change[kind](v).body;
 		}
 		return out;
@@ -80,16 +85,16 @@
 			{/if}
 		{:else if f.schema.type === 'datetime'}
 			<input id="{prefix}-{id}" class={control} type="datetime-local" bind:value={typed[id]} required={f.required} />
-		{:else if kind === 'text' && (id === 'description' || id === 'environment' || f.schema.custom?.endsWith(':textarea'))}
+		{:else if kind === 'text' && multiline(id, f)}
 			<textarea id="{prefix}-{id}" class="min-h-20 rounded-md border bg-card p-2" bind:value={typed[id]} required={f.required}></textarea>
 		{:else if kind === 'date' || kind === 'number' || kind === 'text'}
 			<input id="{prefix}-{id}" class={control} type={kind} step="any" bind:value={typed[id]} required={f.required} />
 		{:else if kind === 'user'}
-			<button id="{prefix}-{id}" type="button" class="flex h-control items-center gap-1.5 justify-self-start rounded-md border px-2 text-control hover:bg-hover" onclick={(e) => pick('user', e, id)}>
-				<Avatar user={userOf(id)} />{userOf(id)?.name ?? 'Pick someone'}
+			<button id="{prefix}-{id}" type="button" class="flex h-control max-w-full items-center gap-1.5 justify-self-start rounded-md border px-2 text-control hover:bg-hover pointer-coarse:min-h-11" onclick={(e) => pick('user', e, id)}>
+				<Avatar user={userOf(id)} /><span class="truncate">{userOf(id)?.name ?? 'Pick someone'}</span>
 			</button>
 		{:else if kind === 'labels'}
-			<button id="{prefix}-{id}" type="button" class="flex h-control max-w-full items-center justify-self-start rounded-md border px-2 text-control hover:bg-hover" onclick={(e) => pick('labels', e, id)}>
+			<button id="{prefix}-{id}" type="button" class="flex h-control max-w-full items-center justify-self-start rounded-md border px-2 text-control hover:bg-hover pointer-coarse:min-h-11" onclick={(e) => pick('labels', e, id)}>
 				<span class="truncate">{labelsOf(id).join(', ') || 'Pick labels'}</span>
 			</button>
 		{:else}

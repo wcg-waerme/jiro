@@ -64,7 +64,9 @@ test('editing a saved filter changes only the draft until Save and survives a re
 	await page.locator('nav').getByRole('button', { name: 'Team bugs' }).click();
 	const trigger = page.getByRole('button', { name: 'Rules', exact: true });
 	const dialog = page.getByRole('dialog', { name: 'Filter rules' });
-	const query = page.getByRole('searchbox', { name: 'Filter’s JQL' });
+	const query = page.getByRole('searchbox', { name: 'View query' });
+	await expect(query).toHaveCount(0);
+	await page.getByRole('button', { name: 'Edit view query' }).click();
 	await trigger.click();
 	await dialog.getByLabel('Match rules').selectOption('OR');
 	await page.keyboard.press('Escape');
@@ -87,6 +89,7 @@ test('editing a saved filter changes only the draft until Save and survives a re
 	await expect.poll(() => jira.filters[0].jql).toBe(edited);
 	await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0);
 	await page.reload();
+	await page.getByRole('button', { name: 'Edit view query' }).click();
 	await expect(query).toHaveValue(edited);
 });
 
@@ -118,7 +121,7 @@ test('narrow Rules sheet keeps advanced JQL and unfinished input intact', async 
 	await expect(query).toHaveValue('project = DEMO AND (status = Open OR assignee IS NOT EMPTY)');
 });
 
-test('refining the current board opens its Jira query as a copy, including the active facets', async ({ page }) => {
+test('rules edit the active facets without leaving the board or changing its scope', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
 	await page.locator('main [data-key="DEMO-1"]').waitFor();
@@ -128,12 +131,13 @@ test('refining the current board opens its Jira query as a copy, including the a
 	await page.getByRole('option', { name: /In Development/ }).click();
 	await page.keyboard.press('Escape');
 	await page.getByRole('button', { name: 'Filter', exact: true }).click();
-	await page.getByRole('option', { name: 'Refine with rules in Search' }).click();
+	await page.getByRole('option', { name: 'Rules' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Filter rules' });
-	await expect(dialog.getByLabel('Rule field')).toHaveCount(3);
-	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveValue('(assignee = currentUser() AND resolution = Unresolved) AND (status in ("In Development")) ORDER BY updated DESC');
-	await page.keyboard.press('Escape');
-	await page.goBack();
+	await expect(dialog.getByLabel('Rule field')).toHaveCount(1);
+	await expect(dialog.getByText('In Development').first()).toBeVisible();
+	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveCount(0);
+	await dialog.getByRole('button', { name: 'Apply' }).click();
+	await expect(page.getByRole('button', { name: 'Remove In Development filter' })).toBeVisible();
 	await expect(page.locator('main [data-key]')).toHaveCount(2);
 	expect(jira.writes).toEqual([]);
 });
@@ -147,7 +151,7 @@ test('saving a sprint board includes the current active sprints and mapped colum
 	await page.getByRole('button', { name: 'DEMO board' }).click();
 	await expect(page.locator('main [data-key]')).toHaveCount(1);
 	await page.getByRole('button', { name: 'Display' }).click();
-	await page.getByPlaceholder('Save as filter…').fill('Current sprint');
+	await page.getByPlaceholder('Save as view…').fill('Current sprint');
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect.poll(() => jira.filters.find((f) => f.name === 'Current sprint')?.jql).toContain('sprint in (17)');
 	expect(jira.favoriteFilters.size).toBe(0);
@@ -171,15 +175,15 @@ test('the mobile Search filter keeps Me in Assignee and groups workflow statuses
 	await expect(self).toContainText('Me');
 	await self.click();
 	await expect(self).toHaveAttribute('aria-selected', 'true');
-	await expect(box).toHaveValue('text ~ "export*" AND assignee in (currentUser())');
+	await expect(box).toHaveValue('export');
 	await page.getByRole('button', { name: 'Back', exact: true }).click();
 	await expect(page.getByRole('option', { name: /Assignee · Me/ })).toHaveAttribute('aria-selected', 'true');
 	await page.getByRole('option', { name: /Status category/ }).click();
 	await page.getByRole('option', { name: /In Progress/ }).click();
-	await expect(box).toHaveValue('text ~ "export*" AND assignee in (currentUser()) AND statusCategory in ("In Progress")');
+	await expect(box).toHaveValue('export');
 	await page.getByRole('button', { name: 'Back', exact: true }).click();
 	await page.getByRole('option', { name: /Clear filters/ }).click();
-	await expect(box).toHaveValue('text ~ "export*"');
+	await expect(box).toHaveValue('export');
 });
 
 test('status category narrows a local view and a rule can change its Jira query', async ({ page }) => {
@@ -192,11 +196,17 @@ test('status category narrows a local view and a rule can change its Jira query'
 	await page.getByRole('option', { name: /In Progress/ }).click();
 	await expect(page.locator('main [data-key]')).toHaveCount(2);
 	await page.getByRole('button', { name: 'Back', exact: true }).click();
-	await page.getByRole('option', { name: 'Refine with rules in Search' }).click();
+	await page.getByRole('option', { name: 'Rules' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Filter rules' });
 	await dialog.getByRole('button', { name: 'Choose Status category' }).click();
 	await page.getByRole('listbox').getByRole('option', { name: /^Done/ }).click();
 	await expect(dialog.getByLabel('JQL preview')).toContainText('statusCategory IN ("Done")');
+	const sent = page.waitForRequest((req) => req.url().endsWith('/search/jql') &&
+		req.postDataJSON().jql === '(assignee = currentUser() AND resolution = Unresolved) AND (statusCategory IN ("Done")) ORDER BY updated DESC');
 	await dialog.getByRole('button', { name: 'Apply' }).click();
-	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveValue(/statusCategory IN \("Done"\)/);
+	await sent;
+	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	await page.getByRole('button', { name: 'Filter', exact: true }).click();
+	await page.getByRole('option', { name: 'Clear filters' }).click();
+	await expect(page.locator('main [data-key]')).toHaveCount(4);
 });

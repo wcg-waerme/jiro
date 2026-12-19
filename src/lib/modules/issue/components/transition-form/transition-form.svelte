@@ -64,7 +64,7 @@
 						<p role="alert" class="my-3 text-small">Complete this step in Jira. It requires {question.missing.join(', ')}.</p>
 					{:else if question.fields.length}
 						<p class="text-small text-text-muted">
-							{question.shared ? 'Applies to all selected issues in this project with the same required choices.' : 'Required fields have an asterisk. Leave other fields blank to keep their values.'}
+							{question.shared ? 'Applies to all selected issues in this space with the same required choices.' : 'Required fields have an asterisk. Leave other fields blank to keep their values.'}
 						</p>
 					{/if}
 				</header>

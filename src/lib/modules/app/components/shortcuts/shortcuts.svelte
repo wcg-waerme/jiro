@@ -6,10 +6,10 @@
 		[
 			'Anywhere',
 			[
-				['⌘ K', 'Command palette'],
+				['⌘ K', 'Quick find'],
 				['C', 'New issue'],
 				['⌘ Z', 'Undo the last change'],
-				['/', 'Search the list'],
+				['/', 'Find in view'],
 				['G L · G B · G I · G T', 'List · board · insights · timeline (1 – 4)'],
 				['?', 'This list']
 			]
@@ -20,11 +20,11 @@
 				['J · K or ↓ · ↑', 'Move the highlight'],
 				['Enter', 'Open'],
 				['Space', 'Quick look'],
-				['S · A · P · L', 'Status · assignee · priority · labels of marked issues or the highlighted row'],
-				['X', 'Mark or unmark the hovered or highlighted row'],
+				['S · A · P · L', 'Status · assignee · priority · labels of selected issues or the highlighted row'],
+				['X', 'Select or deselect the hovered or highlighted row'],
 				['⇧ F10', 'Open the row menu'],
-				['⌘-click · ⇧-click', 'Mark one · up to here'],
-				['Esc', 'Unmark all, close']
+				['⌘-click · ⇧-click', 'Select one issue · select a range'],
+				['Esc', 'Deselect all or close']
 			]
 		],
 		[

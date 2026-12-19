@@ -4,7 +4,7 @@
   shows the same content in a popover of its own.
 -->
 <script lang="ts">
-	import { onMount, type Snippet } from 'svelte';
+	import { getContext, onMount, type Snippet } from 'svelte';
 
 	interface Props {
 		open?: boolean;
@@ -14,9 +14,12 @@
 		/** what stays put over the body: a title and the like. It sits outside the body's scroller, so a long list
 		 *  scrolls under it instead of taking it along */
 		header?: Snippet;
+		/** A view menu may share its navigation strip. Editors and confirmations stay modal. */
+		navigation?: boolean;
 		children?: Snippet;
 	}
-	const { open = false, onclose, label, header, children }: Props = $props();
+	const { open = false, onclose, label, header, children, navigation = false }: Props = $props();
+	const actions = getContext<Snippet | undefined>('sheet-actions');
 
 	let el = $state<HTMLDialogElement>();
 	let scroller = $state<HTMLDivElement>();
@@ -147,6 +150,7 @@
 <dialog
 	bind:this={el}
 	role="dialog"
+	class:with-actions={navigation && !!actions}
 	aria-label={label}
 	autofocus
 	style:--travel={travel}
@@ -182,6 +186,7 @@
 	</div>
 	<!-- last, so it is the topmost fixed box at the top edge: that is the one Safari reads -->
 	<div class="edge" aria-hidden="true"></div>
+	{#if navigation && actions && open}{@render actions()}{/if}
 </dialog>
 
 <style>
@@ -236,6 +241,11 @@
 		pointer-events: none;
 		background-color: color-mix(in srgb, black calc(var(--travel) * 40%), var(--surface));
 		transition: background-color 0.2s ease-out;
+	}
+	.with-actions:has(:global([data-side-actions])) {
+		.overlay, .edge { right: var(--side-actions); }
+		.scroll { margin-right: var(--side-actions); }
+		.sheet { padding-right: 0; }
 	}
 	.scroll {
 		position: relative;

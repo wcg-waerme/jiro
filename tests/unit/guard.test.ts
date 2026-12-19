@@ -1,6 +1,7 @@
 // bun test: what the proxies may call, and how they pass a file on
 import { expect, test } from 'bun:test';
 import { inert, listed, local, reach } from '#lib/server/guard.ts';
+import { redirectedMediaId } from '#lib/shared/jira/adf.ts';
 
 test('the proxies call any host, or with JIRO_HOSTS the listed ones only', () => {
 	// no JIRO_HOSTS: any host (its address is reach's to check), and nothing that reads as another
@@ -29,4 +30,28 @@ test('a file that could run as a page is passed on sandboxed', () => {
 	for (const type of ['image/png', 'video/mp4', 'audio/mpeg', 'application/pdf', 'application/json;charset=UTF-8'])
 		expect(inert(type)['Content-Security-Policy']).toBeUndefined();
 	expect(inert('image/png')['X-Content-Type-Options']).toBe('nosniff');
+});
+
+test('a media lookup stops at the first response and only accepts a UUID in its HTTPS file path', async () => {
+	const id = '3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6';
+	const location = `https://media.invalid/file/${id.toUpperCase()}/binary?token=synthetic`;
+	const source = 'https://jira.invalid/rest/api/3/attachment/content/42?redirect=true';
+	const requests: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: string, init?: RequestInit) => {
+		requests.push(url);
+		expect(init?.redirect).toBe('manual');
+		return new Response(null, { status: 303, headers: { Location: location } });
+	}) as typeof fetch;
+	try {
+		const { res } = await reach(source, { redirect: 'manual' }, 'jira.invalid');
+		expect(redirectedMediaId(res.headers.get('Location'))).toBe(id);
+		await expect(reach(source, {}, 'jira.invalid')).rejects.toThrow('Not allowed');
+		await expect(reach(source, { redirect: 'manual' }, 'another.invalid')).rejects.toThrow('Not allowed');
+		expect(requests).toEqual([source, source]);
+		for (const url of [null, 'not a URL', location.replace('https:', 'http:'), location.replace(id.toUpperCase(), 'invalid'), 'https://media.invalid/?url=' + location])
+			expect(redirectedMediaId(url)).toBeUndefined();
+	} finally {
+		globalThis.fetch = original;
+	}
 });

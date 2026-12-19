@@ -6,7 +6,7 @@ import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
 import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
 import { api, JiraError, normalize, useSite } from '#lib/shared/jira/api.ts';
 import { asking, assign, attach, comment, create, flush, issues, moveAllToStatus, notice, open, prioritize, queue, setField, setLabels, transition } from '#lib/modules/issue/model/index.ts';
-import { BUILTIN, chooseField, fieldsFor, lists, rank, ranked, reviewerField, startField, sync } from '#lib/modules/views/model/index.ts';
+import { BUILTIN, searchText, chooseField, fieldsFor, lists, rank, ranked, reviewerField, startField, sync } from '#lib/modules/views/model/index.ts';
 import { error, me, offline } from '#lib/modules/session/model/index.ts';
 
 const raw = (key: string, updated: string) => ({
@@ -61,6 +61,19 @@ test('sync: one light search, then full fields only for new and changed issues',
 	calls = [];
 	await sync(mine);
 	expect(calls).toHaveLength(0); // synced under 30 s ago
+});
+
+test('fresh Insights slots do not retain closed issues from an earlier rule set', async () => {
+	const old = { id: 'mine~rules~done', name: 'Insights', jql: 'statusCategory = Done AND project = A' };
+	const before = jira;
+	jira = { 'A-1': 't1' };
+	await sync(old);
+	expect(lists.get()[old.id].keys).toEqual(['A-1']);
+	const next = { ...old, jql: 'statusCategory = Done AND project = B' };
+	jira = { 'B-9': 't1' };
+	await sync(next);
+	expect(lists.get()[old.id].keys).toEqual(['B-9']);
+	jira = before;
 });
 
 test('transition: the status changes at once and comes back when Jira refuses', async () => {
@@ -167,6 +180,36 @@ test('attach: the files go as a form; each comes back with its media id from the
 	expect(out).toMatchObject([{ id: '7', name: 'a.png', mime: 'image/png', mediaId: '3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6' }]);
 	expect(issues.get()['A-1'].attachments?.at(-1)?.mediaId).toBe('3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6');
 	jiraSays = undefined;
+});
+
+test('opening a Cloud issue resolves its images even when history is unavailable', async () => {
+	const original = me.get();
+	const id = '3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6';
+	let headers = new Headers();
+	me.set({ user: { id: 'u', name: 'U' }, site: 'https://demo.atlassian.net', sessionId: 'session', kind: 'cloud' });
+	jiraSays = (_method, url, _body, init) => {
+		if (url.includes('/issue/B-8?')) {
+			if (url.includes('changelog')) return Response.json({ error: 'History disabled' }, { status: 403 });
+			const issue = raw('B-8', 'now');
+			return ok({ ...issue, fields: { ...issue.fields, attachment: [{ id: 8, filename: 'result.png', mimeType: 'image/png' }] } });
+		}
+		if (url.includes('/attachment/content/8')) {
+			headers = new Headers(init?.headers);
+			return new Response(null, { status: 204, headers: { 'X-Jiro-Media-Id': id } });
+		}
+	};
+	try {
+		await open('B-8');
+		expect(headers.get('Range')).toBe('bytes=0-0');
+		expect(headers.get('X-Jiro-Media-Id')).toBe('1');
+		expect(headers.get('X-Jiro-Session')).toBe('session');
+		expect(issues.get()['B-8'].attachments?.[0].mediaId).toBe(id);
+		expect(error.get()).toBe('History disabled');
+	} finally {
+		jiraSays = undefined;
+		error.set('');
+		me.set(original);
+	}
 });
 
 test('create: Jira gets the fields and the new issue is fetched', async () => {
@@ -391,6 +434,13 @@ test('rank: a view ordered by rank reorders at once and tells Jira; a refusal pu
 	await rank({ ...view, jql: 'project = A ORDER BY Rank DESC' }, 'A-3', { before: 'A-1' });
 	expect(sent[2]).toEqual({ issues: ['A-3'], rankAfterIssue: 'A-1' });
 
+	// The narrower list can include a card outside the base board's first page.
+	const filtered = { ...view, id: 'r~rules' };
+	lists.set({ ...lists.get(), [filtered.id]: { keys: ['A-4', 'A-6'], at: 1 } });
+	await rank(filtered, 'A-4', { after: 'A-6' }, view.id);
+	expect(sent.at(-1)).toEqual({ issues: ['A-4'], rankAfterIssue: 'A-6' });
+	expect(lists.get()[filtered.id].keys).toEqual(['A-6', 'A-4']);
+	expect(lists.get().r.at).toBe(0);
 	refuse = true;
 	await expect(rank(view, 'A-2', { before: 'A-3' })).rejects.toThrow('No ranking here');
 	expect(lists.get().r.keys).toEqual(['A-3', 'A-1', 'A-2']);
@@ -617,4 +667,13 @@ test('bulk moves cannot publish a required comment on behalf of several requests
 		stop();
 		state.close();
 	}
+});
+
+test('text search edits only its own prefix while retaining filters, groups and sort', () => {
+	const q = `text ~ "a \\"quoted\\" term*" AND (status = Open OR reporter = currentUser()) ORDER BY priority`;
+	expect(searchText(q)).toBe('a "quoted" term');
+	expect(searchText(q, '')).toBe('(status = Open OR reporter = currentUser()) ORDER BY priority');
+	expect(searchText(q, 'demo-17')).toBe('key = DEMO-17 AND (status = Open OR reporter = currentUser()) ORDER BY priority');
+	expect(searchText('project = OPS OR project = DEV', 'abc')).toBe('text ~ "abc*" AND (project = OPS OR project = DEV)');
+	expect(searchText('summary ~ "key = APP-1"')).toBe('');
 });

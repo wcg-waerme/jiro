@@ -59,7 +59,7 @@ async function install(page: Page) {
 test.describe('compact navigation', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 382, height: 580 }, reducedMotion: 'reduce' });
 
-	test('tabs use the lower side only in compact portrait, header actions clear the system area', async ({ page }) => {
+	test('tabs use the lower side in compact portrait, header actions clear the system area', async ({ page }) => {
 		await fakeJira(page);
 		await signIn(page);
 		const tabs = page.getByRole('navigation', { name: 'Tabs' });
@@ -74,12 +74,29 @@ test.describe('compact navigation', () => {
 			expect(rect.x + rect.width).toBeLessThanOrEqual(326);
 			expect(rect.y).toBeGreaterThanOrEqual(8);
 		};
-		await fits(button(page, 'Display'));
+		for (const label of ['Display', 'Filter', 'Menu', 'Inbox', 'Search', 'New issue']) {
+			const rect = (await button(page, label).boundingBox())!;
+			expect(rect.x).toBeGreaterThanOrEqual(326);
+			expect(rect.x + rect.width).toBeLessThanOrEqual(382);
+			expect(rect.height).toBeGreaterThanOrEqual(44);
+		}
+		await button(page, 'Menu').tap();
+		const panel = page.getByRole('dialog', { name: 'Menu' });
+		await expect(panel.getByText('Reported by me')).toBeVisible();
+		await panel.getByRole('button', { name: 'Display', exact: true }).tap();
+		await expect(panel).toHaveCount(0);
+		const display = page.getByRole('dialog', { name: 'Display' });
+		await display.getByRole('button', { name: 'Filter', exact: true }).tap();
+		await expect(display).toHaveCount(0);
+		await expect(page.getByRole('option', { name: 'Rules' })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('dialog')).toHaveCount(0);
 		await button(page, 'New issue').tap();
 		await fits(button(page, 'Create issue'));
 		await button(page, 'Cancel').tap();
 		await row(page, 1).tap();
 		for (const label of ['Copy DEMO-1', 'Copy link to DEMO-1', 'Watch', 'Previous issue', 'Next issue']) await fits(button(page, label));
+		expect(await button(page, 'Copy DEMO-1').evaluate((b) => b.scrollWidth <= b.clientWidth)).toBe(true);
 		await button(page, 'Next issue').tap();
 		await expect(page).toHaveURL(/DEMO-2$/);
 		await button(page, 'Previous issue').tap();
@@ -125,7 +142,7 @@ test.describe('compact navigation', () => {
 		}
 		await button(page, 'Display').tap();
 		const menu = page.getByRole('dialog', { name: 'Display' });
-		for (const name of ['Labels', 'Merge requests', 'Key', 'Type']) await menu.getByRole('button', { name, exact: true }).tap();
+		for (const name of ['Labels', 'Merge requests', 'Key', 'Type', 'Assignee']) await menu.getByRole('button', { name, exact: true }).tap();
 		await expect(row(page, 1).getByTitle('frontend')).toBeVisible();
 		await expect(row(page, 1).locator('[data-mr]')).toBeVisible();
 		await button(page, 'Timeline').tap();
@@ -137,9 +154,77 @@ test.describe('compact navigation', () => {
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 		await drag('Resize timeline', 32);
 		await expect(page.getByRole('combobox', { name: 'Timeline zoom' })).toBeVisible();
+		await page.setViewportSize({ width: 390, height: 844 });
 		await button(page, 'Menu').tap();
 		await drag('Resize sidebar', -64);
 		await expect(button(page, 'Quick find')).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
 	});
+
+	test('wide standalone keeps the system edge clear, actions usable and the split adjustable', async ({ page }) => {
+		await page.setViewportSize({ width: 951, height: 669 });
+		await fakeJira(page);
+		await signIn(page);
+		await install(page);
+		const tabs = page.getByRole('navigation', { name: 'Tabs' });
+		await expect(tabs).toBeVisible();
+		const region = await tabs.boundingBox();
+		expect(region!.y).toBeGreaterThan(669 * .4);
+		expect(region!.x).toBeGreaterThan(870);
+		await button(page, 'Menu').tap();
+		await expect(page.getByRole('navigation', { name: 'Sidebar' })).toHaveCount(0);
+		await button(page, 'Filter').tap();
+		await button(page, 'Display').tap();
+		await expect(page.getByRole('dialog', { name: 'Display' })).toBeVisible();
+		await button(page, 'Search').tap();
+		const input = page.getByRole('searchbox', { name: 'Search Jira' });
+		await expect(input).toBeVisible();
+		expect((await input.boundingBox())!.y).toBeGreaterThan(500);
+		await button(page, 'Search').tap();
+		await page.goBack();
+		await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+		await row(page, 1).tap();
+		await expect(page.getByRole('separator', { name: 'Resize issue list' })).toBeVisible();
+		await button(page, 'Back to list').tap();
+		await page.setViewportSize({ width: 1024, height: 768 });
+		await expect(tabs).toHaveCount(0);
+		await expect(page.getByRole('navigation', { name: 'Sidebar' })).toBeVisible();
+	});
+
+	test('touch outside Find dismisses the keyboard before opening an issue, a swipe returns', async ({ page }) => {
+		await fakeJira(page);
+		await signIn(page);
+		await install(page);
+		await button(page, 'Find in view').tap();
+		await expect(page.getByRole('searchbox', { name: 'Find in view' })).toBeFocused();
+		await row(page, 1).tap();
+		await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+		await expect(button(page, 'Find in view')).toBeVisible();
+		await row(page, 1).tap();
+		await expect(button(page, 'Back to list')).toBeVisible();
+		const touch = await page.context().newCDPSession(page);
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 45, y: 207 }] });
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200, y: 212 }] });
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+		await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	});
+});
+
+test('an open issue clears the source view and reconnects even when the list is unchanged', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.filters = [{ id: '7', name: 'Team work', jql: 'project = DEMO' }];
+	await signIn(page);
+	const sidebar = page.getByRole('navigation', { name: 'Sidebar' });
+	const view = sidebar.getByRole('button', { name: 'Team work' });
+	await view.click();
+	await expect(view).toHaveAttribute('aria-current', 'page');
+	await row(page, 1).click();
+	const title = page.locator('aside textarea').first();
+	await title.waitFor();
+	await expect(sidebar.locator('[aria-current]')).toHaveCount(0);
+	jira.issues[0].fields.summary = 'Recovered from Jira';
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect(title).toHaveValue('Recovered from Jira');
+	await button(page, 'Back to list').click();
+	await expect(view).toHaveAttribute('aria-current', 'page');
 });

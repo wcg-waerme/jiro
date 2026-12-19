@@ -7,7 +7,7 @@
 
 <span
 	data-mark
-	title={checked ? 'Unmark (X)' : 'Mark for a bulk change (X)'}
+	title={checked ? 'Deselect (X)' : 'Select (X)'}
 	class="-m-1 grid size-6 shrink-0 place-items-center {visible ? '' : 'opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100 pointer-coarse:hidden'}"
 >
 	<span class="grid size-3.5 place-items-center rounded-sm border {checked ? 'border-accent bg-accent text-on-accent' : 'border-text-faint'}">

@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_READONLY } from '$app/env/private';
 import { inert, reach } from '#lib/server/guard.ts';
 import { authorization, read } from '#lib/server/session.ts';
+import { redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import type { RequestHandler } from './$types';
 
 // searching is a POST that only reads
@@ -29,9 +30,15 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 	// bytes as they came: JSON, or an attachment's multipart form
 	const body = request.method === 'GET' ? undefined : await request.arrayBuffer();
 	try {
-		const asked = `${s.site}/rest/${params.path}${url.search}`;
-		const { res, url: came } = await reach(asked, {
+		const file = s.kind === 'cloud' && request.method === 'GET' && /^api\/3\/attachment\/(content|thumbnail)\/\d+$/.exec(params.path);
+		const media = file && file[1] === 'content' && request.headers.get('X-Jiro-Media-Id') === '1' && request.headers.get('Range') === 'bytes=0-0';
+		// Serve the file directly from the signed-in Jira site. ADF lookup alone
+		// requests a redirect, and never makes a request to the signed destination.
+		const asked = new URL(`${s.site}/rest/${params.path}${url.search}`);
+		if (file) asked.searchParams.set('redirect', media ? 'true' : 'false');
+		const { res } = await reach(asked.href, {
 			method: request.method,
+			redirect: media ? 'manual' : 'follow',
 			headers: {
 				Authorization: authorization(s),
 				Accept: request.headers.get('Accept') ?? 'application/json',
@@ -46,6 +53,13 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 			},
 			body
 		}, JIRO_HOSTS);
+		if (media) {
+			void res.body?.cancel().catch(() => {});
+			const id = [301, 302, 303, 307, 308].includes(res.status) && redirectedMediaId(res.headers.get('Location'));
+			const headers = new Headers({ 'Cache-Control': 'no-store' });
+			if (id) headers.set('X-Jiro-Media-Id', id);
+			return new Response(null, { status: res.status >= 400 ? res.status : 204, headers });
+		}
 		const type = res.headers.get('Content-Type') ?? 'application/json';
 		const headers = new Headers({
 			'Content-Type': type,
@@ -55,8 +69,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 			...inert(type)
 		});
 		for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges', 'Retry-After']) if (res.headers.has(h)) headers.set(h, res.headers.get(h)!);
-		// where Jira sent the request on: an attachment's content redirects to its media file, whose id an ADF media node needs
-		if (came !== asked) headers.set('X-Jira-Location', came);
+		if (file) headers.set('Vary', 'X-Jiro-Media-Id');
 		return new Response(res.body, { status: res.status, headers });
 	} catch {
 		return json({ error: `Can’t reach ${s.site}` }, { status: 502 });

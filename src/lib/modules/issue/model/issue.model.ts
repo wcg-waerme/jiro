@@ -4,8 +4,10 @@ import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { api, DETAIL, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { pinsOf, stats, type Meta, type Opt } from '#lib/shared/jira/fields.ts';
+import { mediaUuid, redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
 import { flush } from './queue.model.ts';
+import { sameSession } from './service-request.ts';
 
 export const issues = atom<Record<string, Issue>>({});
 /** Per `project/type` (see metaKey): the fields its edit screen has and how its issues fill them. */
@@ -57,16 +59,21 @@ export function put(issue: Issue) {
 // rich text (description, comments) goes through v3 on Cloud, where it is ADF; v2's wiki markup is all Server/DC has
 export const path = (key: string, rich = false) => `api/${rich && me.get()?.kind === 'cloud' ? 3 : 2}/issue/${encodeURIComponent(key)}`;
 
-/**
- * Cloud: the media id of the issue's file `id`, which an ADF media node names it by. Jira has it only in where the
- * file's content redirects to: one byte of it is asked for, only the redirect matters.
- */
+/** Ask the proxy for only the ADF media ID, independently of any cached image bytes. */
 export async function mediaIdOf(id: string): Promise<string | undefined> {
-	const res = await fetch(rest(`api/3/attachment/content/${encodeURIComponent(id)}`), { headers: { Range: 'bytes=0-0' } }).catch(() => null);
-	return res?.headers.get('X-Jira-Location')?.match(/\/file\/([0-9a-f-]{36})\//)?.[1];
+	const session = me.get()?.sessionId;
+	const res = await fetch(rest(`api/3/attachment/content/${encodeURIComponent(id)}`), {
+		cache: 'no-store',
+		headers: { Range: 'bytes=0-0', 'X-Jiro-Media-Id': '1', ...(session && { 'X-Jiro-Session': session }) }
+	}).catch(() => null);
+	if (!res) return;
+	// Older proxies may still return the bytes and the original redirect.
+	void res.body?.cancel().catch(() => {});
+	if (res.ok) return mediaUuid(res.headers.get('X-Jiro-Media-Id')) ?? redirectedMediaId(res.headers.get('X-Jira-Location'));
 }
 
 const opening = new Map<string, Promise<void>>();
+me.listen((_, previous) => { if (previous && !sameSession(previous)) opening.clear(); });
 
 /**
  * Fetches one issue with all its fields, comments, changes and the transitions its status allows; an epic (a type above
@@ -76,21 +83,25 @@ const opening = new Map<string, Promise<void>>();
 export function open(key: string, fresh = false): Promise<void> {
 	let p = fresh ? undefined : opening.get(key);
 	if (!p) {
-		p = fetchIssue(key).finally(() => opening.get(key) === p && opening.delete(key));
+		const account = me.get();
+		p = fetchIssue(key, () => opening.get(key) === p && sameSession(account))
+			.finally(() => opening.get(key) === p && opening.delete(key));
 		opening.set(key, p);
 	}
 	return p;
 }
 
-async function fetchIssue(key: string) {
+async function fetchIssue(key: string, current: () => boolean) {
 	try {
 		await flush();
+		if (!current()) return;
 		// transitions cost Jira the most (about half of the whole answer's time): asked apart, with the changelog, so the
 		// issue shows first and its status picker and changes follow
 		const cloud = me.get()!.kind === 'cloud';
 		const slow = api('GET', `${path(key)}?fields=status&expand=transitions,changelog`);
 		slow.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
 		const raw = await api('GET', `${path(key, true)}?fields=${DETAIL.join(',')}&expand=names,schema`);
+		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
 		sprintOf(issue, raw);
@@ -111,26 +122,29 @@ async function fetchIssue(key: string) {
 		learn(issue);
 		// ponytail: an epic's first 100 issues
 		const kids = raw.fields.issuetype?.hierarchyLevel > 0 ? search(me.get()!.kind, `parent = ${key} ORDER BY created ASC`, FIELDS, 100) : null;
-		// ponytail: one request per file new since last time, all at once; batch them if hundreds of files show up
-		const found = cloud ? Promise.all((issue.attachments ?? []).map(async (a) => a.mediaId ?? (await mediaIdOf(a.id)))) : null;
-		const [late, children, media] = await Promise.all([slow, kids, found]);
-		const full = normalize({ ...raw, changelog: late.changelog, transitions: late.transitions });
-		const subtasks = children?.map((r) => {
-			const c = normalize(r);
-			return { key: c.key, summary: c.summary, status: c.status, type: c.type, typeIcon: c.typeIcon };
-		});
-		const now = issues.get()[key];
-		const byId = new Map(issue.attachments?.map((a, n) => [a.id, media?.[n]]));
-		put({
-			...now,
-			attachments: now.attachments?.map((a) => ({ ...a, mediaId: a.mediaId ?? byId.get(a.id) })),
-			history: full.history,
-			detailed: now.updated,
-			transitions: full.transitions,
-			...(subtasks && { subtasks })
-		});
+		// A refused changelog or child search should neither delay nor discard working inline images.
+		const details = Promise.all([slow, kids]).then(([late, children]) => {
+			const now = issues.get()[key];
+			if (!current() || !now || now.updated !== issue.updated || now.status.id !== issue.status.id) return;
+			const full = normalize({ ...raw, changelog: late.changelog, transitions: late.transitions });
+			const subtasks = children?.map((r) => {
+				const c = normalize(r);
+				return { key: c.key, summary: c.summary, status: c.status, type: c.type, typeIcon: c.typeIcon };
+			});
+			put({ ...now, history: full.history, detailed: now.updated, transitions: full.transitions, ...(subtasks && { subtasks }) });
+		}).catch((e) => { if (current()) fail(e); });
+		const missing = cloud && issue.attachments?.filter((a) => !a.mediaId);
+		if (missing && missing.length) {
+			// Merge by attachment ID into the latest issue. Uploads and removals can finish while we wait.
+			const media = new Map(await Promise.all(missing.map(async (a) => [a.id, await mediaIdOf(a.id)] as const)));
+			const now = issues.get()[key];
+			if (current() && now?.attachments?.some((a) => !a.mediaId && media.get(a.id))) {
+				put({ ...now, attachments: now.attachments.map((a) => a.mediaId ? a : { ...a, mediaId: media.get(a.id) }) });
+			}
+		}
+		await details;
 	} catch (e) {
-		fail(e);
+		if (current()) fail(e);
 	}
 }
 

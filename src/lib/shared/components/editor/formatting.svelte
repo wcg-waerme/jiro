@@ -106,10 +106,13 @@
 			refresh();
 			if (slash && editor.state.selection.from !== slash.to) slash = undefined;
 		};
-		const blur = () => {
+		// Dismounting a focused editor during navigation can synchronously fire blur while
+		// Svelte is rendering the next issue. Don’t write into that render or a new selection.
+		const blur = () => queueMicrotask(() => {
+			if (editor.isDestroyed || editor.isFocused) return;
 			selection = undefined;
 			slash = undefined;
-		};
+		});
 		const scroll = (e: Event) => {
 			selection = undefined;
 			if (slash && e.target instanceof Element && e.target.contains(editor.view.dom)) slash = { ...slash, anchor: editor.view.coordsAtPos(slash.from) };
@@ -218,7 +221,7 @@
 		onclick={(e) => open(e.currentTarget.getBoundingClientRect(), 'Link URL')}><Link class="size-icon-sm" /></button>
 {/snippet}
 
-<div bind:this={toolbar} role="group" aria-label="Formatting" class="sticky bottom-0 z-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border bg-card p-0.5 {pressing || panel || choosing ? 'flex' : 'hidden group-focus-within/editor:flex'}">
+<div bind:this={toolbar} role="group" aria-label="Formatting" class="min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-md border bg-card p-0.5 [scrollbar-width:thin] {pressing || panel || choosing ? 'flex' : 'hidden group-focus-within/editor:flex'}">
 	<button type="button" class="{button} {tone('taskList')}" title="Checklist" aria-label="Checklist" aria-pressed={active.includes('taskList')}
 		onmousedown={keep} onclick={() => editor.chain().focus().toggleTaskList().run()}><ListChecks class="size-icon-sm" /></button>
 	<button type="button" class="{button} text-text-muted" title="More formatting (/)" aria-label="More formatting" aria-haspopup="dialog"

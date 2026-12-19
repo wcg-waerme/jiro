@@ -45,7 +45,9 @@ export async function reach(url: string, init: RequestInit = {}, hosts?: string)
 		if (!hosts && (await lookup(u.hostname.replace(/^\[|\]$/g, ''), { all: true })).some((a) => local(a.address))) throw new Error(`On the server's network: ${u.host}`);
 		const res = await fetch(url, { ...init, redirect: 'manual' });
 		const to = res.status >= 300 && res.status < 400 && res.headers.get('Location');
-		if (!to) return { res, url };
+		// Metadata requests need only the first Jira response. The caller must
+		// discard the redirect itself, which may contain a signed URL.
+		if (!to || init.redirect === 'manual') return { res, url };
 		const next = new URL(to, url);
 		// as fetch does: a 303, or a POST's 301/302, goes on as a GET; another origin gets no credentials
 		const get = res.status === 303 || ((res.status === 301 || res.status === 302) && init.method === 'POST');

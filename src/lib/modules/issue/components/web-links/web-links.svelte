@@ -1,10 +1,11 @@
 <script lang="ts">
 	import ExternalLink from '@lucide/svelte/icons/external-link';
-	import Plus from '@lucide/svelte/icons/plus';
 	import PenLine from '@lucide/svelte/icons/pen-line';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { tick } from 'svelte';
-	import type { Issue } from '#lib/shared/jira/api.ts';
+	import { JiraError, type Issue } from '#lib/shared/jira/api.ts';
+	import { open } from '#lib/modules/issue/model/index.ts';
+	import RelatedSection from '#lib/modules/issue/components/issue-detail/related-section.svelte';
 	import { destination, webLinks, writeLink, removeLink, type WebLink } from '#lib/modules/issue/model/web-links.ts';
 
 	let { issue, onerror }: { issue: Issue; onerror: (e: unknown) => void } = $props();
@@ -13,26 +14,34 @@
 	let field = $state<HTMLInputElement>();
 	let url = $state(''), title = $state(''), busy = $state(false), unavailable = $state(false);
 	let error = $state('');
+	const issueKey = $derived(issue.key);
+	let refreshing = $state(false), denied = $state(false);
 	let revision = 0;
 	async function refresh(key: string) {
 		const id = ++revision;
+		refreshing = true;
 		try {
 			const rows = await webLinks(key);
 			if (revision === id) { links = rows; unavailable = false; }
-		} catch {
-			if (revision === id) unavailable = true;
+		} catch (e) {
+			if (revision === id) {
+				unavailable = true;
+				denied = e instanceof JiraError && [401, 403, 404].includes(e.status);
+			}
+		} finally {
+			if (revision === id) refreshing = false;
 		}
 	}
+	function recover() {
+		if (unavailable && !denied && !refreshing && !busy && !document.hidden && navigator.onLine) void refresh(issueKey);
+	}
 	$effect(() => {
-		const key = issue.key;
+		// A refreshed issue with the same key must not discard an unfinished link.
 		edit = null;
 		links = [];
 		unavailable = false;
-		void refresh(key);
-		const reload = () => refresh(key);
-		window.addEventListener('focus', reload);
-		window.addEventListener('online', reload);
-		return () => { revision++; window.removeEventListener('focus', reload); window.removeEventListener('online', reload); };
+		void refresh(issueKey);
+		return () => { revision++; };
 	});
 	function start(target: WebLink | 'new') {
 		edit = target;
@@ -66,12 +75,11 @@
 	const action = 'grid size-7 shrink-0 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text pointer-coarse:size-11';
 </script>
 
-<section class="flex min-w-0 flex-col gap-1" aria-label="Web links">
+<svelte:window onfocus={recover} ononline={recover} />
+<svelte:document onvisibilitychange={recover} />
+
+<RelatedSection title="Web links" Icon={ExternalLink} count={links.length} action="Add web link" disabled={busy || !!edit} onadd={() => start('new')}>
 	{#if links.length}
-		<h2 class="flex items-center text-small font-medium text-text-muted">
-			Web links
-			<button class="{action} ml-auto" aria-label="Add web link" disabled={busy || !!edit} onclick={() => start('new')}><Plus class="size-icon-sm" /></button>
-		</h2>
 		{#each links as link (link.id)}
 			{@const dest = destination(link.url)}
 			<div class="group/link flex min-w-0 items-center gap-1">
@@ -92,13 +100,12 @@
 				{/if}
 			</div>
 		{/each}
-	{:else if !edit}
-		<button class="-ml-2 flex h-control items-center gap-1.5 self-start rounded-md px-2 text-control text-text-faint hover:bg-hover hover:text-text pointer-coarse:min-h-11" disabled={busy} onclick={() => start('new')}>
-			<ExternalLink class="size-icon-sm" />Add web link
-		</button>
 	{/if}
 	{#if unavailable}
-		<p class="text-small text-text-faint">Links couldn’t be loaded. <button class="text-link" disabled={busy} onclick={() => refresh(issue.key)}>Retry</button></p>
+		<p class="flex flex-wrap items-center gap-1 text-small text-text-muted" role="status">
+			{denied ? 'Web links are unavailable for this issue.' : 'Links couldn’t be loaded.'}
+			<button class="min-h-control rounded-md px-2 text-link hover:bg-hover pointer-coarse:min-h-11" disabled={busy || refreshing} onclick={() => { void refresh(issueKey); void open(issueKey); }}>Retry</button>
+		</p>
 	{/if}
 	{#if edit}
 		<form class="flex min-w-0 flex-col gap-2 rounded-lg border p-2" onsubmit={(e) => { e.preventDefault(); void change(); }}>
@@ -111,4 +118,4 @@
 			</div>
 		</form>
 	{/if}
-</section>
+</RelatedSection>

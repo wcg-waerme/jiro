@@ -47,7 +47,7 @@
 
 <div class="flex flex-1 flex-col overflow-y-auto px-1.5 pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar))]">
 	{#if !$releases.length}
-		<p class="p-4 text-text-faint">No releases in the projects of your issues.</p>
+		<p class="p-4 text-text-faint">No releases in your spaces.</p>
 	{/if}
 	{#if coming.length}
 		<h2 class="px-2.5 pt-3 pb-1 text-small font-medium text-text-faint">To come</h2>

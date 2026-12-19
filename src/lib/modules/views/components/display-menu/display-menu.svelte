@@ -36,7 +36,7 @@
 	}: { anchor: Box; owner: Element; /** The view's id. */ view: string; mode: Mode; /** The view's grouping when its Display has none. */ group: Grouping; /** Save as a view of this name. */ onsave: (name: string) => void; saving: boolean; count: number; onrefresh: () => void; onmore?: () => void; onclose: () => void } = $props();
 
 	const display = $derived($displays[view] ?? {});
-	const show = $derived(shownProps({ ...display, mode }));
+	const show = $derived(shownProps({ ...display, mode }, view));
 	const primary = $derived(mode === 'board' ? 'status' : display.group ?? group);
 	const secondary = $derived(mode === 'board' ? display.boardSubgroup : display.subgroup);
 	const order = $derived(display.order ?? 'jira');
@@ -111,6 +111,13 @@
 				Nest child issues
 				<input class="size-icon accent-accent" type="checkbox" aria-describedby="nesting-hint" checked={!!display.hierarchy} onchange={(e) => setDisplay(view, { hierarchy: e.currentTarget.checked })} />
 			</label>
+			{#if display.hierarchy}
+				<label class="{row} min-h-control pl-3 pointer-coarse:min-h-11">
+					Show issues outside filters
+					<input class="size-icon accent-accent" type="checkbox" aria-describedby="outside-hint" checked={!!display.outside} onchange={(e) => setDisplay(view, { outside: e.currentTarget.checked })} />
+				</label>
+				<p id="outside-hint" class="pl-3 text-small text-text-muted">Show known parents and children as read-only context. Only matches count.</p>
+			{/if}
 		</div>
 	{/if}
 	{#if mode !== 'insights'}
@@ -136,7 +143,7 @@
 	</div>
 	<!-- A regular Jira filter, without adding it to Favorites. -->
 	<form class="flex gap-1.5 border-t pt-3" onsubmit={(e) => (e.preventDefault(), onsave(name.trim()))}>
-		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" aria-label="Save as filter" title="Save the query in Jira. Display options stay on this device." placeholder="Save as filter…" bind:value={name} />
+		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" aria-label="Save as view" title="Save this view’s query in Jira. Display options stay on this device." placeholder="Save as view…" bind:value={name} />
 		<button class="h-control rounded-md bg-accent px-3 text-control font-medium text-on-accent disabled:bg-hover disabled:text-text-faint" disabled={saving || !name.trim()}>Save</button>
 	</form>
 </div>

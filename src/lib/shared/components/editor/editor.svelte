@@ -8,11 +8,11 @@
 	const SCHEMA = extensions();
 
 	/** A comment to show, not edit; `files`: the issue's attachments its media show. */
-	export const html = (adf: Adf | null, files?: Attached[]) => generateHTML(toPm(adf, files), SCHEMA);
+	export const html = (adf: Adf | null, files?: Attached[], missingHref?: string) => generateHTML(toPm(adf, files, missingHref), SCHEMA);
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import type { Transaction } from '@tiptap/pm/state';
 	import Formatting from './formatting.svelte';
 	import type { User } from '#lib/shared/jira/api.ts';
@@ -33,6 +33,7 @@
 		onsave,
 		onchange,
 		onsubmit,
+		submit,
 		class: cls = ''
 	}: {
 		content: Pm;
@@ -46,6 +47,8 @@
 		onchange?: (doc: Pm) => void;
 		onsave?: (doc: Pm) => Promise<boolean>;
 		onsubmit?: () => void;
+		/** A composer's send action stays outside the scrolling formatting tools. */
+		submit?: Snippet;
 		class?: string;
 	} = $props();
 
@@ -65,6 +68,19 @@
 	// the `@` query asked last: answers to the ones before it come too late
 	let asked = 0;
 	const pick = (u: User | undefined) => u && menu?.command({ id: u.id, label: u.name });
+
+	// Insert before the draft, even if some of its text is selected. Keep undo, the
+	// active document and any upload positions in the same Tiptap instance.
+	export function prependLink(text: string, href: string) {
+		if (!editor || editor.isDestroyed) return;
+		const first = editor.state.doc.firstChild;
+		if (first?.textContent !== text || !first.firstChild?.marks.some((m) => m.type.name === 'link' && m.attrs.href === href)) {
+			editor.commands.insertContentAt(0, {
+				type: 'paragraph', content: [{ type: 'text', text, marks: [{ type: 'link', attrs: { href } }] }]
+			}, { updateSelection: false });
+		}
+		editor.commands.focus('end');
+	}
 
 	function save() {
 		clearTimeout(timer);
@@ -207,7 +223,10 @@
 		{#if upload}
 			<input bind:this={picker} type="file" multiple hidden aria-label="Insert attachments" onchange={picked} oncancel={picked} />
 		{/if}
-		<Formatting bind:this={formatting} {editor} {choosing} attach={upload && (() => { choosing = true; picker?.click(); })} />
+		<div class="sticky bottom-0 z-10 flex min-w-0 items-center justify-end gap-1">
+			<Formatting bind:this={formatting} {editor} {choosing} attach={upload && (() => { choosing = true; picker?.click(); })} />
+			{@render submit?.()}
+		</div>
 	{/if}
 </div>
 

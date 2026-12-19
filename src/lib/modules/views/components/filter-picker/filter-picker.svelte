@@ -14,7 +14,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
-	import { CATEGORY, choose, setFacets, statusChoices, teamField } from '#lib/modules/views/model/index.ts';
+	import { CATEGORY, statusChoices, teamField } from '#lib/modules/views/model/index.ts';
 	import { choices } from '#lib/modules/issue/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
@@ -27,19 +27,23 @@
 	let {
 		anchor,
 		owner,
-		view,
+		onpeople,
+		onfacets,
+		hasRules,
 		all,
 		persons,
 		chosen,
 		facets,
 		onrules,
-		rulesLabel = 'Refine with rules in Search',
+		rulesLabel = 'Rules',
+		onclear,
 		onclose
 	}: {
 		anchor: Box;
 		owner: Element;
-		/** The view's id. */
-		view: string;
+		onpeople: (ids: string[]) => void;
+		onfacets: (ids: string[]) => void;
+		hasRules: boolean;
 		/** The view's issues, before the filter. */
 		all: Issue[];
 		persons: Array<{ id: string; user: User | null; count: number }>;
@@ -47,6 +51,7 @@
 		facets: string[];
 		onrules?: () => void;
 		rulesLabel?: string;
+		onclear: () => void;
 		onclose: () => void;
 	} = $props();
 
@@ -131,7 +136,7 @@
 			const labels = values[k].filter((o) => active.includes(o.id)).map((o) => o.label.replace(/ · \d+$/, ''));
 			return { id: `k:${k}`, label: active.length ? `${name} · ${labels.join(', ') || active.length + ' selected'}` : name, value: { kind: 'open', to: k } };
 		});
-		const clear: Option[] = chosen.length + facets.length ? [{ id: '*', label: 'Clear filters', value: { kind: 'clear' } }] : [];
+		const clear: Option[] = hasRules || chosen.length + facets.length ? [{ id: '*', label: 'Clear filters', value: { kind: 'clear' } }] : [];
 		// typed at the top: the kinds and every value, the picker keeps the ones that match
 		const rules: Option[] = onrules ? [{ id: 'rules', label: rulesLabel, value: { kind: 'rules' } }] : [];
 		return query.trim() ? [...rules, ...kinds, ...KINDS.flatMap(([k, name]) => values[k].map((o) => ({ ...o, label: `${o.label} · ${name}` })))] : [...clear, ...kinds, ...rules];
@@ -145,11 +150,9 @@
 	function pick(f: F) {
 		if (f.kind === 'rules') onrules?.();
 		else if (f.kind === 'open') go(f.to);
-		else if (f.kind === 'clear') {
-			choose(view, []);
-			setFacets(view, []);
-		} else if (f.kind === 'person') choose(view, chosen.includes(f.id) ? chosen.filter((id) => id !== f.id) : [...chosen, f.id]);
-		else setFacets(view, facets.includes(f.id) ? facets.filter((x) => x !== f.id) : [...facets, f.id]);
+		else if (f.kind === 'clear') onclear();
+		else if (f.kind === 'person') onpeople(chosen.includes(f.id) ? chosen.filter((id) => id !== f.id) : [...chosen, f.id]);
+		else onfacets(facets.includes(f.id) ? facets.filter((x) => x !== f.id) : [...facets, f.id]);
 	}
 </script>
 

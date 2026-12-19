@@ -7,7 +7,7 @@ test('Favorites: a Jira filter stays saved after its star is removed, also after
 	jira.favoriteFilters.add('81');
 	await signIn(page);
 	const favorites = page.getByRole('region', { name: 'Favorites' });
-	const filters = page.getByRole('region', { name: 'Filters', exact: true });
+	const filters = page.getByRole('region', { name: 'Views', exact: true });
 	await favorites.getByRole('button', { name: 'Exports' }).click({ button: 'right' });
 	await page.getByRole('option', { name: 'Remove from Favorites' }).click();
 	await expect(favorites.getByRole('button', { name: 'Exports' })).toHaveCount(0);
@@ -45,12 +45,61 @@ test('an unstarred shared filter survives discovery until Jira revokes access', 
 	};
 	await refresh();
 	await expect(name).toBeVisible();
-	await expect(page.getByRole('searchbox', { name: 'Filter’s JQL' })).toHaveValue(f.jql);
+	await expect(page.getByRole('region', { name: 'Views', exact: true }).getByRole('button', { name: f.name })).toBeVisible();
+	await page.getByRole('button', { name: 'Edit view query' }).click();
+	await expect(page.getByRole('searchbox', { name: 'View query' })).toHaveValue(f.jql);
 	allowed = false;
 	await refresh();
-	await expect(page.getByRole('heading', { name: 'Filter unavailable' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'View unavailable' })).toBeVisible();
 	await expect(page.locator('main [data-key]')).toHaveCount(0);
 	expect(jira.writes).toEqual([]);
+});
+
+test('Favorites: alphabetical views, drag, keyboard actions and a single selected copy after reload', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.filters = [{ id: '7', name: 'Zulu', jql: 'project = DEMO' }, { id: '8', name: 'Alpha', jql: 'project = DEMO' }];
+	jira.favoriteFilters = new Set(['7', '8']);
+	await signIn(page);
+	const nav = page.getByRole('navigation', { name: 'Sidebar' });
+	const favorites = nav.getByRole('region', { name: 'Favorites' });
+	const views = nav.getByRole('region', { name: 'Views', exact: true });
+	const pins = favorites.getByRole('button', { name: /^(Alpha|Zulu)$/ });
+	await expect(views.getByRole('button', { name: /^(Alpha|Zulu)$/ })).toHaveText(['Alpha', 'Zulu']);
+	await expect(pins).toHaveText(['Alpha', 'Zulu']);
+	await favorites.getByRole('button', { name: 'Reorder Zulu' }).dragTo(pins.first());
+	await expect(pins).toHaveText(['Zulu', 'Alpha']);
+	await page.reload();
+	await expect(pins).toHaveText(['Zulu', 'Alpha']);
+	await views.getByRole('button', { name: 'Alpha' }).click();
+	await expect(pins.last()).toHaveAttribute('aria-current', 'page');
+	await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+	await favorites.getByRole('button', { name: 'Favorites', exact: true }).click();
+	await expect(views.getByRole('button', { name: 'Alpha' })).toHaveAttribute('aria-current', 'page');
+	await favorites.getByRole('button', { name: 'Favorites', exact: true }).click();
+	await favorites.getByRole('button', { name: 'Reorder Alpha' }).press('Enter');
+	await page.getByRole('option', { name: 'Move up' }).click();
+	await expect(pins).toHaveText(['Alpha', 'Zulu']);
+	expect(jira.favoriteFilters.size).toBe(2);
+});
+
+test('Favorites: another tab’s new folder is preserved when a drag uses a stale list', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.favoritePreferences.set('demo.atlassian.net', '[["","mine","reported"]]');
+	await signIn(page);
+	const nav = page.getByRole('navigation', { name: 'Sidebar' });
+	const favorites = nav.getByRole('region', { name: 'Favorites' });
+	const grip = favorites.getByRole('button', { name: 'Reorder My issues' });
+	await expect(grip).toBeVisible();
+	const latest = '[["","mine","reported"],["New folder elsewhere"]]';
+	jira.favoritePreferences.set('demo.atlassian.net', latest);
+	await grip.dragTo(favorites.getByRole('button', { name: 'Reported by me', exact: true }));
+	await expect(nav.getByRole('alert')).toContainText('changed elsewhere');
+	await expect(favorites.getByRole('button', { name: 'New folder elsewhere' })).toBeVisible();
+	expect(jira.favoritePreferences.get('demo.atlassian.net')).toBe(latest);
+	await favorites.getByRole('button', { name: 'My issues', exact: true }).click({ button: 'right' });
+	await page.getByRole('option', { name: 'Remove from Favorites' }).click();
+	await expect(favorites.getByRole('button', { name: 'My issues', exact: true })).toHaveCount(0);
+	await expect(nav.getByRole('group', { name: 'My issues', exact: true }).getByRole('button', { name: 'More actions' })).toHaveCount(0);
 });
 
 test('Favorites: a personal folder and a space reload from Jira, and a refused change leaves both intact', async ({ page }) => {
@@ -119,17 +168,45 @@ test('two tabs serialize the Jira preference read and write', async ({ page, con
 test.describe('Favorites on a phone', () => {
 	test.use({ viewport: { width: 382, height: 580 }, isMobile: true, hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
 
-	test('the ellipsis opens actions without navigating or selecting text', async ({ page }) => {
+	test('holding a view opens its actions without navigating or selecting text', async ({ page }) => {
 		const jira = await fakeJira(page);
 		jira.filters = [{ id: '7', name: 'Exports', jql: 'project = DEMO' }];
 		await signIn(page);
 		await page.getByRole('button', { name: 'Menu', exact: true }).tap();
 		const sidebar = page.getByRole('navigation', { name: 'Sidebar' });
 		const row = sidebar.getByRole('group', { name: 'Exports' });
-		await row.getByRole('button', { name: 'More actions' }).tap();
+		await expect(row.getByRole('button', { name: 'More actions' })).toHaveCSS('pointer-events', 'none');
+		const item = row.getByRole('button', { name: 'Exports' });
+		await item.scrollIntoViewIfNeeded();
+		const b = (await item.boundingBox())!;
+		const touch = await page.context().newCDPSession(page);
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }] });
+		await expect(page.getByRole('option', { name: 'Add to Favorites' })).toBeVisible();
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 		await page.getByRole('option', { name: 'Add to Favorites' }).tap();
 		await expect(sidebar.getByRole('region', { name: 'Favorites' })).toContainText('Exports');
 		await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
 		expect(await page.evaluate(() => getSelection()?.toString())).toBe('');
+	});
+
+	test('a touch drag reorders loose favorites without opening a view or closing the drawer', async ({ page }) => {
+		const jira = await fakeJira(page);
+		jira.filters = [{ id: '2', name: 'Zulu', jql: 'project = DEMO' }, { id: '1', name: 'Alpha', jql: 'project = DEMO' }];
+		jira.favoriteFilters = new Set(['1', '2']);
+		await signIn(page);
+		await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+		const pins = page.getByRole('region', { name: 'Favorites' });
+		const first = pins.getByRole('button', { name: 'Reorder Alpha' });
+		await first.scrollIntoViewIfNeeded();
+		const a = (await first.boundingBox())!;
+		const b = (await pins.getByRole('button', { name: 'Reorder Zulu' }).boundingBox())!;
+		const x = a.x + a.width / 2;
+		const touch = await page.context().newCDPSession(page);
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: a.y + a.height / 2 }] });
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: b.y + b.height / 2 }] });
+		await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+		await expect(pins.getByRole('button', { name: /^(Alpha|Zulu)$/ })).toHaveText(['Zulu', 'Alpha']);
+		await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+		await expect(page.getByRole('dialog')).toHaveCount(0);
 	});
 });

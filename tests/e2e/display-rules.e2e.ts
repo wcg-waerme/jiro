@@ -5,6 +5,60 @@ const row = (page: Page, n: number) => page.locator(`main [data-key="DEMO-${n}"]
 const display = (page: Page) => page.getByRole('button', { name: 'Display', exact: true });
 const keys = (page: Page) => page.locator('main [data-key]').evaluateAll((els) => els.map((el) => el.getAttribute('data-key')));
 
+test('Status controls the icon in every layout and My issues can explicitly show Assignee', async ({ page }) => {
+	await fakeJira(page);
+	await signIn(page);
+	const ticket = row(page, 1);
+	await expect(ticket.locator('[data-status]')).toBeVisible();
+	await expect(ticket.locator('[data-prop="assignee"]')).toHaveCount(0);
+	await display(page).click();
+	const menu = page.getByRole('dialog', { name: 'Display' });
+	await menu.getByRole('button', { name: 'Assignee', exact: true }).click();
+	for (const layout of ['List', 'Board', 'Timeline']) {
+		await menu.getByRole('button', { name: layout, exact: true }).click();
+		// DEMO-2 has a date, so it remains visible on the timeline.
+		const dated = row(page, 2);
+		await expect(dated.locator('[data-prop="assignee"]')).toBeVisible();
+		const status = menu.getByRole('button', { name: 'Status', exact: true });
+		await expect(status).toHaveAttribute('aria-pressed', 'true');
+		await expect(dated.locator('[data-status] svg')).toHaveCount(1);
+		await expect(dated.getByText('Open', { exact: true })).toHaveCount(0);
+		await status.click();
+		await expect(dated.locator('[data-status]')).toHaveCount(0);
+		await status.click();
+	}
+});
+
+test('outside parents and children are read-only context for a filtered match', async ({ page }) => {
+	const jira = await fakeJira(page);
+	Object.assign(jira.issues[0].fields, { parent: { key: 'OTHER-9', fields: { summary: 'Cross-space parent' } } });
+	Object.assign(jira.issues[2].fields, { parent: { key: 'DEMO-1' } });
+	await signIn(page);
+	await row(page, 1).waitFor();
+	await page.keyboard.press('/');
+	await page.getByRole('searchbox', { name: 'Find in view' }).fill('login');
+	await display(page).click();
+	const menu = page.getByRole('dialog', { name: 'Display' });
+	const outside = menu.getByLabel('Show issues outside filters');
+	await expect(outside).toHaveCount(0);
+	await menu.getByLabel('Nest child issues').check();
+	await expect(outside).not.toBeChecked();
+	await outside.check();
+	for (const layout of ['List', 'Timeline', 'Board']) {
+		await menu.getByRole('button', { name: layout, exact: true }).click();
+		await expect(page.locator('[data-context-key="OTHER-9"]')).toContainText('Cross-space parent');
+		await expect(page.locator('[data-context-key="DEMO-3"]')).toHaveAttribute('data-depth', '2');
+		await expect(row(page, 1)).toHaveAttribute('data-depth', '1');
+		await expect.poll(() => keys(page)).toEqual(['DEMO-1']);
+		await expect(page.locator('[data-context-key] :is(button, [data-mark], [data-prop]), [data-context-key][draggable=true]')).toHaveCount(0);
+	}
+	await page.keyboard.press('Escape');
+	await page.locator('[data-context-key="DEMO-3"]').click({ modifiers: ['ControlOrMeta'] });
+	await expect(page.getByRole('toolbar', { name: 'Selected issues' })).toHaveCount(0);
+	await expect(page).not.toHaveURL(/DEMO-3$/);
+	expect(jira.writes).toEqual([]);
+});
+
 test('board respects a custom order in cards and details without writing a rank', async ({ page }) => {
 	const jira = await fakeJira(page);
 	jira.filters = [{ id: '7', name: 'Ranked', jql: 'project = DEMO ORDER BY Rank ASC' }];
@@ -87,6 +141,13 @@ test('hierarchy uses matched parents across types and keeps undated timeline chi
 	await expect.poll(() => keys(page)).toEqual(tree);
 	await expect(row(page, 1)).toHaveAttribute('data-depth', '1');
 	await expect(row(page, 2)).toHaveAttribute('data-depth', '2');
+	const positions = await Promise.all([4, 1, 2].map(async (n) => ({
+		title: (await row(page, n).getByText(jira.issues[n - 1].fields.summary, { exact: true }).boundingBox())!.x,
+		status: (await row(page, n).locator('[data-status]').boundingBox())!.x
+	})));
+	expect(new Set(positions.map((p) => p.status)).size).toBe(1);
+	expect(positions[1].title).toBeGreaterThan(positions[0].title);
+	expect(positions[2].title).toBeGreaterThan(positions[1].title);
 	await menu.getByRole('button', { name: 'Timeline' }).click();
 	await expect(page.locator('[data-issue-scroll=timeline]')).toBeVisible();
 	await expect.poll(() => keys(page)).toEqual(tree);
@@ -107,7 +168,7 @@ test('hierarchy uses matched parents across types and keeps undated timeline chi
 	await branch.click();
 	await expect.poll(() => keys(page)).toEqual(tree);
 	await page.keyboard.press('/');
-	await page.getByPlaceholder('Filter key, title…').fill('export');
+	await page.getByRole('searchbox', { name: 'Find in view' }).fill('export');
 	await expect.poll(() => keys(page)).toEqual(['DEMO-2']);
 	await expect(row(page, 2)).toHaveAttribute('data-depth', '0');
 	expect(jira.writes).toEqual([]);

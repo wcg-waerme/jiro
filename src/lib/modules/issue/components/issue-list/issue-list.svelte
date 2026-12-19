@@ -3,7 +3,7 @@
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import Tag from '@lucide/svelte/icons/tag';
 	import type { Snippet } from 'svelte';
-	import type { Group } from '#lib/modules/issue/model/grouping.ts';
+	import { rowsOf, type Group } from '#lib/modules/issue/model/grouping.ts';
 	import type { Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
 	import type { Issue } from '#lib/shared/jira/api.ts';
 	import { color, day, nearEnd } from '#lib/shared/helpers/ui.ts';
@@ -13,6 +13,7 @@
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
 	import IssueMark from './issue-mark.svelte';
 	import IssueBranch from './issue-branch.svelte';
+	import IssueContext from './issue-context.svelte';
 	import SubgroupHeading from './subgroup-heading.svelte';
 	import { linked, loadMr, mrsOf } from '#lib/modules/issue/model/index.ts';
 
@@ -79,6 +80,8 @@
 		return new Set(groups.filter(folded).map((g) => g.id));
 	}
 	const has = (p: string) => show.includes(p);
+	// Reserve the same disclosure column for every row, including leaves in other groups.
+	const gutter = $derived(!!branch && groups.some((g) => g.parents?.size));
 	// the key column as wide as the longest key, so the status icons line up without a gap after DEMO-1
 	const keyWidth = $derived(Math.max(0, ...groups.flatMap((g) => g.issues.map((i) => i.key.length))) + 1);
 
@@ -90,7 +93,7 @@
 		let n = 0;
 		for (const g of groups) {
 			if (folded(g) || !g.issues.length) n++;
-			else for (const i of g.issues) if (n++, i.key === selected) return Math.max(grown, n + ROWS);
+			else for (const i of rowsOf(g)) if (n++, i.key === selected) return Math.max(grown, n + ROWS);
 		}
 		return grown;
 	});
@@ -99,17 +102,19 @@
 		let left = limit;
 		return groups.map((g) => {
 			if (left <= 0) return -1;
-			const n = folded(g) ? 0 : Math.min(left, g.issues.length);
+			const n = folded(g) ? 0 : Math.min(left, rowsOf(g).length);
 			left -= Math.max(n, 1);
 			return n;
 		});
 	});
-	const rest = $derived(groups.some((g, n) => room[n] === -1 || (!folded(g) && room[n] < g.issues.length)));
+	const rest = $derived(groups.some((g, n) => room[n] === -1 || (!folded(g) && room[n] < rowsOf(g).length)));
 
 	// the MRs the rendered rows link to, done ones too as Linear shows them (known once an issue was opened: its fields
 	// hold the link); a folded group asks nothing (mr.model.ts asks four at a time)
 	$effect(() => {
-		if (has('mrs')) groups.forEach((g, n) => g.issues.slice(0, Math.max(0, room[n])).forEach((i) => mrsOf(i, $linked).forEach((u) => loadMr(u, i.key))));
+		if (has('mrs')) groups.forEach((g, n) => rowsOf(g).slice(0, Math.max(0, room[n])).forEach((i) => {
+			if (!('context' in i)) mrsOf(i, $linked).forEach((u) => loadMr(u, i.key));
+		}));
 	});
 
 	function click(e: MouseEvent, issue: Issue) {
@@ -122,7 +127,7 @@
 	}
 </script>
 
-<!-- a container: with the issue panel open the rows drop their labels and status names before the title gives way -->
+<!-- A narrow container moves metadata below the title. -->
 <!-- one surface, as in Linear: a tinted band heads each group, the rows are told apart by air, not lines -->
 <div class="@container flex min-h-0 flex-1 flex-col">
 	<div data-issue-scroll="list" class="flex flex-1 flex-col overflow-y-auto px-1.5 pb-[calc(0.75rem+var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))]">
@@ -149,67 +154,69 @@
 					{@render actions?.(g)}
 				</div>
 				{#if !folded(g)}
-					{#each g.issues.slice(0, room[n]) as i (i.key)}
+					{#each rowsOf(g).slice(0, room[n]) as i (i.key)}
 						{@const head = g.heads?.get(i.key)}
 						{@const depth = g.depth?.get(i.key)}
 						{#if head}<div class="pl-4"><SubgroupHeading {head} /></div>{/if}
-						{@const parent = branch && g.parents?.has(i.key)}
-						<div class={parent ? 'flex' : 'contents'}>
-							{#if parent}{@render branch?.(i.key)}{/if}
-							<button
-								class="group/row flex h-9 w-full items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 {parent ? '!pl-9' : ''} [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-11 @max-[34rem]:h-auto @max-[34rem]:min-h-11 @max-[34rem]:gap-1.5 @max-[26rem]:flex-wrap @max-[34rem]:px-2 @max-[34rem]:py-1 @max-[34rem]:[contain-intrinsic-size:auto_2.75rem] pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
-								data-key={i.key}
-								data-depth={depth}
-								aria-current={selected === i.key ? 'true' : undefined}
-								aria-pressed={onmark ? checked.has(i.key) : undefined}
-								aria-keyshortcuts={onmark ? 'X' : undefined}
-								draggable={!!onmove && !touch && !g.readOnly}
-								ondragstart={(e) => (e.dataTransfer!.setData('text/plain', `${i.key} ${i.summary}`), requestAnimationFrame(() => (drag = i.key)))}
-								ondragend={() => (drag = over = null)}
-								onclick={(e) => click(e, i)}
-							>
-								{#if onmark}<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />{/if}
-								{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 max-md:-my-3 max-md:py-3 {onprop ? 'hover:bg-selected' : ''}" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
-								{#if has('key')}<span class="shrink-0 truncate text-text-muted tabular-nums @max-[34rem]:hidden" style:width="{keyWidth}ch">{i.key}</span>{/if}
-								<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected pointer-coarse:size-11 max-md:size-11" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>
-								{#if depth && i.parent}<IssueBranch {depth} parent={i.parent.key} />{/if}
-								{#if has('type')}<JiraIcon url={i.typeIcon} title={i.type} />{/if}
-								<!-- the title and the chips give way together, as Linear's: the longer the more; a chip down to its icon, its
-								     text clipped, the title down to a few words -->
-								<span class="min-w-24 flex-auto truncate @max-[34rem]:min-w-0 @max-[34rem]:flex-1 @max-[34rem]:whitespace-normal">
-									{#if !has('key')}<span class="sr-only">{i.key} </span>{/if}
-									<span class="text-text @max-[34rem]:line-clamp-2 @max-[34rem]:[overflow-wrap:anywhere] {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
-									<span class="hidden truncate text-small text-text-muted @max-[34rem]:block empty:!hidden">
-										{#if has('key')}<span class="mr-2 tabular-nums">{i.key}</span>{/if}
-										{#if has('status')}<span class="mr-2">{i.status.name}</span>{/if}
-										{#if has('reporter') && i.reporter}<span class="mr-2">By {i.reporter.name}</span>{/if}
-										{#if has('due') && i.due}<span class="mr-2">Due {day(i.due + 'T12:00:00')}</span>{/if}
-										{#if has('created')}<span class="mr-2">Created {day(i.created)}</span>{/if}
-										{#if has('updated')}<span>Updated {day(i.updated)}</span>{/if}
-									</span>
-								</span>
-								{#if unread(i)}<span class="size-1.5 shrink-0 rounded-full bg-accent" title="Updated since you looked"></span>{/if}
-								<span class="flex min-w-0 items-center justify-end gap-1 overflow-x-clip @max-[34rem]:max-w-[22%] @max-[26rem]:order-last @max-[26rem]:max-w-full @max-[26rem]:basis-full @max-[26rem]:justify-start empty:hidden"><!-- clipped sideways only: a chip stands a little above and below the row's text -->
-									{#if has('labels') && !i.labels.length && onprop}
-										<!-- no labels: a faint tag on the row's hover, to add the first -->
-										<span class="grid size-5 place-items-center rounded-full text-text-faint opacity-0 group-hover/row:opacity-100 pointer-coarse:hidden hover:bg-selected hover:text-text" data-prop="labels" title="Add labels (L)"><Tag class="size-icon-sm" /></span>
-									{:else if has('labels') && i.labels.length}
-										<span class="-my-1 flex min-w-0 items-center gap-1 overflow-hidden rounded-full p-0.5 {onprop ? 'hover:bg-selected' : ''}" data-prop="labels" title="Change labels (L)">
-											{#each i.labels.slice(0, 2) as l (l)}
-												<span class="flex h-5 max-w-32 min-w-5.5 items-center gap-1.5 overflow-hidden rounded-full border px-2 text-tiny text-text-muted" title={l}><span class="size-1.5 shrink-0 rounded-full" style:background={color(l)}></span><span class="min-w-0 truncate">{l}</span></span>
-											{/each}
+						{#if 'context' in i}
+							<IssueContext row={i} {depth} status={has('status')} />
+						{:else}
+							{@const parent = branch && g.parents?.has(i.key)}
+							<div class={parent ? 'flex' : 'contents'}>
+								{#if parent}{@render branch?.(i.key)}{/if}
+								<button
+									class="group/row flex h-9 w-full min-w-0 items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 {gutter ? '!pl-9' : ''} [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-11 @max-[34rem]:h-auto @max-[34rem]:min-h-11 @max-[34rem]:gap-1.5 @max-[26rem]:flex-wrap @max-[34rem]:px-2 @max-[34rem]:py-1 @max-[34rem]:[contain-intrinsic-size:auto_2.75rem] select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
+									data-key={i.key}
+									data-depth={depth}
+									aria-current={selected === i.key ? 'true' : undefined}
+									aria-pressed={onmark ? checked.has(i.key) : undefined}
+									aria-keyshortcuts={onmark ? 'X' : undefined}
+									draggable={!!onmove && !touch && !g.readOnly}
+									ondragstart={(e) => (e.dataTransfer!.setData('text/plain', `${i.key} ${i.summary}`), requestAnimationFrame(() => (drag = i.key)))}
+									ondragend={() => (drag = over = null)}
+									onclick={(e) => click(e, i)}
+								>
+									{#if onmark}<IssueMark checked={checked.has(i.key)} visible={!!marked.length} />{/if}
+									{#if has('priority')}<span class="-m-1 grid w-6 shrink-0 place-items-center rounded p-1 max-md:-my-3 max-md:py-3 {onprop ? 'hover:bg-selected' : ''}" data-prop="priority" title="Change priority (P)">{#if i.priority}<JiraIcon url={i.priorityIcon} title={i.priority} />{:else}<Ellipsis class="size-icon-sm text-text-faint" aria-label="No priority" />{/if}</span>{/if}
+									{#if has('key')}<span class="shrink-0 truncate text-text-muted tabular-nums @max-[34rem]:hidden" style:width="{keyWidth}ch">{i.key}</span>{/if}
+									{#if has('status')}<span class="-m-1 grid shrink-0 place-items-center rounded p-1 hover:bg-selected pointer-coarse:size-11 max-md:size-11" data-status title="Change status (S)"><StatusIcon cat={i.status.cat} name={i.status.name} /></span>{/if}
+									{#if depth && i.parent}<IssueBranch {depth} parent={i.parent.key} />{/if}
+									{#if has('type')}<JiraIcon url={i.typeIcon} title={i.type} />{/if}
+									<!-- the title and the chips give way together, as Linear's: the longer the more; a chip down to its icon, its
+									     text clipped, the title down to a few words -->
+									<span class="min-w-24 flex-auto truncate @max-[34rem]:min-w-0 @max-[34rem]:flex-1 @max-[34rem]:whitespace-normal">
+										{#if !has('key')}<span class="sr-only">{i.key} </span>{/if}
+										<span class="text-text @max-[34rem]:line-clamp-2 @max-[34rem]:[overflow-wrap:anywhere] {unread(i) ? 'font-medium' : ''}">{i.summary}</span>
+										<span class="hidden truncate text-small text-text-muted @max-[34rem]:block empty:!hidden">
+											{#if has('key')}<span class="mr-2 tabular-nums">{i.key}</span>{/if}
+											{#if has('reporter') && i.reporter}<span class="mr-2">By {i.reporter.name}</span>{/if}
+											{#if has('due') && i.due}<span class="mr-2">Due {day(i.due + 'T12:00:00')}</span>{/if}
+											{#if has('created')}<span class="mr-2">Created {day(i.created)}</span>{/if}
+											{#if has('updated')}<span>Updated {day(i.updated)}</span>{/if}
 										</span>
-									{/if}
-									{#if has('mrs')}{#each mrsOf(i, $linked) as u (u)}<MrStatus url={u} compact />{/each}{/if}
-								</span>
-								{#if has('reporter') && i.reporter}<span class="shrink-0 @max-[34rem]:hidden" title="Reported by {i.reporter.name}"><Avatar user={i.reporter} /></span>{/if}
-								{#if has('due') && i.due}<span class="shrink-0 text-small text-text-muted @max-[34rem]:hidden" title="Due {i.due}">Due {day(i.due + 'T12:00:00')}</span>{/if}
-								{#if has('created')}<span class="shrink-0 text-small text-text-faint @max-[34rem]:hidden" title="Created {new Date(i.created).toLocaleString()}">{day(i.created)}</span>{/if}
-								{#if has('status')}<span class="max-w-28 truncate text-small text-text-faint @max-[34rem]:hidden">{i.status.name}</span>{/if}
-								{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 pointer-coarse:size-11 max-md:size-11 {onprop ? 'hover:bg-selected' : ''}" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}
-								{#if has('updated')}<span class="w-12 shrink-0 text-right text-small text-text-faint @max-[34rem]:hidden" title="Updated {new Date(i.updated).toLocaleString()}">{day(i.updated)}</span>{/if}
-							</button>
-						</div>
+									</span>
+									{#if unread(i)}<span class="size-1.5 shrink-0 rounded-full bg-accent" role="img" aria-label="Updated since you looked" title="Updated since you looked"></span>{/if}
+									<span class="flex min-w-0 items-center justify-end gap-1 overflow-x-clip @max-[34rem]:max-w-[22%] @max-[26rem]:order-last @max-[26rem]:max-w-full @max-[26rem]:basis-full @max-[26rem]:justify-start empty:hidden"><!-- clipped sideways only: a chip stands a little above and below the row's text -->
+										{#if has('labels') && !i.labels.length && onprop}
+											<!-- no labels: a faint tag on the row's hover, to add the first -->
+											<span class="grid size-5 place-items-center rounded-full text-text-faint opacity-0 group-hover/row:opacity-100 pointer-coarse:hidden hover:bg-selected hover:text-text" data-prop="labels" title="Add labels (L)"><Tag class="size-icon-sm" /></span>
+										{:else if has('labels') && i.labels.length}
+											<span class="-my-1 flex min-w-0 items-center gap-1 overflow-hidden rounded-full p-0.5 {onprop ? 'hover:bg-selected' : ''}" data-prop="labels" title="Change labels (L)">
+												{#each i.labels.slice(0, 2) as l (l)}
+													<span class="flex h-5 max-w-32 min-w-5.5 items-center gap-1.5 overflow-hidden rounded-full border px-2 text-tiny text-text-muted" title={l}><span class="size-1.5 shrink-0 rounded-full" style:background={color(l)}></span><span class="min-w-0 truncate">{l}</span></span>
+												{/each}
+											</span>
+										{/if}
+										{#if has('mrs')}{#each mrsOf(i, $linked) as u (u)}<MrStatus url={u} compact />{/each}{/if}
+									</span>
+									{#if has('reporter') && i.reporter}<span class="shrink-0 @max-[34rem]:hidden" title="Reported by {i.reporter.name}"><Avatar user={i.reporter} /></span>{/if}
+									{#if has('due') && i.due}<span class="shrink-0 text-small text-text-muted @max-[34rem]:hidden" title="Due {i.due}">Due {day(i.due + 'T12:00:00')}</span>{/if}
+									{#if has('created')}<span class="shrink-0 text-small text-text-faint @max-[34rem]:hidden" title="Created {new Date(i.created).toLocaleString()}">{day(i.created)}</span>{/if}
+									{#if has('assignee')}<span class="-m-1 grid shrink-0 place-items-center rounded-full p-1 pointer-coarse:size-11 max-md:size-11 {onprop ? 'hover:bg-selected' : ''}" data-prop="assignee" title="Assign (A)"><Avatar user={i.assignee} /></span>{/if}
+									{#if has('updated')}<span class="w-12 shrink-0 text-right text-small text-text-faint @max-[34rem]:hidden" title="Updated {new Date(i.updated).toLocaleString()}">{day(i.updated)}</span>{/if}
+								</button>
+							</div>
+						{/if}
 					{/each}
 				{/if}
 			</section>

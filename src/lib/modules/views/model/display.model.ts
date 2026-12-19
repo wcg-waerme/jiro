@@ -13,7 +13,7 @@ export type Display = Layout & { mode?: Mode; group?: Grouping; show?: string[];
 export const PROPS = ['priority', 'key', 'type', 'labels', 'status', 'assignee', 'reporter', 'due', 'created', 'updated'] as const;
 
 /** The ones a timeline's row has room for, beside its title. */
-export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'assignee'];
+export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'status', 'assignee'];
 
 /** Whose issues each view shows (account ids, or UNASSIGNED); a view with none here shows its default. Empty: everyone. */
 export const chosenPeople = kept<Record<string, string[]>>('people', {});
@@ -60,10 +60,13 @@ export function setDisplay(view: string, d: Display) {
 // a phone's width, followed: a page reading shownProps in a $derived changes with it
 const narrow = new MediaQuery('(max-width: 767px)');
 
-// Default the phone list to a single title line. Explicit property choices still win.
-export const shownProps = (d: Display): string[] => {
+// A built-in view can omit the person its query fixes. Explicit property choices always win.
+export const shownProps = (d: Display, view: string): string[] => {
 	const phone = narrow.current;
-	const props = d.show ?? (phone && (!d.mode || d.mode === 'list') ? ['priority', 'assignee'] : ['priority', 'key', 'labels', 'assignee', 'updated']);
+	const implicit = view === 'mine' ? 'assignee' : view === 'reported' ? 'reporter' : undefined;
+	const props = d.show ?? (phone && (!d.mode || d.mode === 'list')
+		? ['priority', 'status', 'assignee']
+		: ['priority', 'key', 'labels', 'status', 'assignee', 'updated']).filter((p) => p !== implicit);
 	return (d.mrs ?? !phone) ? [...props, 'mrs'] : props;
 };
 
@@ -116,5 +119,7 @@ export function withFilter(jql: string, people: string[], facets: string[], revi
 	const who = [any('assignee', ids), people.includes(UNASSIGNED) && 'assignee is EMPTY'].filter(Boolean);
 	const of = (k: string) => facets.filter((f) => f.startsWith(k)).map((f) => f.slice(2));
 	const parts = [who.length > 1 ? `(${who.join(' OR ')})` : who[0], any('status', of('s:')), any('statusCategory', of('c:')), any('issuetype', of('t:')), any('labels', of('l:')), any('priority', of('y:')), any('project', of('j:')), any('reporter', of('r:')), reviewer && any(`cf[${reviewer.replace('customfield_', '')}]`, of('v:'))].filter(Boolean);
-	return parts.length ? and(jql, parts.join(' AND ')) : jql;
+	if (!parts.length) return jql;
+	const extra = parts.join(' AND ');
+	return jql ? and(jql, extra) : extra;
 }

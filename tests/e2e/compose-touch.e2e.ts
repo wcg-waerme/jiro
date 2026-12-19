@@ -3,6 +3,47 @@ import { fakeJira, signIn } from './jira.ts';
 
 test.use({ viewport: { width: 382, height: 580 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
 
+test('wide touch Create more keeps title focus during the request and a stable action row above the keyboard', async ({ page }) => {
+	await page.setViewportSize({ width: 860, height: 740 });
+	const jira = await fakeJira(page);
+	const release = Promise.withResolvers<void>();
+	await page.route('**/api/3/issue', async (route) => {
+		await release.promise;
+		await route.fallback();
+	});
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-1"]').waitFor();
+	await page.keyboard.press('c');
+	const form = page.getByRole('dialog', { name: 'New issue' });
+	const title = form.getByLabel('Title');
+	await title.fill('First request');
+	await form.getByLabel('Create more').tap();
+	await form.locator('.tiptap').tap();
+	await page.keyboard.type('Keep this');
+	await expect(form.getByRole('group', { name: 'Formatting', exact: true })).toBeVisible();
+	await page.evaluate(() => {
+		Object.defineProperties(visualViewport!, { offsetTop: { value: 32 }, height: { value: 310 } });
+		visualViewport!.dispatchEvent(new Event('resize'));
+	});
+	const create = form.getByRole('button', { name: 'Create issue' });
+	const before = (await create.boundingBox())!;
+	expect(before.y).toBeGreaterThanOrEqual(32);
+	expect(before.y + before.height).toBeLessThan((await title.boundingBox())!.y);
+	try {
+		await create.tap();
+		await expect(form.getByRole('button', { name: 'Creating…' })).toBeVisible();
+		await expect(title).toBeFocused();
+		await expect(title).toHaveValue('First request');
+	} finally {
+		release.resolve();
+	}
+	await expect(form.getByRole('status')).toContainText('DEMO-6 created');
+	await expect(title).toBeFocused();
+	await expect(title).toHaveValue('');
+	expect((await create.boundingBox())!.y).toBe(before.y);
+	expect(jira.writes.filter((w) => w.path === 'api/3/issue')).toHaveLength(1);
+});
+
 test('New issue keeps its actions clear of screen edges and posts the space and type picked by touch', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await page.route('**/createmeta/OPS/issuetypes**', (route) => route.fulfill({

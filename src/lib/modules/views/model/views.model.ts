@@ -160,7 +160,7 @@ export const cut = (l: Record<string, List>, ext: Record<string, number>, id: st
 
 /** The next STEP issues of a cut view, once its sync now running is done; true when the list grew. */
 export async function more(view: View): Promise<boolean> {
-	await inflight.get(view.id);
+	await inflight.get(view.id)?.promise;
 	const had = lists.get()[view.id]?.keys.length ?? 0;
 	if (!cut(lists.get(), extent.get(), view.id)) return false;
 	extent.set({ ...extent.get(), [view.id]: reach(view.id) + STEP });
@@ -182,6 +182,12 @@ export const hiddenBoards = kept<Record<string, string[]>>('hiddenBoards', {});
 const hiddenHere = () => hiddenBoards.get()[me.get()?.site ?? ''] ?? [];
 /** Hides these boards on this site, and shows the rest. */
 export const hideBoards = (ids: string[]) => hiddenBoards.set({ ...hiddenBoards.get(), [me.get()!.site]: ids });
+// A newly created board is usable before the next background discovery.
+export function rememberBoard(v: View) {
+	boards.set([v, ...boards.get().filter((b) => b.id !== v.id)]);
+	db.set('boards', boards.get());
+}
+
 /** Hides a board from the sidebar, or shows it again. */
 export function toggleBoard(id: string) {
 	const h = hiddenHere();
@@ -203,6 +209,8 @@ export const projects = computed(issues, (all) => {
 
 /** Restored with this site's cache only for the account that ran the search. */
 export const searched = atom('');
+export const advancedSearch = atom(false);
+export const SEARCH_LIFETIME = 4 * 60 * 60 * 1000;
 
 // JQL reads as JQL by its operators; anything else is Jira's text search, as a prefix (the palette's way)
 const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?(?:empty|null)\b|\bin\s*\(|^\s*\(*\s*(?:\w+|cf\[\d+\]|"[^"]+"|'[^']+')\s+(?:was|changed)\b/i;
@@ -310,6 +318,24 @@ export function asJql(q: string) {
 	if (/^[a-z][a-z0-9_]*-\d+$/i.test(t)) return `key = ${t.toUpperCase()}`;
 	return !t || JQL.test(t) ? t : `text ~ ${quote(`${t}*`)}`;
 }
+// Visual filtering composes JQL behind the scenes. Only edit our own plain-text prefix
+// or exact key, never a user's quoted terms or a branch of a compound expression.
+export const isJql = (q: string) => JQL.test(q);
+export function searchText(q: string, replacement?: string) {
+	if (!isJql(q)) return replacement ?? q;
+	const { terms, order, or } = splitQuery(q);
+	const found = terms.map((term) => term.match(/^text ~ "((?:[^"\\]|\\.)*)\*"$/) ?? term.match(/^key = ([A-Z][A-Z0-9_]*-\d+)$/));
+	const i = found.findIndex(Boolean);
+	if (replacement === undefined) return found[i]?.[1].replace(/\\(["\\])/g, '$1') ?? '';
+	const next = asJql(replacement);
+	if (i >= 0) terms.splice(i, 1, next);
+	else if (next) {
+		if (or) terms[0] = '(' + terms[0] + ')';
+		terms.unshift(next);
+	}
+	const where = terms.filter(Boolean).join(' AND ');
+	return where && order ? where + ' ORDER BY ' + order : where;
+}
 /** The view as its page shows it: a filter with its draft's JQL. */
 export const drafted = (v: View, d: Record<string, string>): View => (d[v.id] !== undefined ? { ...v, jql: asJql(d[v.id]) } : v);
 
@@ -332,11 +358,12 @@ export async function saveDraft(v: View) {
 }
 
 /** Searches again: the last search's list goes, so a refused JQL shows Jira's error, not the old results. */
-export function searchFor(q = searched.get(), c = criteria.get()) {
+export function searchFor(q = searched.get(), c = criteria.get(), advanced = isJql(q)) {
+	advancedSearch.set(advanced);
 	searched.set(q);
 	criteria.set(c);
 	invalidate('search');
-	db.set('search', { q, c, user: me.get()?.user.id });
+	db.set('search', { q, c, advanced, at: Date.now(), user: me.get()?.user.id });
 	return sync(searchView(q, c), true);
 }
 
@@ -435,7 +462,7 @@ export const ranked = (jql: string): 'asc' | 'desc' | null => {
  * with no Jira); Jira's refusal puts the list back and throws.
  * ponytail: no ⌘Z (undo's steps are the issue model's, the lists are this one's): drag it back
  */
-export async function rank(view: View, key: string, to: { before: string } | { after: string }) {
+export async function rank(view: View, key: string, to: { before: string } | { after: string }, sourceId = view.id) {
 	const dir = ranked(view.jql);
 	const old = lists.get()[view.id];
 	const other = 'before' in to ? to.before : to.after;
@@ -452,6 +479,14 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 	const above = 'before' in to === (dir === 'asc');
 	try {
 		await send(key, 'PUT', 'agile/1.0/issue/rank', { issues: [key], [above ? 'rankBeforeIssue' : 'rankAfterIssue']: other }, 'Reordering');
+		// The filtered result can include cards outside the base board's current page.
+		// Retain the base cache for offline use but reconcile with Jira on next display.
+		const source = lists.get()[sourceId];
+		if (sourceId !== view.id && source) {
+			const dirty = { ...source, at: 0 };
+			lists.set({ ...lists.get(), [sourceId]: dirty });
+			db.putList(sourceId, dirty);
+		}
 	} catch (e) {
 		// a sync since then has Jira's order already
 		if (lists.get()[view.id] === now) keep(old);
@@ -459,7 +494,7 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 	}
 }
 
-export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'Filter unavailable', jql: '' };
+export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'View unavailable', jql: '' };
 
 const keepFilters = (f: SavedFilter[]) => (filters.set(f), db.set('filters', f));
 const rememberFilter = (v: SavedFilter) => keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
@@ -470,7 +505,7 @@ export const favoriteIds = computed([filters, boards, favoriteGroups], (saved, a
 	for (const b of allBoards) if (b.board?.favourite) ids.add(b.id);
 	for (const id of groups?.flatMap((g) => g.ids) ?? []) {
 		if (id.startsWith('!')) ids.delete(id.slice(1));
-		else if (!id.startsWith('f-')) ids.add(id);
+		else if (!id.startsWith('f-') && !id.startsWith('~')) ids.add(id);
 	}
 	return ids;
 });
@@ -549,7 +584,7 @@ async function migrate() {
 	}
 }
 
-const inflight = new Map<string, Promise<void>>();
+const inflight = new Map<string, { promise: Promise<void>; jql: string }>();
 
 // A later query can reuse the same view id before an earlier request finishes.
 function invalidate(id: string) {
@@ -565,16 +600,20 @@ function invalidate(id: string) {
  * view synced in the background, whose refusal (a board whose filter the user can't see) is no error of the page's.
  */
 export function sync(view: View, force = false, fresh = FRESH, quiet = false): Promise<void> {
+	// The rule set and Insights queries change independently of their stable cache slot.
+	// An older in-flight response must not repopulate it after a change.
+	const previous = inflight.get(view.id)?.jql ?? lists.get()[view.id]?.jql;
+	if (view.id.includes('~') && previous !== undefined && previous !== view.jql) invalidate(view.id);
 	const at = lists.get()[view.id]?.at ?? 0;
 	// an empty Search has nothing to ask (a board's JQL comes with its configuration)
 	if (!me.get() || (!view.jql && !view.board) || (!force && Date.now() - at < fresh)) return Promise.resolve();
-	let p = inflight.get(view.id);
+	let p = inflight.get(view.id)?.promise;
 	if (!p) {
-		const current = () => inflight.get(view.id) === p;
+		const current = () => inflight.get(view.id)?.promise === p;
 		p = run(view, quiet, current).finally(() => {
 			if (current()) inflight.delete(view.id);
 		});
-		inflight.set(view.id, p);
+		inflight.set(view.id, { promise: p, jql: view.jql });
 	}
 	return p;
 }
@@ -705,6 +744,17 @@ async function discover() {
 				const id = `b-${b.id}`;
 				const old = known.get(id);
 				found.set(id, { id, name: b.name, jql: old?.jql ?? '', avatar: b.location?.avatarURI, board: { id: b.id, type: b.type, favourite: b.favourite, columns: old?.board?.columns, resolved: old?.board?.resolved } });
+			}
+		}
+		// A board can be outside the first page or its Space outside the ten above.
+		// Recheck access by id instead of resurrecting a removed board from the cache.
+		for (const b of boards.get()) {
+			if (!b.board || found.has(b.id)) continue;
+			try {
+				const live = await api('GET', 'agile/1.0/board/' + b.board.id);
+				if (live.id === b.board.id) found.set(b.id, { ...b, name: live.name });
+			} catch (e) {
+				if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
 			}
 		}
 		boards.set([...found.values()].sort((a, b) => Number(!!b.board!.favourite) - Number(!!a.board!.favourite) || a.name.localeCompare(b.name)));

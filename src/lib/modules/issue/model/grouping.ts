@@ -1,4 +1,4 @@
-import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Sprint, type Status } from '#lib/shared/jira/api.ts';
+import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Ref, type Sprint, type Status } from '#lib/shared/jira/api.ts';
 
 export const GROUPS = {
 	status: 'Status', cat: 'Status category', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', priority: 'Priority',
@@ -15,13 +15,22 @@ export const ORDERS = {
 };
 export type Ordering = keyof typeof ORDERS;
 export type Direction = 'asc' | 'desc';
-export type Layout = { order?: Ordering; direction?: Direction; subgroup?: Grouping; boardSubgroup?: Grouping; hierarchy?: boolean };
+export type Layout = { order?: Ordering; direction?: Direction; subgroup?: Grouping; boardSubgroup?: Grouping; hierarchy?: boolean; outside?: boolean };
 
-/** Heads are keyed by the first issue so a partially rendered group, the keyboard and bulk selection all use one order. */
-type Rows = { issues: Issue[]; heads?: Map<string, { label: string; count: number }>; depth?: Map<string, number> };
+// Only `issues` participate in counts, navigation and mutations. A context row may be just a Jira reference.
+export type ContextRow = { key: string; context: Ref; parent?: Ref | null };
+type Row = Issue | ContextRow;
+type Rows = {
+	issues: Issue[];
+	tree?: Row[];
+	heads?: Map<string, { label: string; count: number }>;
+	depth?: Map<string, number>;
+	parents?: Set<string>;
+};
+export const rowsOf = (group: Rows): Row[] => group.tree ?? group.issues;
 export type Column = Rows & { id: string; name: string; cat: Cat; statuses: string[] };
 /** `sprint`: a sprint's group. Its issues must remain together even when broken down further for display. */
-export type Group = Rows & { parents?: Set<string>; id: string; label: string; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
+export type Group = Rows & { id: string; label: string; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
 
 const text = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 // ponytail: Jira's default priority names, Cloud's and Server's. A scheme's own names follow, by name.
@@ -59,19 +68,61 @@ function sorted(issues: Issue[], order: Ordering, direction = defaultDirection(o
 	}).map(({ issue }) => issue);
 }
 
-/**
- * Use the parent relation, independent of issue type. An absent parent makes its child a root, never a request to add
- * an issue outside the query. Break one edge per cycle, then walk iteratively even for a very deep hierarchy.
- */
-function nest(issues: Issue[], depth: Map<string, number>): Issue[] {
-	const keys = new Set(issues.map((i) => i.key));
-	const parent = new Map<string, string>();
-	for (const i of issues) if (i.parent && keys.has(i.parent.key)) parent.set(i.key, i.parent.key);
+/** Index the site's loaded relationships once, even when there are many groups. */
+export function contextOf(cache: Record<string, Issue>, matches: Issue[]) {
+	const selected = new Set(matches.map((i) => i.key));
+	const children = new Map<string, Ref[]>();
+	function link(parent: string, child: Ref) {
+		if (selected.has(child.key)) return;
+		if (!children.has(parent)) children.set(parent, []);
+		children.get(parent)!.push(child);
+	}
+	for (const i of Object.values(cache)) {
+		if (i.parent) link(i.parent.key, i);
+		// Prefer a child's own parent (including an explicit null) to an older subtask list.
+		for (const child of i.subtasks ?? []) if (cache[child.key]?.parent === undefined) link(i.key, cache[child.key] ?? child);
+	}
+	return { cache, selected, children };
+}
+export type HierarchyContext = ReturnType<typeof contextOf>;
+
+/** Include ancestors and descendants of matches, never siblings via an outside parent or matches in other buckets. */
+function relatives(issues: Issue[], { cache, selected, children }: HierarchyContext, subgroup: number) {
+	const nodes = new Map<string, Row>();
+	// The same outside parent can head two different subgroups.
+	const id = (key: string) => `context:${subgroup}:${key}`;
+	for (const issue of issues) {
+		nodes.set(issue.key, issue);
+		let ref = issue.parent;
+		while (ref && !selected.has(ref.key) && !nodes.has(ref.key)) {
+			const loaded = cache[ref.key];
+			nodes.set(ref.key, { key: id(ref.key), context: loaded ?? ref, parent: loaded?.parent });
+			ref = loaded?.parent;
+		}
+	}
+	const pending: Ref[] = [...issues];
 	const visited = new Set<string>();
-	for (const i of issues) {
-		if (visited.has(i.key)) continue;
+	for (const parent of pending) {
+		if (visited.has(parent.key)) continue;
+		visited.add(parent.key);
+		for (const child of children.get(parent.key) ?? []) {
+			if (!nodes.has(child.key)) nodes.set(child.key, { key: id(child.key), context: child, parent });
+			pending.push(child);
+		}
+	}
+	return nodes;
+}
+
+/** Break one edge per cycle, then walk iteratively even for a very deep hierarchy. */
+function nest(issues: Issue[], depth: Map<string, number>, subgroup: number, context?: HierarchyContext): Row[] {
+	const nodes = context ? relatives(issues, context, subgroup) : new Map(issues.map((i) => [i.key, i]));
+	const parent = new Map<string, string>();
+	for (const [key, i] of nodes) if (i.parent && nodes.has(i.parent.key)) parent.set(key, i.parent.key);
+	const visited = new Set<string>();
+	for (const key of nodes.keys()) {
+		if (visited.has(key)) continue;
 		const path = new Set<string>();
-		let at: string | undefined = i.key;
+		let at: string | undefined = key;
 		while (at && !visited.has(at)) {
 			visited.add(at);
 			path.add(at);
@@ -80,43 +131,63 @@ function nest(issues: Issue[], depth: Map<string, number>): Issue[] {
 		if (at && path.has(at)) parent.delete(at);
 	}
 
-	const children = new Map<string | undefined, Issue[]>();
-	for (const i of issues) {
-		const p = parent.get(i.key);
+	const children = new Map<string | undefined, string[]>();
+	for (const key of nodes.keys()) {
+		const p = parent.get(key);
 		if (!children.has(p)) children.set(p, []);
-		children.get(p)!.push(i);
+		children.get(p)!.push(key);
 	}
 	const stack = (children.get(undefined) ?? []).reverse();
-	const rows: Issue[] = [];
+	const rows: Row[] = [];
 	while (stack.length) {
-		const i = stack.pop()!;
-		const p = parent.get(i.key);
-		depth.set(i.key, p ? depth.get(p)! + 1 : 0);
+		const key = stack.pop()!;
+		const i = nodes.get(key)!;
+		const p = parent.get(key);
+		depth.set(i.key, p ? depth.get(nodes.get(p)!.key)! + 1 : 0);
 		rows.push(i);
-		const kids = children.get(i.key);
+		const kids = children.get(key);
 		if (kids) for (let n = kids.length - 1; n >= 0; n--) stack.push(kids[n]);
 	}
 	return rows;
 }
 
-function arrange(rows: Rows, subgroup?: Grouping, hierarchy?: boolean) {
-	if (hierarchy) rows.depth = new Map();
-	if (subgroup && subgroup !== 'none') {
-		const heads = rows.heads = new Map<string, { label: string; count: number }>();
-		rows.issues = buckets(rows.issues, subgroup, []).flatMap((g) => {
-			if (!g.issues.length) return [];
-			const issues = rows.depth ? nest(g.issues, rows.depth) : g.issues;
-			heads.set(issues[0].key, { label: g.label, count: issues.length });
-			return issues;
+function arrange(rows: Rows, subgroup: Grouping | undefined, layout: Layout, context?: HierarchyContext, collapsed?: ReadonlySet<string>) {
+	if (layout.hierarchy) rows.depth = new Map();
+	if (subgroup && subgroup !== 'none') rows.heads = new Map();
+	if (!rows.depth && !rows.heads) return;
+	const outside = layout.hierarchy && layout.outside ? context : undefined;
+	const sections = buckets(rows.issues, subgroup ?? 'none', []);
+	let ordered = sections.flatMap((g, index) => {
+		if (!g.issues.length) return [];
+		const items = rows.depth ? nest(g.issues, rows.depth, index, outside) : g.issues;
+		rows.heads?.set(items[0].key, { label: g.label, count: g.issues.length });
+		return items;
+	});
+	// All descendants are contiguous, and each new subgroup starts at depth zero.
+	if (rows.depth && collapsed) {
+		const depth = rows.depth;
+		const parents = rows.parents = new Set<string>();
+		let hiddenBelow = Infinity;
+		ordered = ordered.filter((issue, index) => {
+			const level = depth.get(issue.key) ?? 0;
+			if (level > hiddenBelow) return false;
+			hiddenBelow = Infinity;
+			if (!('context' in issue) && index + 1 < ordered.length && (depth.get(ordered[index + 1].key) ?? 0) > level) {
+				parents.add(issue.key);
+				if (collapsed.has(issue.key)) hiddenBelow = level;
+			}
+			return true;
 		});
-	} else if (rows.depth) rows.issues = nest(rows.issues, rows.depth);
+	}
+	if (outside) rows.tree = ordered;
+	rows.issues = ordered.filter((i): i is Issue => !('context' in i));
 }
 
 /**
  * Keep Jira's configured columns in order (including empty ones). Statuses outside the board stay off it. Without a
  * config, one column per status in the issues or a dragged card's targets, ordered by status category.
  */
-export function columns(issues: Issue[], extra: Status[] = [], config?: BoardColumn[], layout: Layout = {}): Column[] {
+export function columns(issues: Issue[], extra: Status[] = [], config?: BoardColumn[], layout: Layout = {}, context?: HierarchyContext): Column[] {
 	const cols: Column[] = [];
 	const byStatus = new Map<string, Column>();
 	const statuses = [...issues.map((i) => i.status), ...extra];
@@ -142,7 +213,7 @@ export function columns(issues: Issue[], extra: Status[] = [], config?: BoardCol
 	for (const i of issues) byStatus.get(i.status.id)?.issues.push(i);
 	for (const c of cols) {
 		c.issues = sorted(c.issues, layout.order ?? 'jira', layout.direction);
-		arrange(c, layout.boardSubgroup, layout.hierarchy);
+		arrange(c, layout.boardSubgroup, layout, context);
 	}
 	return cols;
 }
@@ -186,28 +257,11 @@ function buckets(issues: Issue[], by: Grouping, sprints: Sprint[]): Group[] {
 }
 
 /** Each issue stays in its own group and subgroup. Siblings keep the selected order. */
-export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = [], layout: Layout = {}, collapsed?: ReadonlySet<string>): Group[] {
+export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = [], layout: Layout = {}, collapsed?: ReadonlySet<string>, context?: HierarchyContext): Group[] {
 	const all = buckets(issues, by, sprints);
 	for (const g of all) {
 		g.issues = sorted(g.issues, order, layout.direction);
-		arrange(g, by !== 'none' && by !== layout.subgroup ? layout.subgroup : undefined, layout.hierarchy);
-		// A parent's descendants are contiguous after nesting. A depth of zero also starts
-		// each new subgroup, so collapsing a branch never hides unrelated matches.
-		if (g.depth && collapsed) {
-			const depth = g.depth;
-			const parents = g.parents = new Set<string>();
-			let hiddenBelow = Infinity;
-			g.issues = g.issues.filter((issue, index, rows) => {
-				const level = depth.get(issue.key) ?? 0;
-				if (level > hiddenBelow) return false;
-				hiddenBelow = Infinity;
-				if (index + 1 < rows.length && (depth.get(rows[index + 1].key) ?? 0) > level) {
-					parents.add(issue.key);
-					if (collapsed.has(issue.key)) hiddenBelow = level;
-				}
-				return true;
-			});
-		}
+		arrange(g, by !== 'none' && by !== layout.subgroup ? layout.subgroup : undefined, layout, context, collapsed);
 	}
 	return all;
 }

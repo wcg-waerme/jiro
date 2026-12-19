@@ -60,7 +60,7 @@
 	const items = $derived<Item[]>([
 		{ label: 'Open', Icon: SquareArrowOutUpRight, run: () => onopen(issue.key) },
 		...(onlook ? [{ label: 'Quick look', Icon: Eye, run: () => onlook(issue.key) }] : []),
-		...(onmark ? [{ label: marked ? 'Unmark' : 'Mark for a bulk change', Icon: CircleCheck, run: () => onmark(issue.key) }] : []),
+		...(onmark ? [{ label: marked ? 'Deselect' : 'Select', Icon: CircleCheck, run: () => onmark(issue.key) }] : []),
 		{ label: many ? `Change status of ${keys.length} issues…` : 'Change status…', Icon: CircleDashed, run: onstatus },
 		...(onsprint ? [{ label: many ? `Move ${keys.length} issues to sprint…` : 'Move to sprint…', Icon: ListTodo, run: onsprint }] : []),
 		many ? { label: `Assign ${keys.length} issues to me`, Icon: UserPlus, run: assignMarked } :

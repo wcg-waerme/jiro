@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import X from '@lucide/svelte/icons/x';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
@@ -41,6 +41,8 @@
 	const files = $derived($requestFiles[key] ?? { internal: [], public: [] });
 	const staged = $derived(files.internal.length + files.public.length);
 	let sending = $state(false);
+	let reference = $state<string>();
+	let expanded = $state(false);
 	let fileHint = $state(false);
 	let mounted = true;
 	onDestroy(() => (mounted = false));
@@ -73,9 +75,23 @@
 		if (target === audience || !sameSession(owner)) return;
 		if (target === 'public') refreshReply();
 		else bodies.internal = read('internal');
+		reference = undefined;
 		audience = target;
 	}
+
+	// A reference helps the agent while composing. It is never a message field,
+	// never persisted as a draft and never carried across an audience change.
+	export async function replyTo(target: RequestAudience, href: string) {
+		if (sending || !sameSession(owner) || issue.key !== key) return;
+		selectAudience(target);
+		reference = href;
+		await tick();
+		form?.querySelector<HTMLElement>('[contenteditable=true], textarea')?.focus({ preventScroll: true });
+	}
 	const hasText = $derived(rich ? !!documentBody : !!bodies[audience].trim());
+	// Only the untouched internal note can be compact. Keep the full audience
+	// explanation visible for every draft and every customer reply.
+	const compact = $derived(!expanded && audience === 'internal' && !sending && !reference && !errors.internal && !hasDraft);
 	$effect(() => {
 		hasDraft = hasText || !!staged || !!documentBody || !!bodies.public || !!bodies.internal;
 	});
@@ -142,6 +158,8 @@
 			}
 			if (rich) formatted = false;
 			fileHint = false;
+			reference = undefined;
+			expanded = false;
 			audience = 'internal';
 			if (sameSession(owner)) await open(key, true);
 		} catch (e) {
@@ -158,33 +176,49 @@
 	ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
 	ondropcapture={(e) => stage(e.dataTransfer?.files ?? null, e)}
 	bind:this={form} class:order-last={!newest} aria-busy={sending}
-	class="flex min-w-0 flex-col gap-2 rounded-lg border p-2 ring-within {audience === 'internal' ? 'bg-warning/5' : 'bg-card'}"
+	class="flex min-w-0 gap-1 rounded-lg border px-1.5 py-1 ring-within {compact ? 'flex-row-reverse items-center' : 'flex-col'} {audience === 'internal' ? 'bg-warning/5' : 'bg-card'}"
 	onsubmit={(e) => (e.preventDefault(), send())}>
-	<div role="group" aria-label="Message visibility" class="grid grid-cols-2 gap-1 text-small">
+	<div role="group" aria-label="Message visibility" class="grid shrink-0 grid-cols-2 gap-1 text-small">
 		{#each ['internal', 'public'] as const as target (target)}
-			<button type="button" aria-pressed={audience === target} disabled={sending}
+			<button type="button" aria-pressed={audience === target} disabled={sending} title={target === 'internal' ? 'Internal note' : 'Reply to customer'}
+				class:size-control={compact}
 				class="flex min-h-control items-center justify-center gap-1 rounded-md p-1 text-text-muted hover:text-text aria-pressed:bg-accent-tint aria-pressed:font-medium aria-pressed:text-text pointer-coarse:min-h-11"
-				onclick={() => selectAudience(target)}>
+				onclick={() => { expanded = true; selectAudience(target); }}>
 				{#if target === 'internal'}
-					<LockKeyhole class="size-icon-sm shrink-0" />Internal note
+					<LockKeyhole class="size-icon-sm shrink-0" /><span class:sr-only={compact}>Internal note</span>
 				{:else}
-					<Mail class="size-icon-sm shrink-0" />Reply to customer
+					<Mail class="size-icon-sm shrink-0" /><span class:sr-only={compact}>Reply to customer</span>
 				{/if}
 				{#if (bodies[target].trim() || files[target].length || (target === 'public' && documentBody)) && audience !== target}<span class="size-1.5 shrink-0 rounded-full bg-link" title="Unsent draft"></span>{/if}
 			</button>
 		{/each}
 	</div>
-	<p class="px-1 text-small text-text-muted">{audience === 'internal' ? 'Hidden from customers.' : 'Visible to customers. Jira handles notifications.'}</p>
+	{#if !compact}<p class="px-1 text-small text-text-muted">{audience === 'internal' ? 'Hidden from customers.' : 'Visible to customers. Jira handles notifications.'}</p>{/if}
+	{#if reference}
+		<div class="flex items-center gap-1 px-1 text-small text-text-muted">
+			<a href={reference} target="_blank" rel="noreferrer" class="text-link hover:underline">View source comment</a>
+			<span>· Link won’t be sent</span>
+			<button type="button" class="ml-auto grid size-control shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11" aria-label="Dismiss reference" onclick={() => (reference = undefined)}>
+				<X class="size-icon-sm" />
+			</button>
+		</div>
+	{/if}
+	{#snippet submit()}
+		<button type="submit" class="min-h-control shrink-0 rounded-md bg-accent px-2.5 text-small font-medium text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={sending || (!hasText && !files[audience].length)}>
+			{sending ? 'Sending…' : audience === 'internal' ? 'Save internal note' : 'Send reply'}
+		</button>
+	{/snippet}
 	{#if rich}
-		<div inert={sending}>
-			<Editor class="min-h-16 px-1" content={doc} onchange={editDocument} people={findPeople} placeholder="Write a formatted reply…" onsubmit={send} />
+		<div class="min-w-0" inert={sending}>
+			<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" content={doc} onchange={editDocument} people={findPeople} placeholder="Write a formatted reply…" onsubmit={send} {submit} />
 		</div>
 	{:else}
-		<textarea
-			class="field-sizing-content min-h-16 w-full resize-none bg-transparent px-1 text-text outline-none placeholder:text-text-faint"
+		<textarea rows="1"
+			class="field-sizing-content min-h-control w-full min-w-0 resize-none bg-transparent px-1 py-1 text-text outline-none placeholder:text-text-faint pointer-coarse:py-2.5"
 			placeholder={audience === 'internal' ? 'Write an internal note…' : 'Write a customer reply…'}
 			aria-label={audience === 'internal' ? 'Internal note' : 'Customer reply'}
 			readonly={sending}
+			onfocus={() => (expanded = true)}
 			value={bodies[audience]} oninput={(e) => write(e.currentTarget.value)}
 			onkeydown={(e) => !e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), send())}
 		></textarea>
@@ -204,11 +238,11 @@
 	{/if}
 	{#if rich && fileHint}<p class="px-1 text-small text-text-muted" role="status">Switch to plain text to attach files. Formatting stays in a separate draft.</p>{/if}
 	{#if errors[audience]}<p class="px-1 text-small text-danger" role="alert">{errors[audience]}</p>{/if}
-	<div class="flex flex-wrap items-center justify-end gap-2">
-		<div class="mr-auto flex items-center gap-1 text-small text-text-muted">
+	<div class="min-w-0 items-center justify-end gap-1 {compact ? 'hidden' : 'flex'}">
+		<div class="mr-auto flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain text-small whitespace-nowrap text-text-muted [scrollbar-width:thin]">
 			{#if !rich}
 				<button type="button" aria-label="Attach files" title="Attach files" disabled={sending}
-					class="grid size-7 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11" onclick={() => picker?.click()}>
+					class="grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11" onclick={() => picker?.click()}>
 					<Paperclip class="size-icon-sm" />
 				</button>
 			{/if}
@@ -221,9 +255,8 @@
 				</button>
 			{/if}
 		</div>
-		{#if hasText}<span class="mr-auto px-1 text-small text-text-muted">Draft in this browser</span>{/if}
-		<button class="min-h-control rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={sending || (!hasText && !files[audience].length)}>
-			{sending ? 'Sending…' : audience === 'internal' ? 'Save internal note' : 'Send reply'}
-		</button>
+		{#if !rich}{@render submit()}{/if}
+		{#if rich && hasText}<span class="px-1 text-small text-text-muted">Draft in this browser</span>{/if}
 	</div>
+	{#if !rich && hasText}<span class="px-1 text-small text-text-muted">Draft in this browser</span>{/if}
 </form>

@@ -15,6 +15,17 @@ export type File = { id: string; name: string; mime: string; mediaId?: string };
 /** How an opaque atom shows: a file of the issue's, a link, or text. */
 export type View = { files?: File[]; href?: string; text?: string; kind?: string; width?: number; caption?: string };
 
+export const mediaUuid = (id: string | null) =>
+	id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : undefined;
+
+/** Strip a signed media redirect down to the UUID in its path. Never inspect query parameters. */
+export function redirectedMediaId(location: string | null) {
+	if (!location || !URL.canParse(location)) return;
+	const url = new URL(location);
+	if (url.protocol !== 'https:' || url.username || url.password) return;
+	return mediaUuid(url.pathname.match(/^\/file\/([^/]+)(?:\/|$)/)?.[1] ?? null);
+}
+
 const NODES: Record<string, string> = {
 	paragraph: 'paragraph',
 	heading: 'heading',
@@ -49,14 +60,15 @@ const plain = (n: Adf): string =>
 	n.type === 'text' ? (n.text ?? '') : n.type === 'hardBreak' ? '\n' : [n.attrs?.title, ...(n.content ?? []).map(plain)].filter(Boolean).join(n.content?.some((c) => c.content) ? '\n' : '');
 
 /** ADF to Tiptap JSON; `files` are the issue's attachments, which the document's media are shown from. */
-export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
+export function toPm(adf: Adf | null | undefined, files: File[] = [], missingHref?: string): Pm {
 	// by media id (most pasted media come without a name), else by name
 	function find(a?: Record<string, any>) {
-		const exact = a?.id && (files.find((f) => f.mediaId === a.id && f.name === a.alt) ?? files.find((f) => f.mediaId === a.id));
+		const id = typeof a?.id === 'string' ? a.id.toLowerCase() : '';
+		const exact = id && (files.find((f) => f.mediaId?.toLowerCase() === id && f.name === a?.alt) ?? files.find((f) => f.mediaId?.toLowerCase() === id));
 		if (exact) return exact;
 		// Two different screenshots may share a name. Never substitute one for the other.
-		const named = files.filter((f) => a?.alt && f.name === a.alt && (!a.id || !f.mediaId));
-		return named.length === 1 ? named[0] : undefined;
+		const named = files.filter((f) => a?.alt && f.name === a.alt);
+		return named.length === 1 && (!id || !named[0].mediaId) ? named[0] : undefined;
 	}
 	const media = (n: Adf): File[] => (n.type === 'media' || n.type === 'mediaInline' ? [find(n.attrs)].filter((f) => !!f) : (n.content ?? []).flatMap(media));
 
@@ -71,7 +83,10 @@ export function toPm(adf: Adf | null | undefined, files: File[] = []): Pm {
 		if (n.type === 'date') return { text: new Date(Number(n.attrs?.timestamp)).toLocaleDateString(undefined, { timeZone: 'UTC' }) };
 		if (n.type === 'emoji') return { text: n.attrs?.text || n.attrs?.shortName || '' };
 		if (n.type === 'status') return { text: n.attrs?.text ?? '', kind: 'status' };
-		if (/^media/.test(n.type)) return { text: n.attrs?.alt ?? 'attachment', kind: 'missing' };
+		if (/^media/.test(n.type)) {
+			const name = n.attrs?.alt || n.content?.find((c) => c.type === 'media')?.attrs?.alt || 'attachment';
+			return safe(missingHref) ? { href: missingHref, text: `Open ${name} in Jira`, kind: 'missing' } : { text: name, kind: 'missing' };
+		}
 		return { text: plain(n).trim(), kind: n.type };
 	}
 	const opaque = (n: Adf, inline: boolean): Pm => ({ type: inline ? 'adfInline' : 'adfBlock', attrs: { adf: n, view: view(n) } });
