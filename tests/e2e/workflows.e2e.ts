@@ -95,6 +95,8 @@ test('the latest search wins, keeps its keys on Back, and supports a removable M
 	await assignee.click();
 	await page.getByRole('option', { name: /^Me\b/ }).click();
 	await page.keyboard.press('Escape');
+	await expect(box).toHaveValue('DEMO-1');
+	await page.getByRole('button', { name: 'Show JQL' }).click();
 	await expect(box).toHaveValue('key = DEMO-1 AND assignee in (currentUser())');
 	await page.getByRole('button', { name: 'Remove Assignee filter' }).click();
 	await expect(box).toHaveValue('key = DEMO-1');

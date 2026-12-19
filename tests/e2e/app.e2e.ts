@@ -80,6 +80,8 @@ test('timeline: a bar from the start date to the due date, the undated folded at
 	await expect(row(page, 'DEMO-2')).toBeVisible();
 	await expect(page.getByRole('dialog', { name: 'Display' })).toBeVisible();
 	// a row's assignee and status change from here, as in the list
+	await page.getByRole('dialog', { name: 'Display' }).getByRole('button', { name: 'Assignee' }).click();
+	await page.keyboard.press('Escape');
 	await row(page, 'DEMO-2').locator('[data-prop="assignee"]').click();
 	await expect(page).not.toHaveURL(/DEMO-2/);
 	await picker(page).getByRole('option', { name: /Ann Lee/ }).click();
@@ -244,7 +246,7 @@ test('⌘K finds an issue by its text and opens it', async ({ page }) => {
 	await signIn(page);
 	await row(page, 'DEMO-1').waitFor();
 	await page.keyboard.press('Control+k');
-	await page.getByPlaceholder('Search issues, views, actions…').fill('dark theme');
+	await page.getByRole('textbox', { name: 'Quick find' }).fill('dark theme');
 	await page.getByRole('option', { name: /Dark theme flickers/ }).click();
 	await expect(page).toHaveURL(/\/mine\/DEMO-3$/);
 });
@@ -591,7 +593,7 @@ test('Search saves a named favorite and removing its star preserves the Jira fil
 	await expect(row(page, 'DEMO-1')).toHaveCount(0);
 
 	await page.getByRole('button', { name: 'Save search to Favorites' }).click();
-	await page.getByRole('textbox', { name: 'Filter name' }).fill('Exports');
+	await page.getByRole('textbox', { name: 'View name' }).fill('Exports');
 	await page.keyboard.press('Enter');
 	await expect(page.getByRole('heading', { name: 'Exports' })).toBeVisible();
 	await expect(row(page, 'DEMO-2')).toBeVisible();
@@ -602,7 +604,7 @@ test('Search saves a named favorite and removing its star preserves the Jira fil
 	await expect(entry).toHaveCount(0);
 	expect(jira.favoriteFilters.size).toBe(0);
 	expect(jira.filters).toHaveLength(1);
-	await expect(page.getByRole('region', { name: 'Filters', exact: true }).getByRole('button', { name: 'Exports' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Views', exact: true }).getByRole('button', { name: 'Exports' })).toBeVisible();
 });
 
 test('Search’s fields make JQL, as Jira’s basic search does', async ({ page }) => {
@@ -621,6 +623,7 @@ test('Search’s fields make JQL, as Jira’s basic search does', async ({ page 
 	await page.keyboard.press('Escape');
 	// the field wrote its JQL into the text, and reads the text back: edited by hand, the button follows
 	const text = page.getByRole('searchbox', { name: 'Search Jira' });
+	await page.getByRole('button', { name: 'Show JQL' }).click();
 	await expect(text).toHaveValue('status in ("In Development")');
 	await text.fill('status in ("Open")');
 	await text.press('Enter');
@@ -652,12 +655,14 @@ test('Search’s fields show what each value is: a type’s icon, a status, a pe
 	await expect(page.getByRole('option', { name: /Ann Lee/ })).toContainText('AL');
 });
 
-test('a saved filter edits as Search does: its JQL and fields, shown at once; Revert takes it back, Save puts it in Jira', async ({ page }) => {
+test('a saved view exposes its query on demand, reverts drafts and saves changes in Jira', async ({ page }) => {
 	const jira = await fakeJira(page);
 	jira.filters = [{ id: '7', name: 'Everything', jql: 'project = DEMO' }];
 	await signIn(page);
 	await page.locator('nav').getByRole('button', { name: 'Everything' }).click();
-	const text = page.getByRole('searchbox', { name: 'Filter’s JQL' });
+	const text = page.getByRole('searchbox', { name: 'View query' });
+	await expect(text).toBeHidden();
+	await page.getByRole('button', { name: 'Edit view query' }).click();
 	await expect(text).toHaveValue('project = DEMO');
 	await row(page, 'DEMO-1').waitFor();
 	await page.getByRole('button', { name: 'Status', exact: true }).click();
@@ -680,7 +685,7 @@ test('a saved filter edits as Search does: its JQL and fields, shown at once; Re
 	await expect(row(page, 'DEMO-4')).toBeVisible();
 });
 
-test('a filter’s JQL on several lines shows on one; Status lists by category, a chosen one Jira has none of kept', async ({ page }) => {
+test('a multiline view query fits on one line and Status keeps missing values alongside current categories', async ({ page }) => {
 	const jira = await fakeJira(page);
 	jira.filters = [{ id: '7', name: 'Lines', jql: 'project = DEMO\nAND status IN (Ghost)' }];
 	// the site's statuses, done first (later routes come first)
@@ -690,20 +695,21 @@ test('a filter’s JQL on several lines shows on one; Status lists by category, 
 	);
 	await signIn(page);
 	await page.locator('nav').getByRole('button', { name: 'Lines' }).click();
-	await expect(page.getByRole('searchbox', { name: 'Filter’s JQL' })).toHaveValue('project = DEMO AND status IN (Ghost)');
+	await page.getByRole('button', { name: 'Edit view query' }).click();
+	await expect(page.getByRole('searchbox', { name: 'View query' })).toHaveValue('project = DEMO AND status IN (Ghost)');
 	await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0);
 	await page.getByRole('button', { name: 'Status', exact: true }).click();
 	await expect(page.getByRole('option')).toHaveText([/Ghost/, /Open/, /In Development/, /Done/]);
 });
 
-test('New filter opens an empty Search', async ({ page }) => {
+test('New view opens an empty Search', async ({ page }) => {
 	await fakeJira(page);
 	await signIn(page);
 	await page.getByRole('button', { name: 'Search', exact: true }).click();
 	await page.getByRole('searchbox', { name: 'Search Jira' }).fill('export');
 	await page.keyboard.press('Enter');
 	await row(page, 'DEMO-2').waitFor();
-	await page.locator('nav').getByRole('button', { name: 'New filter' }).click();
+	await page.locator('nav').getByRole('button', { name: 'New view' }).click();
 	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveValue('');
 	await expect(row(page, 'DEMO-2')).toHaveCount(0);
 });
@@ -936,7 +942,7 @@ test.describe('a touch screen', () => {
 		await expect(picker(page)).toHaveCount(0);
 	});
 
-	test('a finger held on a row opens its menu; Mark, then a tap marks another, and the bar changes both', async ({ page }) => {
+	test('a long press opens Select and a second tap extends the selection for bulk changes', async ({ page }) => {
 		const jira = await fakeJira(page);
 		await signIn(page);
 		const box = (await row(page, 'DEMO-2').boundingBox())!;
@@ -948,16 +954,16 @@ test.describe('a touch screen', () => {
 		await expect(detail(page)).toHaveCount(0);
 		// a look beside the list is a wide screen's
 		await expect(picker(page).getByRole('option', { name: 'Quick look' })).toHaveCount(0);
-		await picker(page).getByRole('option', { name: 'Mark for a bulk change' }).tap();
+		await picker(page).getByRole('option', { name: 'Select', exact: true }).tap();
 		await expect(picker(page)).toHaveCount(0);
 
-		// some marked: a tap marks, it doesn't open
+		// When an issue is selected, tapping another adds it to the selection.
 		await row(page, 'DEMO-4').tap({ position: { x: 150, y: 10 } });
-		const bar = page.getByRole('toolbar', { name: 'Marked issues' });
-		await expect(bar).toContainText('2 marked');
+		const bar = page.getByRole('toolbar', { name: 'Selected issues' });
+		await expect(bar).toContainText('2 selected');
 		await bar.getByRole('button', { name: 'Assign to me' }).tap();
 		await expect.poll(() => jira.writes.map((w) => `${w.method} ${w.path}`).sort()).toEqual(['PUT api/2/issue/DEMO-2', 'PUT api/2/issue/DEMO-4']);
-		await bar.getByRole('button', { name: 'Unmark all' }).tap();
+		await bar.getByRole('button', { name: 'Deselect all' }).tap();
 		await row(page, 'DEMO-4').tap({ position: { x: 150, y: 10 } });
 		await expect(detail(page)).toContainText('Upgrade the build');
 	});
@@ -1079,13 +1085,13 @@ test('time: T logs work; W watches', async ({ page }) => {
 	await expect.poll(() => jira.writes.at(-1)?.path).toMatch(/DEMO-1\/watchers$/);
 });
 
-test('marked rows: ⌘-click and ⇧-click mark several, the bar assigns them all; Esc unmarks', async ({ page }) => {
+test('⌘-click and ⇧-click select a range for assignment and Esc clears the selection', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
 	await row(page, 'DEMO-1').click({ modifiers: ['ControlOrMeta'] });
 	await row(page, 'DEMO-4').click({ modifiers: ['Shift'] });
-	const bar = page.getByRole('toolbar', { name: 'Marked issues' });
-	await expect(bar).toContainText('4 marked');
+	const bar = page.getByRole('toolbar', { name: 'Selected issues' });
+	await expect(bar).toContainText('4 selected');
 	await bar.getByRole('button', { name: 'Assignee' }).click();
 	await picker(page).getByRole('option', { name: /Ann Lee/ }).click();
 	// DEMO-3 is Ann's already: nothing sent for it
@@ -1114,6 +1120,7 @@ test("insights: G I counts the view; an assignee's bar searches for their issues
 	await expect(page.getByRole('button', { name: /Done · 14 days/ })).toBeVisible();
 	await page.getByRole('button', { name: /Egor Tester 3/ }).click();
 	await expect(page).toHaveURL(/\/search$/);
+	await page.getByRole('button', { name: 'Show JQL' }).click();
 	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveValue(/-14d/);
 	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveValue(/assignee = "/);
 	await expect(page.locator('main [data-key]')).toHaveCount(3);
@@ -1215,8 +1222,8 @@ test('⌘Z takes back the last change: an assignee, then several at once', async
 	await page.keyboard.press('2');
 	await page.locator('main [data-key="DEMO-1"]').click({ modifiers: ['ControlOrMeta'] });
 	await page.locator('main [data-key="DEMO-4"]').click({ modifiers: ['ControlOrMeta'] });
-	const bar = page.getByRole('toolbar', { name: 'Marked issues' });
-	await expect(bar).toContainText('2 marked');
+	const bar = page.getByRole('toolbar', { name: 'Selected issues' });
+	await expect(bar).toContainText('2 selected');
 	await bar.getByRole('button', { name: 'Priority' }).click();
 	await picker(page).getByRole('option', { name: /High/ }).click();
 	await expect.poll(() => jira.writes.filter((w) => w.body?.fields?.priority?.id === '1').length).toBe(2);
@@ -1225,9 +1232,12 @@ test('⌘Z takes back the last change: an assignee, then several at once', async
 	await expect.poll(() => jira.writes.filter((w) => w.body?.fields?.priority?.id === '2').length).toBe(2);
 });
 
-test('a row’s assignee, priority and labels change in the list; a marked row’s change every marked one', async ({ page }) => {
+test('the list edits assignee, priority and labels on one row or the whole selection', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
+	await page.getByRole('button', { name: 'Display' }).click();
+	await page.getByRole('dialog', { name: 'Display' }).getByRole('button', { name: 'Assignee' }).click();
+	await page.keyboard.press('Escape');
 	await row(page, 'DEMO-1').locator('[data-prop="assignee"]').click();
 	// the picker, not the issue
 	await expect(page).not.toHaveURL(/DEMO-1/);
@@ -1291,6 +1301,9 @@ test('a card’s assignee changes on the board, without opening the issue', asyn
 	await signIn(page);
 	await row(page, 'DEMO-1').waitFor();
 	await page.keyboard.press('2');
+	await page.getByRole('button', { name: 'Display' }).click();
+	await page.getByRole('dialog', { name: 'Display' }).getByRole('button', { name: 'Assignee' }).click();
+	await page.keyboard.press('Escape');
 	await page.locator('main [data-key="DEMO-1"] [data-prop="assignee"]').click();
 	await expect(page).not.toHaveURL(/DEMO-1/);
 	await picker(page).getByRole('option', { name: /Ann Lee/ }).click();
@@ -1360,7 +1373,7 @@ test('⌘K names the site’s Start date field: a picker of its date fields, and
 	await signIn(page);
 	await row(page, 'DEMO-1').waitFor();
 	await page.keyboard.press('ControlOrMeta+k');
-	await page.getByPlaceholder('Search issues, views, actions…').fill('start date');
+	await page.getByRole('textbox', { name: 'Quick find' }).fill('start date');
 	await page.keyboard.press('Enter');
 	await Promise.all([page.waitForEvent('load'), picker(page).getByRole('option', { name: 'Start date' }).click()]);
 	await row(page, 'DEMO-1').waitFor();

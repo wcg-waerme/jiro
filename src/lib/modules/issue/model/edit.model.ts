@@ -149,6 +149,23 @@ type Delivery =
 	| { audience: RequestAudience; text: string; together: false };
 type Answer = { fields: Record<string, unknown>; message?: Message };
 export type ScreenField = Editable & { children?: Record<string, Opt[]> };
+
+/** Create and transition screens use the same controls and Jira's set operation. */
+function screenField(raw: any) {
+	const field: ScreenField = editableOf(raw);
+	if (field.schema.type === 'option-with-child' || field.schema.custom?.endsWith(':cascadingselect')) {
+		field.schema.type = 'option';
+		field.children = Object.fromEntries((raw.allowedValues ?? []).map((parent: any) => [
+			String(parent.id), editableOf({ allowedValues: parent.children }).options ?? []
+		]));
+	}
+	const kind = editor(field.schema);
+	const supported = (!raw.operations || raw.operations.includes('set'))
+		&& (field.schema.type === 'datetime' || (kind && kind !== 'team' && kind !== 'sprint'))
+		&& ((kind !== 'option' && kind !== 'options') || !!field.options?.length);
+	return { field, supported };
+}
+
 export type Asking = {
 	key: string;
 	to: string;
@@ -218,20 +235,10 @@ async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
 			else if (required) missing.push(name);
 			continue;
 		}
-		const f: ScreenField = editableOf(raw);
+		const { field: f, supported } = screenField(raw);
 		f.required = Object.hasOwn(named, id) || (!!f.required && !populated(id));
 		if (refusal && !f.required) continue;
-		if (f.schema.type === 'option-with-child' || f.schema.custom?.endsWith(':cascadingselect')) {
-			f.schema.type = 'option';
-			f.children = Object.fromEntries((raw.allowedValues ?? []).map((parent: any) => [
-				String(parent.id), editableOf({ allowedValues: parent.children }).options ?? []
-			]));
-		}
-		const kind = editor(f.schema);
-		const unsupported = (raw.operations && !raw.operations.includes('set'))
-			|| (f.schema.type !== 'datetime' && (!kind || kind === 'team' || kind === 'sprint'))
-			|| ((kind === 'option' || kind === 'options') && !f.options?.length);
-		if (unsupported) {
+		if (!supported) {
 			if (f.required) missing.push(f.name || id);
 		} else fields.push([id, f]);
 	}
@@ -693,9 +700,18 @@ export async function issueTypes(project: string, child = false): Promise<Opt[]>
 }
 
 /** The fields a project's create screen has for an issue type, by id. */
-export async function createFields(project: string, type: string): Promise<Record<string, Editable>> {
+export async function createFields(project: string, type: string): Promise<Record<string, ScreenField>> {
 	const r = await api('GET', `api/2/issue/createmeta/${encodeURIComponent(project)}/issuetypes/${encodeURIComponent(type)}?maxResults=200`);
-	return Object.fromEntries(metaList(r, 'fields').map((f) => [f.fieldId ?? f.key, editableOf(f)]));
+	const fields: Record<string, ScreenField> = {};
+	for (const raw of metaList(r, 'fields')) {
+		const id = raw.fieldId ?? raw.key;
+		if (!id || id === 'comment') continue;
+		const { field, supported } = screenField(raw);
+		if (supported) fields[id] = field;
+		// Still explain why a required field cannot be completed here.
+		else if (field.required) fields[id] = { name: field.name || id, required: true, schema: {} };
+	}
+	return fields;
 }
 
 /**

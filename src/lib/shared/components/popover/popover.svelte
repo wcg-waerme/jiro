@@ -41,9 +41,9 @@
 </script>
 
 {#if phone}
-	<Sheet {open} {label} header={head} {onclose}>{@render children()}</Sheet>
+	<Sheet navigation={owner?.hasAttribute('data-side-trigger')} {open} {label} header={head} {onclose}>{@render children()}</Sheet>
 {:else}
-	<Popup {anchor} bind:el class="z-40 flex flex-col rounded-lg border bg-card text-text shadow-xl {cls}" role="dialog" aria-label={label}>
+	<Popup {anchor} data-side-popup={owner?.hasAttribute('data-side-trigger') || undefined} bind:el class="z-40 flex flex-col rounded-lg border bg-card text-text shadow-xl {cls}" role="dialog" aria-label={label}>
 		{@render head?.()}
 		{@render children()}
 	</Popup>

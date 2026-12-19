@@ -33,7 +33,8 @@
 		chosen,
 		facets,
 		onrules,
-		rulesLabel = 'Refine with rules in Search',
+		rulesLabel = 'Rules',
+		onclear,
 		onclose
 	}: {
 		anchor: Box;
@@ -47,6 +48,7 @@
 		facets: string[];
 		onrules?: () => void;
 		rulesLabel?: string;
+		onclear?: () => void;
 		onclose: () => void;
 	} = $props();
 
@@ -131,7 +133,7 @@
 			const labels = values[k].filter((o) => active.includes(o.id)).map((o) => o.label.replace(/ · \d+$/, ''));
 			return { id: `k:${k}`, label: active.length ? `${name} · ${labels.join(', ') || active.length + ' selected'}` : name, value: { kind: 'open', to: k } };
 		});
-		const clear: Option[] = chosen.length + facets.length ? [{ id: '*', label: 'Clear filters', value: { kind: 'clear' } }] : [];
+		const clear: Option[] = onclear || chosen.length + facets.length ? [{ id: '*', label: 'Clear filters', value: { kind: 'clear' } }] : [];
 		// typed at the top: the kinds and every value, the picker keeps the ones that match
 		const rules: Option[] = onrules ? [{ id: 'rules', label: rulesLabel, value: { kind: 'rules' } }] : [];
 		return query.trim() ? [...rules, ...kinds, ...KINDS.flatMap(([k, name]) => values[k].map((o) => ({ ...o, label: `${o.label} · ${name}` })))] : [...clear, ...kinds, ...rules];
@@ -146,6 +148,7 @@
 		if (f.kind === 'rules') onrules?.();
 		else if (f.kind === 'open') go(f.to);
 		else if (f.kind === 'clear') {
+			if (onclear) return onclear();
 			choose(view, []);
 			setFacets(view, []);
 		} else if (f.kind === 'person') choose(view, chosen.includes(f.id) ? chosen.filter((id) => id !== f.id) : [...chosen, f.id]);

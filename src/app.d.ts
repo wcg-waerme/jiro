@@ -8,6 +8,7 @@ declare global {
 		interface PageState {
 			/** the issue was opened from its view's list, so closing it is Back */
 			fromList?: boolean;
+			inApp?: boolean;
 		}
 		// interface Platform {}
 	}

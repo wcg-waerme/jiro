@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { fakeJira, signIn } from './jira.ts';
 
 const row = (page: Page, n: number) => page.locator(`main [data-key="DEMO-${n}"]`);
-const bar = (page: Page) => page.getByRole('toolbar', { name: 'Marked issues' });
+const bar = (page: Page) => page.getByRole('toolbar', { name: 'Selected issues' });
 const marked = (page: Page) => page.locator('main [data-key][aria-pressed=true]');
 
 test('mark by hovering and pressing X, move the cursor independently, then edit only the marks', async ({ page }) => {
@@ -12,7 +12,7 @@ test('mark by hovering and pressing X, move the cursor independently, then edit 
 	await page.keyboard.press('x');
 	await row(page, 3).hover();
 	await page.keyboard.press('x');
-	await expect(bar(page)).toContainText('2 marked');
+	await expect(bar(page)).toContainText('2 selected');
 	await expect(row(page, 1).locator('[data-mark] svg')).toBeVisible();
 	await expect(row(page, 3)).toHaveAttribute('aria-current', 'true');
 	await expect(row(page, 3)).toHaveAttribute('aria-pressed', 'true');
@@ -25,7 +25,7 @@ test('mark by hovering and pressing X, move the cursor independently, then edit 
 	await row(page, 1).hover();
 	await page.keyboard.press('x');
 	await expect(row(page, 1)).toHaveAttribute('aria-pressed', 'false');
-	await expect(bar(page)).toContainText('2 marked');
+	await expect(bar(page)).toContainText('2 selected');
 	// A hovered but unmarked issue is never included in the edit.
 	await page.keyboard.press('p');
 	await expect(page.getByPlaceholder('Priority of 2 issues…')).toBeVisible();
@@ -46,7 +46,7 @@ test('saved filters show all matches and dropping a row from the results drops i
 	await row(page, 2).locator('[data-mark]').click();
 	await expect(marked(page)).toHaveCount(2);
 	await page.keyboard.press('/');
-	const filter = page.getByPlaceholder('Filter key, title…');
+	const filter = page.getByRole('searchbox', { name: 'Find in view' });
 	await filter.fill('export');
 	await expect(marked(page)).toHaveCount(1);
 	await expect(row(page, 2)).toHaveAttribute('aria-pressed', 'true');
@@ -184,11 +184,14 @@ test('pickers compose with unsubmitted text and cannot save an earlier query', a
 	await assignee.click();
 	await page.getByRole('option', { name: /^Me\b/ }).click();
 	await page.keyboard.press('Escape');
+	await expect(search).toHaveValue('DEMO-1');
+	await page.getByRole('button', { name: 'Show JQL' }).click();
 	await expect(search).toHaveValue('key = DEMO-1 AND assignee in (currentUser())');
 	await search.fill('export');
-	await expect(page.getByRole('button', { name: 'Save as filter' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Save as view' })).toHaveCount(0);
 	await page.locator('nav').getByRole('button', { name: 'Everything' }).click();
-	const filter = page.getByRole('searchbox', { name: 'Filter’s JQL' });
+	await page.getByRole('button', { name: 'Edit view query' }).click();
+	const filter = page.getByRole('searchbox', { name: 'View query' });
 	await filter.fill('export');
 	await assignee.click();
 	await page.getByRole('option', { name: /^Me\b/ }).click();
@@ -197,6 +200,7 @@ test('pickers compose with unsubmitted text and cannot save an earlier query', a
 	await filter.fill('demo-2');
 	await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	await page.locator('nav').getByRole('button', { name: 'Other', exact: true }).click();
+	await page.getByRole('button', { name: 'Edit view query' }).click();
 	await expect(filter).toHaveValue('project = OPS');
 	expect(jira.writes).toEqual([]);
 });

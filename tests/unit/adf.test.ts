@@ -77,6 +77,18 @@ test('media show the file whose media id they name, else the file of their name'
 	expect(views).toEqual([{ files: [shot] }, { files: [named] }, { text: 'attachment', kind: 'missing' }]);
 });
 
+test('media UUIDs ignore case, ambiguous filenames fall back to Jira without editing the original ADF', () => {
+	const id = '3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6';
+	const file = { id: '7', name: 'shot.png', mime: 'image/png', mediaId: id };
+	const single = (value: string) => ({ type: 'mediaSingle', content: [{ type: 'media', attrs: { id: value, type: 'file', alt: file.name } }] });
+	const source = doc(single(id.toUpperCase()), single('unresolved'));
+	const href = 'https://demo.atlassian.net/browse/A-1';
+	const pm = toPm(source, [file, { ...file, id: '8', mediaId: undefined }], href);
+	expect(pm.content![0].attrs?.view.files).toEqual([file]);
+	expect(pm.content![1].attrs?.view).toEqual({ kind: 'missing', text: 'Open shot.png in Jira', href });
+	expect(toAdf(pm)).toEqual(source);
+});
+
 test('Jira’s task lists are Tiptap’s and back, their ids and states kept; a nested one rides inside its item', () => {
 	const adf: Adf = doc({
 		type: 'taskList',

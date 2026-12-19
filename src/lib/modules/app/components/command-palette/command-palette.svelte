@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-	import Search from '@lucide/svelte/icons/search';
+	import Command from '@lucide/svelte/icons/command';
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
 	import { boards, filters, findFilters, openFilter, projects, releases, views } from '#lib/modules/views/model/index.ts';
 	import { issues } from '#lib/modules/issue/model/index.ts';
@@ -79,7 +79,7 @@
 		// Shared filters open without changing the user's Jira favorites.
 		if (remote.q === query.trim())
 			for (const v of remote.filters.filter((f) => !$filters.some((x) => x.id === f.id)))
-				out.push({ section: 'Jira filters', id: `jf:${v.id}`, label: v.name, run: () => (openFilter(v), onview(v.id)) });
+				out.push({ section: 'Shared views', id: `jf:${v.id}`, label: v.name, run: () => (openFilter(v), onview(v.id)) });
 		for (const i of more) add(i);
 		return out;
 	});
@@ -111,14 +111,15 @@
 <!-- a modal <dialog>: Esc and the page's own keys stay out while it is open -->
 <dialog
 	bind:this={dialog}
+	aria-label="Quick find"
 	class="m-auto mt-[12vh] max-h-[min(32rem,76vh)] max-md:mt-[calc(var(--safe-area-top)+0.5rem)] max-md:max-h-[45vh] w-160 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-card p-0 open:flex text-text shadow-2xl backdrop:bg-black/30"
 	onclose={onclose}
 	onclick={(e) => e.target === dialog && dialog?.close()}
 >
 	<label class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
-		<Search class="size-icon shrink-0 text-text-faint" />
+		<Command class="size-icon shrink-0 text-text-faint" />
 		<!-- svelte-ignore a11y_autofocus -->
-		<input class="h-full min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-text-faint" placeholder="Search issues, views, actions…" autofocus bind:value={query} oninput={() => (highlighted = '')} onkeydown={keydown} />
+		<input class="h-full min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-text-faint" aria-label="Quick find" placeholder="Search issues, views, actions…" autofocus bind:value={query} oninput={() => (highlighted = '')} onkeydown={keydown} />
 	</label>
 	{#if $offline}<div role="status" class="border-b px-4 py-1 text-small text-text-muted">Offline · Showing cached results</div>{/if}
 	<div class="flex min-h-0 flex-col overflow-y-auto p-1.5 [--inset:0.375rem] [--outer:var(--radius-xl)]" role="listbox">

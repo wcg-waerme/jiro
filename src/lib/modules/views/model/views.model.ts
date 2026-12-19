@@ -182,6 +182,12 @@ export const hiddenBoards = kept<Record<string, string[]>>('hiddenBoards', {});
 const hiddenHere = () => hiddenBoards.get()[me.get()?.site ?? ''] ?? [];
 /** Hides these boards on this site, and shows the rest. */
 export const hideBoards = (ids: string[]) => hiddenBoards.set({ ...hiddenBoards.get(), [me.get()!.site]: ids });
+// A newly created board is usable before the next background discovery.
+export function rememberBoard(v: View) {
+	boards.set([v, ...boards.get().filter((b) => b.id !== v.id)]);
+	db.set('boards', boards.get());
+}
+
 /** Hides a board from the sidebar, or shows it again. */
 export function toggleBoard(id: string) {
 	const h = hiddenHere();
@@ -203,6 +209,8 @@ export const projects = computed(issues, (all) => {
 
 /** Restored with this site's cache only for the account that ran the search. */
 export const searched = atom('');
+export const advancedSearch = atom(false);
+export const SEARCH_LIFETIME = 4 * 60 * 60 * 1000;
 
 // JQL reads as JQL by its operators; anything else is Jira's text search, as a prefix (the palette's way)
 const JQL = /[=~<>]|\w\(|\border\s+by\b|\bis\s+(not\s+)?(?:empty|null)\b|\bin\s*\(|^\s*\(*\s*(?:\w+|cf\[\d+\]|"[^"]+"|'[^']+')\s+(?:was|changed)\b/i;
@@ -310,6 +318,24 @@ export function asJql(q: string) {
 	if (/^[a-z][a-z0-9_]*-\d+$/i.test(t)) return `key = ${t.toUpperCase()}`;
 	return !t || JQL.test(t) ? t : `text ~ ${quote(`${t}*`)}`;
 }
+// Visual filtering composes JQL behind the scenes. Only edit our own plain-text prefix
+// or exact key, never a user's quoted terms or a branch of a compound expression.
+export const isJql = (q: string) => JQL.test(q);
+export function searchText(q: string, replacement?: string) {
+	if (!isJql(q)) return replacement ?? q;
+	const { terms, order, or } = splitQuery(q);
+	const found = terms.map((term) => term.match(/^text ~ "((?:[^"\\]|\\.)*)\*"$/) ?? term.match(/^key = ([A-Z][A-Z0-9_]*-\d+)$/));
+	const i = found.findIndex(Boolean);
+	if (replacement === undefined) return found[i]?.[1].replace(/\\(["\\])/g, '$1') ?? '';
+	const next = asJql(replacement);
+	if (i >= 0) terms.splice(i, 1, next);
+	else if (next) {
+		if (or) terms[0] = '(' + terms[0] + ')';
+		terms.unshift(next);
+	}
+	const where = terms.filter(Boolean).join(' AND ');
+	return where && order ? where + ' ORDER BY ' + order : where;
+}
 /** The view as its page shows it: a filter with its draft's JQL. */
 export const drafted = (v: View, d: Record<string, string>): View => (d[v.id] !== undefined ? { ...v, jql: asJql(d[v.id]) } : v);
 
@@ -332,11 +358,12 @@ export async function saveDraft(v: View) {
 }
 
 /** Searches again: the last search's list goes, so a refused JQL shows Jira's error, not the old results. */
-export function searchFor(q = searched.get(), c = criteria.get()) {
+export function searchFor(q = searched.get(), c = criteria.get(), advanced = isJql(q)) {
+	advancedSearch.set(advanced);
 	searched.set(q);
 	criteria.set(c);
 	invalidate('search');
-	db.set('search', { q, c, user: me.get()?.user.id });
+	db.set('search', { q, c, advanced, at: Date.now(), user: me.get()?.user.id });
 	return sync(searchView(q, c), true);
 }
 
@@ -459,7 +486,7 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 	}
 }
 
-export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'Filter unavailable', jql: '' };
+export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'View unavailable', jql: '' };
 
 const keepFilters = (f: SavedFilter[]) => (filters.set(f), db.set('filters', f));
 const rememberFilter = (v: SavedFilter) => keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
@@ -470,7 +497,7 @@ export const favoriteIds = computed([filters, boards, favoriteGroups], (saved, a
 	for (const b of allBoards) if (b.board?.favourite) ids.add(b.id);
 	for (const id of groups?.flatMap((g) => g.ids) ?? []) {
 		if (id.startsWith('!')) ids.delete(id.slice(1));
-		else if (!id.startsWith('f-')) ids.add(id);
+		else if (!id.startsWith('f-') && !id.startsWith('~')) ids.add(id);
 	}
 	return ids;
 });
@@ -552,7 +579,7 @@ async function migrate() {
 const inflight = new Map<string, Promise<void>>();
 
 // A later query can reuse the same view id before an earlier request finishes.
-function invalidate(id: string) {
+export function invalidate(id: string) {
 	inflight.delete(id);
 	syncing.set(syncing.get().filter((x) => x !== id));
 	const { [id]: _, ...rest } = lists.get();
@@ -705,6 +732,17 @@ async function discover() {
 				const id = `b-${b.id}`;
 				const old = known.get(id);
 				found.set(id, { id, name: b.name, jql: old?.jql ?? '', avatar: b.location?.avatarURI, board: { id: b.id, type: b.type, favourite: b.favourite, columns: old?.board?.columns, resolved: old?.board?.resolved } });
+			}
+		}
+		// A board can be outside the first page or its Space outside the ten above.
+		// Recheck access by id instead of resurrecting a removed board from the cache.
+		for (const b of boards.get()) {
+			if (!b.board || found.has(b.id)) continue;
+			try {
+				const live = await api('GET', 'agile/1.0/board/' + b.board.id);
+				if (live.id === b.board.id) found.set(b.id, { ...b, name: live.name });
+			} catch (e) {
+				if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
 			}
 		}
 		boards.set([...found.values()].sort((a, b) => Number(!!b.board!.favourite) - Number(!!a.board!.favourite) || a.name.localeCompare(b.name)));

@@ -2,7 +2,8 @@ import { atom, computed } from 'nanostores';
 import { JiraError, rest, type Me } from '#lib/shared/jira/api.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
-import { changedFolder, decodeGroups, emptyGroups, encodeGroups, moved, type FavoriteGroup } from './favorites.ts';
+import { alphabeticalGroups, changedFolder, decodeGroups, emptyGroups, encodeGroups, moved, reordered, type FavoriteGroup } from './favorites.ts';
+export { orderedIds } from './favorites.ts';
 
 // A Cloud user preference is scoped by Jira to this site and account. Keep only IDs and folder names there.
 const path = 'api/3/mypreferences?key=jiro.favorites.v1';
@@ -73,3 +74,16 @@ async function change(update: (current: FavoriteGroup[]) => FavoriteGroup[]) {
 
 export const moveFavorite = (id: string, folder: string | null, jiraBoard = false) => change((groups) => moved(groups, id, folder, jiraBoard));
 export const saveFavoriteFolder = (from: string | null, to: string | null) => change((groups) => changedFolder(groups, from, to?.trim() ?? null));
+export const resetFavoriteOrder = () => change(alphabeticalGroups);
+
+export function reorderFavorites(folder: string | null, order: string[]) {
+	// The gesture applied to a particular list. A second tab may have moved or removed a pin meanwhile.
+	const snapshot = favoriteGroups.get();
+	return change((groups) => {
+		if (!snapshot || encodeGroups(snapshot) !== encodeGroups(groups)) {
+			favoriteGroups.set(groups);
+			throw new Error('Favorites changed elsewhere. Review the updated list and try again.');
+		}
+		return reordered(groups, folder, order);
+	});
+}

@@ -1,10 +1,12 @@
 <script lang="ts">
-	import CornerDownRight from '@lucide/svelte/icons/corner-down-right';
-
-	let { depth, parent }: { depth: number; parent: string } = $props();
+	let { depth, parent, compact = false }: { depth: number; parent: string; compact?: boolean } = $props();
 </script>
 
-<!-- Cap the visual indent so even deep trees leave space for the title on a phone. -->
-<span class="flex shrink-0 justify-end border-l border-accent/40 text-accent" style:width="{1.375 + Math.min(depth - 1, 3) * 0.75}rem" title="Child of {parent}">
-	<CornerDownRight class="size-icon-sm" /><span class="sr-only">Child of {parent}</span>
+<!-- Keep a guide for each level up to the fourth, leaving space for the title in narrow columns. -->
+<span class="relative flex shrink-0 self-stretch {compact ? '[--step:0.625rem]' : '[--step:1.5rem] @max-[34rem]:[--step:1rem]'}" title="Child of {parent}">
+	{#each Array(Math.min(depth - 1, 3)) as _}
+		<span class="w-[var(--step)] border-l border-accent/20"></span>
+	{/each}
+	<span class="h-1/2 w-[var(--step)] rounded-bl-md border-b border-l border-accent/50"></span>
+	<span class="sr-only">Child of {parent}</span>
 </span>

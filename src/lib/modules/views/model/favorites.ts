@@ -1,9 +1,11 @@
-/** The unnamed group holds loose pins. Jira already stores filter stars, so only their folder needs a slot. */
-export type FavoriteGroup = { name: string; ids: string[] };
+/** The unnamed group holds loose pins. Old preferences have no ordering flags and sort by name. */
+export type FavoriteGroup = { name: string; ids: string[]; manual?: boolean; manualFolders?: boolean };
 export const emptyGroups = (): FavoriteGroup[] => [{ name: '', ids: [] }];
 
 /** The preference is user editable. Only accept IDs that can safely be placed in a Jiro URL. */
-const PIN = /^(?:mine|reported|recent|releases|[frb]-\d+|p-[a-zA-Z][\w]*|i-[a-zA-Z][\w]*-\d+|!b-\d+)$/;
+const PIN = /^(?:mine|reported|recent|inbox|releases|[frb]-\d+|p-[a-zA-Z][\w]*|i-[a-zA-Z][\w]*-\d+|[!~]b-\d+)$/;
+// ! hides a starred Jira board. ~ records its position without pinning a board Jira may later unstar.
+const pinId = (id: string) => id.replace(/^[!~]/, '');
 const invalid = () => new Error('Could not read the favorites preference in Jira. It was left unchanged.');
 
 export function decodeGroups(value: string): FavoriteGroup[] {
@@ -21,29 +23,69 @@ export function decodeGroups(value: string): FavoriteGroup[] {
 		const [name, ...ids] = group;
 		if (typeof name !== 'string' || name.trim() !== name || (!i !== !name) || names.has(name.toLowerCase())) throw invalid();
 		names.add(name.toLowerCase());
+		const manual = ids[0] === '*';
+		if (manual) ids.shift();
+		const manualFolders = !i && ids[0] === '/';
+		if (manualFolders) ids.shift();
 		for (const id of ids) {
-			if (typeof id !== 'string' || !PIN.test(id) || entries.has(id.replace(/^!/, ''))) throw invalid();
-			entries.add(id.replace(/^!/, ''));
+			if (typeof id !== 'string' || !PIN.test(id) || entries.has(pinId(id))) throw invalid();
+			if (id.startsWith('~') && (name || !manual)) throw invalid();
+			entries.add(pinId(id));
 		}
-		return { name, ids };
+		return { name, ids, ...(manual && { manual }), ...(manualFolders && { manualFolders }) };
 	});
 }
 
 export function encodeGroups(groups: FavoriteGroup[]): string {
-	const value = JSON.stringify(groups.map(({ name, ids }) => [name, ...ids]));
-	if (value.length > 255) throw new Error('Jira allows 255 characters for favorites. Shorten a folder name or remove a pin.');
+	const value = JSON.stringify(groups.map(({ name, ids, manual, manualFolders }) =>
+		[name, ...(manual ? ['*'] : []), ...(manualFolders ? ['/'] : []), ...ids]));
+	if (value.length > 255) throw new Error('Jira allows 255 characters for favorites. Shorten a folder name or reset the order.');
 	decodeGroups(value);
 	return value;
+}
+
+/** New Jira stars follow the manually arranged items. Unavailable entries keep their slots in the preference. */
+export function orderedIds(group: FavoriteGroup | undefined, alphabetical: string[]) {
+	if (!group?.manual) return alphabetical;
+	const remaining = new Set(alphabetical);
+	return [...group.ids.filter((id) => !id.startsWith('!')).map(pinId).filter((id) => remaining.delete(id)), ...remaining];
+}
+
+/** A null group orders the folders themselves. Reorder only the visible subset, leaving hidden pins intact. */
+export function reordered(groups: FavoriteGroup[], folder: string | null, order: string[]): FavoriteGroup[] {
+	const ids = new Set(order);
+	if (ids.size !== order.length) throw invalid();
+	if (folder === null) {
+		const folders = new Map(groups.slice(1).map((g) => [g.name, g]));
+		if (ids.size !== folders.size || order.some((name) => !folders.has(name))) throw invalid();
+		return [{ ...groups[0], manualFolders: true }, ...order.map((name) => folders.get(name)!)];
+	}
+	const target = groups.find((g) => g.name === folder);
+	if (!target) throw new Error('This folder no longer exists.');
+	const next = order.map((id) => {
+		if (target.ids.includes(id)) return id;
+		if (!folder && id.startsWith('f-')) return id;
+		if (!folder && id.startsWith('b-')) return '~' + id;
+		throw invalid();
+	});
+	let i = 0;
+	const arranged = target.ids.map((id) => !id.startsWith('!') && ids.has(pinId(id)) ? next[i++] : id);
+	return groups.map((g) => g === target ? { ...g, manual: true, ids: [...arranged, ...next.slice(i)] } : g);
+}
+
+/** Drop only the ordering metadata. Jira still owns the loose view and board stars. */
+export function alphabeticalGroups(groups: FavoriteGroup[]): FavoriteGroup[] {
+	return groups.map(({ name, ids }) => ({ name, ids: name ? ids : ids.filter((id) => !id.startsWith('~') && !id.startsWith('f-')) }));
 }
 
 /** null removes the pin, '' moves it out of its folder. A starred board in Jira stays starred there. */
 export function moved(groups: FavoriteGroup[], id: string, folder: string | null, jiraBoard = false) {
 	if (folder !== null && !groups.some((g) => g.name === folder)) throw new Error('This folder no longer exists.');
-	return groups.map(({ name, ids }) => {
-		const next = ids.filter((x) => x !== id && x !== '!' + id);
-		if (name === folder && (name || !id.startsWith('f-'))) next.push(id);
-		if (!name && folder === null && jiraBoard) next.push('!' + id);
-		return { name, ids: next };
+	return groups.map((g) => {
+		const next = g.ids.filter((x) => pinId(x) !== id);
+		if (g.name === folder && (g.name || g.manual || !id.startsWith('f-'))) next.push(id);
+		if (!g.name && folder === null && jiraBoard) next.push('!' + id);
+		return { ...g, ids: next };
 	});
 }
 
@@ -58,5 +100,5 @@ export function changedFolder(groups: FavoriteGroup[], from: string | null, to: 
 	if (!source) throw new Error('This folder no longer exists.');
 	if (to) return groups.map((g) => g === source ? { ...g, name: to } : g);
 	const rest = groups.filter((g) => g !== source);
-	return rest.map((g) => g.name ? g : { name: '', ids: [...g.ids, ...source.ids.filter((id) => !id.startsWith('f-'))] });
+	return rest.map((g) => g.name ? g : { ...g, ids: [...g.ids, ...source.ids.filter((id) => g.manual || !id.startsWith('f-'))] });
 }

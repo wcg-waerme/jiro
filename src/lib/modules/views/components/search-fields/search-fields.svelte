@@ -9,14 +9,19 @@
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { choices, findTeams, issues, people as known, searchPeople } from '#lib/modules/issue/model/index.ts';
 	import type { Opt } from '#lib/shared/jira/fields.ts';
-	import { CATEGORY, asJql, catalog, criteria, jqlName, loadCatalog, reviewerField, searched, searchFor, sprints, statusChoices, teamField, valuesOf, withValues } from '#lib/modules/views/model/index.ts';
-	import { parseRules } from '#lib/modules/views/model/rules.ts';
+	import { CATEGORY, asJql, catalog, criteria, jqlName, loadCatalog, reviewerField, searched, searchFor, searchText, sprints, statusChoices, teamField, valuesOf, withValues } from '#lib/modules/views/model/index.ts';
+	import { parseRules, type RuleGroup } from '#lib/modules/views/model/rules.ts';
 	import ChoiceIcon from './choice-icon.svelte';
 	import RuleBuilder from './rule-builder.svelte';
 	import { option, uniq, type Field, type Look, type Option, type SearchField, type Suggestions } from './options.ts';
 
 	/** The typed search or a saved filter's draft is the only source of truth. */
-	let { q, onchange }: { q: string; onchange: (q: string) => void } = $props();
+	let { q, onchange, compact = false, oneditjql }: {
+		q: string;
+		onchange: (q: string) => void;
+		compact?: boolean;
+		oneditjql?: () => void;
+	} = $props();
 
 	const FIELDS: Array<[Field, string]> = [
 		['assignee', 'Assignee'],
@@ -36,10 +41,8 @@
 	}));
 	const PERSON: Field[] = ['assignee', 'reporter', 'reviewer'];
 
-	$effect(() => void loadCatalog());
 	let found = $state<Opt[]>([]);
 	const findTeam = (q = '') => $teamField && findTeams($teamField, q, (t) => (found = t)).then((t) => (found = t), () => {});
-	$effect(() => void ($teamField && findTeam()));
 
 	const cached = $derived(Object.values($issues));
 	const people = $derived(uniq($known.filter((u) => u.id !== $me?.user.id).map((u) => option(u.id, u.name, { user: u }))));
@@ -68,12 +71,20 @@
 	}
 
 	// Unsupported and partial expressions stay in the text editor. Never overwrite one by applying a shortcut.
-	const editable = $derived(!!parseRules(asJql(q)));
+	const jql = $derived(asJql(q));
+	const parsed = $derived(parseRules(jql));
+	const editable = $derived(!!parsed);
 	const chosen = (f: Field) => editable ? valuesOf(q, f) : [];
-	const named = (f: Field, id: string) => options[f].find((o) => o.id === id) ?? option(id, id, { field: f });
+	// A fixed account ID remains fixed when this view is shared. Only the Me shortcut writes currentUser().
+	const named = (f: Field, id: string) => options[f].find((o) => o.id === id) ??
+		(PERSON.includes(f) && $me?.user.id === id ? option(id, $me.user.name, { user: $me.user }) : option(id, id, { field: f }));
 	const active = $derived(fields.filter((f) => chosen(f.key).length));
+	function count(group: RuleGroup): number {
+		return group.rules.reduce((sum, node) => sum + ('join' in node ? count(node) : 1), 0);
+	}
 	export function activeCount() {
-		return active.length;
+		// The words or issue key already shown in Search don't count as a second filter.
+		return parsed && jql ? count(parsed.root) - Number(!!searchText(jql)) : 0;
 	}
 	export function clear() {
 		if (active.length) onchange(active.reduce((text, f) => withValues(text, f.key, []), q));
@@ -94,9 +105,25 @@
 	let rules = $state<Trigger | null>(null);
 	let open = $state<Trigger & { menu: boolean; field?: SearchField; first: string[] } | null>(null);
 
-	export function showRules(owner = trigger) {
+	// Most views mount only a badge. Avoid walking every issue or asking Jira for suggestions until needed.
+	let loadedTeam: string | undefined;
+	$effect(() => {
+		if (compact && !open && !rules) return;
+		void loadCatalog();
+		if ($teamField && loadedTeam !== $teamField) {
+			loadedTeam = $teamField;
+			void findTeam();
+		}
+	});
+
+	export function showRules(owner?: HTMLButtonElement) {
 		open = null;
+		// Refine in Search comes here after navigation, without a previous owner.
+		owner ??= trigger?.getClientRects().length ? trigger : document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]') ?? undefined;
 		if (owner) rules = { owner, anchor: owner.getBoundingClientRect() };
+	}
+	export function dismiss() {
+		open = rules = null;
 	}
 	export function showFilters(owner: HTMLButtonElement, field?: SearchField) {
 		rules = null;
@@ -115,10 +142,11 @@
 
 	const menu = $derived.by(() => {
 		const items = editable ? fields.map(({ key, label }) => {
-			const values = chosen(key).map((id) => named(key, id).label);
-			return option(key, values.length ? `${label} · ${values.join(', ')}` : label, { field: key });
+			const values = chosen(key).map((id) => named(key, id));
+			const icon = values.length === 1 && 'user' in values[0].value ? { user: values[0].value.user } : { field: key };
+			return option(key, values.length ? `${label} · ${values.map((v) => v.label).join(', ')}` : label, icon);
 		}) : [];
-		if (active.length) items.unshift(option('clear', 'Clear filters', { field: 'clear' }));
+		if (active.length) items.unshift(option('clear', activeCount() > active.length ? 'Clear quick filters' : 'Clear filters', { field: 'clear' }));
 		items.push(option('rules', 'Rules', { field: 'rules' }));
 		return items;
 	});
@@ -134,7 +162,8 @@
 	const button = 'flex h-control items-center gap-1.5 rounded-md px-2 text-control text-text-muted hover:bg-hover hover:text-text aria-expanded:bg-accent-tint aria-expanded:text-text';
 </script>
 
-<!-- On a phone the header opens this same picker directly. -->
+<!-- In compact layouts the header or rail opens this same picker directly. -->
+{#if !compact}
 <div class="hidden flex-wrap items-center gap-1 px-3 pb-2 md:flex">
 	<button class="{button} border" bind:this={trigger} aria-haspopup="dialog" aria-expanded={!!rules} onclick={() => rules ? (rules = null) : showRules()}>
 		<ListTree class="size-icon-sm" />Rules
@@ -163,9 +192,10 @@
 		{#if active.length}<button class={button} onclick={clear}>Clear</button>{/if}
 	{/if}
 </div>
+{/if}
 
 {#if rules}
-	<RuleBuilder {...rules} {q} {suggestions} quick={fields} {onchange} onclose={() => (rules = null)} />
+	<RuleBuilder {...rules} {q} {suggestions} quick={fields} {onchange} {oneditjql} onclose={() => (rules = null)} />
 {/if}
 
 {#if open}

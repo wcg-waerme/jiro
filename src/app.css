@@ -142,14 +142,23 @@
 }
 
 /* A compact portrait PWA with the status cluster down the upper right edge. Use the
-   lower end of that inset for tabs only when five comfortable targets fit there. */
+   lower end of that inset for tabs only when six comfortable targets fit there. */
 @media (display-mode: standalone) and (pointer: coarse) and (max-width: 34rem) and (min-aspect-ratio: 16/25) and (max-aspect-ratio: 5/7) {
 	:root {
 		--action-inset-right: max(var(--safe-area-right), 14vw, 3.5rem);
 		@media (min-height: 34rem) {
 			--tab-bar: 0px;
-			--tabs-direction: column;
+			--side-actions: var(--action-inset-right);
 		}
+	}
+}
+
+/* The wider standalone posture has the same system controls on the right edge.
+   Conventional tablet and phone layouts keep their regular insets. */
+@media (display-mode: standalone) and (pointer: coarse) and (min-width: 48rem) and (min-height: 34rem) and (min-aspect-ratio: 7/5) and (max-aspect-ratio: 59/40) {
+	:root {
+		--action-inset-right: max(var(--safe-area-right), 7vw, 3.5rem);
+		--side-actions: var(--action-inset-right);
 	}
 }
 
@@ -326,8 +335,8 @@
 	h3 {
 		letter-spacing: -0.01em;
 	}
-	/* iOS zooms into a field under 16px on focus */
-	@media (max-width: 767px) {
+	/* A folded or open touch display can trigger Safari focus zoom. */
+	@media (max-width: 767px), (pointer: coarse) {
 		input,
 		textarea,
 		select {
@@ -337,6 +346,18 @@
 	:focus-visible {
 		outline: 2px solid var(--focus);
 		outline-offset: 2px;
+	}
+}
+
+/* Small utility font sizes on a tablet would override the base input rule. */
+@media (pointer: coarse) {
+	input:not([type=checkbox],[type=radio]), textarea, select, [contenteditable=true] {
+		font-size: max(1rem, 16px);
+	}
+	[data-key], [data-key] *, dialog button, [role=option] {
+		-webkit-touch-callout: none;
+		-webkit-user-select: none;
+		user-select: none;
 	}
 }
 
@@ -377,6 +398,18 @@ select:not([multiple]) {
 	margin: 0.25rem 0;
 	position-area: block-end span-inline-end;
 	position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+}
+/* Keep a horizontal swipe on the vertical list available to its navigation handler.
+   Board lanes, the timeline, media strips and editors keep their own horizontal gestures. */
+main.can-back [data-issue-scroll='list'] { touch-action: pan-y pinch-zoom; }
+
+/* The view controls stay usable beside a wide popover. On a narrow screen Sheet
+   renders the controls inside the modal so changing actions works in one tap. */
+.anchored[data-side-popup] {
+	position-area: none;
+	position-try-fallbacks: none;
+	inset: auto var(--side-actions) max(0.75rem, var(--page-bottom)) auto;
+	max-height: calc(100dvh - var(--action-inset-top) - 2rem);
 }
 /* a tooltip: centred under its element, above when that doesn't fit */
 @utility anchored-tip {

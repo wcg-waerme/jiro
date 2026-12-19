@@ -131,7 +131,7 @@
 	oncancel={(e) => (e.preventDefault(), close())}
 	onkeydown={keydown}
 >
-	<div class="flex size-full flex-col safe-inset">
+	<div class="flex size-full flex-col safe-inset pr-(--action-inset-right)">
 		<header class="flex h-14 shrink-0 items-center gap-3 px-4 max-sm:gap-1 max-sm:px-2">
 			<span class="min-w-0 truncate font-medium">{img.name}</span>
 			{#if many}<span class="shrink-0 text-small whitespace-nowrap text-white/50 tabular-nums">{index + 1} / {images.length}</span>{/if}
@@ -154,8 +154,8 @@
 				onclick={(e) => e.target === e.currentTarget && close()}
 			>
 				{#if failed}
-					<div class="m-auto flex flex-col items-center gap-2">
-						<p role="alert">Couldn’t load this image.</p>
+					<div class="m-auto flex min-w-0 flex-col items-center gap-2 text-center">
+						<p role="alert" class="max-w-full break-words">Couldn’t load this image. Retry or download “{img.name}”.</p>
 						<button class="min-h-11 rounded-md border border-white/40 px-4 hover:bg-white/10" onclick={() => show(index)}>Retry</button>
 					</div>
 				{:else}

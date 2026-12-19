@@ -11,7 +11,7 @@
 	import ChoiceIcon from './choice-icon.svelte';
 	import { option, type Look, type SearchField, type Suggestions } from './options.ts';
 
-	let { q, owner, anchor, quick, suggestions, onchange, onclose }: {
+	let { q, owner, anchor, quick, suggestions, onchange, onclose, oneditjql }: {
 		q: string;
 		owner: HTMLButtonElement;
 		anchor: Box;
@@ -19,6 +19,7 @@
 		suggestions: (field: string, type?: string) => Suggestions | undefined;
 		onchange: (query: string) => void;
 		onclose: () => void;
+		oneditjql?: () => void;
 	} = $props();
 
 	const original = untrack(() => q);
@@ -68,12 +69,18 @@
 		closePicker();
 	}
 
-	function valueOptions(data: Suggestions | undefined, calls: string[]) {
+	function valueOptions(data: Suggestions | undefined, calls: string[], selected: string) {
 		if (!data) return calls.map((fn) => option(fn, fn, { field: 'date' }));
 		const list = data.options.map(({ id, label, value }) => {
 			const token = data.people && id === 'me' ? 'currentUser()' : data.people && id === 'none' ? 'EMPTY' : ruleValue(id, []);
 			return { id: token, label, value: { ...value, id: token } };
 		});
+		// A user's literal ID may refer to the current account. Display its name and avatar separately from
+		// the dynamic Me shortcut. Preserve the exact token (including its quotes) on an unchanged selection.
+		if (data.people && selected && !list.some((item) => sameToken(selected, item.id))) {
+			const user = data.options.find((item) => item.value.user?.id === valueText(selected))?.value.user;
+			if (user) list.push(option(selected, user.name, { user }));
+		}
 		return data.people ? list : [...calls.map((fn) => option(fn, fn)), ...list];
 	}
 
@@ -96,7 +103,7 @@
 	const icon = 'grid size-control shrink-0 place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text';
 
 	onMount(() => {
-		if (!matchMedia('(max-width: 767px)').matches) body.querySelector<HTMLElement>('select, button')?.focus({ preventScroll: true });
+		if (!matchMedia('(max-width: 767px), (pointer: coarse)').matches) body.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
 		if (draft) void loadRuleFields().then((items) => (catalog = items));
 	});
 
@@ -107,6 +114,12 @@
 		if (target?.isConnected) target.focus({ preventScroll: true });
 	}
 	const close = () => dismiss(owner);
+	async function editJql() {
+		if (!oneditjql) return dismiss(document.querySelector<HTMLInputElement>('main input[name=q]'));
+		const edit = oneditjql;
+		await dismiss(null);
+		edit();
+	}
 
 	function apply() {
 		if (!preview || q !== original) return;
@@ -159,7 +172,6 @@
 				{@const ops = info?.ops ?? operators(node.field)}
 				{@const calls = functions(node.field, node.op, info?.type)}
 				{@const data = suggestions(node.field, info?.type)}
-				{@const choices = valueOptions(data, calls)}
 				<div class="grid min-w-0 grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_auto] items-start gap-1 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto]">
 					<button class="{control} flex items-center gap-1.5 hover:bg-hover" aria-label="Rule field" title={name} aria-haspopup="dialog" onclick={(e) => show(e.currentTarget, node)}>
 						<ChoiceIcon look={{ id: node.field, field: info ? symbol(info) : node.field }} />
@@ -173,7 +185,7 @@
 					{#if !node.op.startsWith('IS ')}
 						<div class="flex min-w-0 flex-col gap-1 max-md:col-span-full max-md:row-start-2">
 							{#each node.values as value, n}
-								{@const selected = choices.find((o) => sameToken(value, o.id))}
+								{@const selected = valueOptions(data, calls, value).find((o) => sameToken(value, o.id))}
 								<div class="flex min-w-0 items-center gap-1">
 									{#if data}
 										<button class="{control} flex items-center gap-1.5 hover:bg-hover" aria-label="Choose {name}" aria-haspopup="dialog" onclick={(e) => show(e.currentTarget, node, n)}>
@@ -228,14 +240,17 @@
 			{@render group(draft.root, 0)}
 			<div class="mt-2 border-t pt-2 text-small text-text-muted">
 				{#if preview}
-					<code class="block wrap-anywhere" aria-label="JQL preview">{preview}</code>
+					<details>
+						<summary class="cursor-pointer py-1 hover:text-text">Show JQL</summary>
+						<code class="block wrap-anywhere" aria-label="JQL preview">{preview}</code>
+					</details>
 				{:else}
 					<p>Complete each rule and group, or remove unused values.</p>
 				{/if}
 			</div>
 		{:else}
 			<p>This query is incomplete or uses advanced JQL. Continue in the JQL field to keep every clause.</p>
-			<button class="{action} mt-2" onclick={() => dismiss(document.querySelector<HTMLInputElement>('main input[name=q]'))}>Edit JQL</button>
+			<button class="{action} mt-2" onclick={editJql}>Edit JQL</button>
 		{/if}
 	</div>
 	{#if picker}
@@ -249,8 +264,8 @@
 			</Picker>
 		{:else}
 			{@const data = suggestions(rule.field, info?.type)}
-			{@const items = valueOptions(data, functions(rule.field, rule.op, info?.type))}
 			{@const value = rule.values[picker.index]}
+			{@const items = valueOptions(data, functions(rule.field, rule.op, info?.type), value)}
 			<Picker owner={picker.owner} anchor={picker.anchor} options={items}
 				current={items.find((o) => sameToken(value, o.id))?.id}
 				placeholder={`${info?.label ?? rule.field}…`} onquery={data?.onquery}
