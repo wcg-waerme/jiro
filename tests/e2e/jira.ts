@@ -107,6 +107,7 @@ export async function fakeJira(page: Page) {
 		favoriteFilters: new Set<string>(),
 		sessionId: 'demo-login' as string | undefined,
 		favoritePreferences: new Map<string, string>(),
+		inboxPreferences: new Map<string, string>(),
 		filters: [] as Array<{ id: string; name: string; jql: string }>,
 		/** A Scrum board on DEMO, when a test gives it one: its sprints, any state. */
 		scrum: false,
@@ -135,7 +136,7 @@ export async function fakeJira(page: Page) {
 		const url = new URL(req.url());
 		const [, host, path] = url.pathname.match(/^\/api\/jira\/([^/]+)\/(.*)$/)!;
 		const method = req.method();
-		const body = method === 'GET' ? null : req.postDataJSON();
+		const body = method === 'GET' ? null : path === 'api/3/mypreferences' ? req.postData() : req.postDataJSON();
 		// no Jira at all: reads and writes alike
 		if (jira.offline) return route.abort('internetdisconnected');
 
@@ -155,17 +156,19 @@ export async function fakeJira(page: Page) {
 		}
 
 		if (path === 'api/3/mypreferences') {
-			if (url.searchParams.get('key') === 'jiro.favorites.v1') {
+			const key = url.searchParams.get('key');
+			if (key === 'jiro.favorites.v1' || key === 'jiro.inbox.v1') {
+				const preferences = key === 'jiro.inbox.v1' ? jira.inboxPreferences : jira.favoritePreferences;
 				if (req.headers()['x-jiro-session'] !== jira.sessionId) return json(route, {}, 401);
 				if (method === 'PUT') {
 					if (jira.refuse) return json(route, jira.refuse.body, jira.refuse.status);
-					const value = req.postData()!;
+					const value = body;
 					if (!req.headers()['content-type']?.startsWith('text/plain') || value.length > 255) return json(route, {}, 400);
 					jira.writes.push({ method, path, body: value });
-					jira.favoritePreferences.set(host, value);
+					preferences.set(host, value);
 					return route.fulfill({ status: 204 });
 				}
-				const saved = jira.favoritePreferences.get(host);
+				const saved = preferences.get(host);
 				return saved ? route.fulfill({ body: saved, contentType: 'text/plain' }) : json(route, {}, 404);
 			}
 			const pins = jira.pinned[url.searchParams.get('key')!.split('.').at(-1)!];

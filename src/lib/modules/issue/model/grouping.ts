@@ -17,20 +17,45 @@ export type Ordering = keyof typeof ORDERS;
 export type Direction = 'asc' | 'desc';
 export type Layout = { order?: Ordering; direction?: Direction; subgroup?: Grouping; boardSubgroup?: Grouping; hierarchy?: boolean; outside?: boolean };
 
+export type HeadingIcon =
+	| { kind: 'status'; cat: Cat }
+	| { kind: 'assignee' | 'reporter'; user: Issue['assignee'] }
+	| { kind: 'project'; project: Issue['project'] }
+	| { kind: 'team'; name: string | null }
+	| { kind: 'type' | 'priority' | 'parent'; url?: string }
+	| { kind: 'sprint' | 'backlog' | 'resolved' | 'unresolved' };
+export type Subgroup = { label: string; count: number; icon?: HeadingIcon };
+
 // Only `issues` participate in counts, navigation and mutations. A context row may be just a Jira reference.
 export type ContextRow = { key: string; context: Ref; parent?: Ref | null };
 type Row = Issue | ContextRow;
 type Rows = {
 	issues: Issue[];
 	tree?: Row[];
-	heads?: Map<string, { label: string; count: number }>;
+	heads?: Map<string, Subgroup>;
 	depth?: Map<string, number>;
 	parents?: Set<string>;
 };
 export const rowsOf = (group: Rows): Row[] => group.tree ?? group.issues;
 export type Column = Rows & { id: string; name: string; cat: Cat; statuses: string[] };
 /** `sprint`: a sprint's group. Its issues must remain together even when broken down further for display. */
-export type Group = Rows & { id: string; label: string; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
+export type Group = Rows & { id: string; label: string; icon?: HeadingIcon; cat?: Cat; sprint?: Sprint; readOnly?: boolean };
+
+// Use a matching issue with an icon when available. The first displayed row may be an outside parent.
+function iconFor(by: Grouping | undefined, { issues, cat, sprint }: Group): HeadingIcon | undefined {
+	if (cat) return { kind: 'status', cat };
+	switch (by) {
+		case 'assignee':
+		case 'reporter': return { kind: by, user: issues.find((i) => i[by]?.avatar)?.[by] ?? issues[0][by] };
+		case 'type': return { kind: by, url: issues.find((i) => i.typeIcon)?.typeIcon };
+		case 'priority': return { kind: by, url: issues.find((i) => i.priorityIcon)?.priorityIcon };
+		case 'project': return { kind: by, project: (issues.find((i) => i.project.avatar) ?? issues[0]).project };
+		case 'team': return { kind: by, name: issues[0].team ?? null };
+		case 'parent': return { kind: by, url: issues.find((i) => i.parent?.typeIcon)?.parent?.typeIcon };
+		case 'sprint': return { kind: sprint ? 'sprint' : 'backlog' };
+		case 'resolution': return { kind: issues[0].resolution ? 'resolved' : 'unresolved' };
+	}
+}
 
 const text = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 // ponytail: Jira's default priority names, Cloud's and Server's. A scheme's own names follow, by name.
@@ -160,7 +185,7 @@ function arrange(rows: Rows, subgroup: Grouping | undefined, layout: Layout, con
 	let ordered = sections.flatMap((g, index) => {
 		if (!g.issues.length) return [];
 		const items = rows.depth ? nest(g.issues, rows.depth, index, outside) : g.issues;
-		rows.heads?.set(items[0].key, { label: g.label, count: g.issues.length });
+		rows.heads?.set(items[0].key, { label: g.label, count: g.issues.length, icon: iconFor(subgroup, g) });
 		return items;
 	});
 	// All descendants are contiguous, and each new subgroup starts at depth zero.
@@ -260,6 +285,7 @@ function buckets(issues: Issue[], by: Grouping, sprints: Sprint[]): Group[] {
 export function group(issues: Issue[], by: Grouping, order: Ordering = 'jira', sprints: Sprint[] = [], layout: Layout = {}, collapsed?: ReadonlySet<string>, context?: HierarchyContext): Group[] {
 	const all = buckets(issues, by, sprints);
 	for (const g of all) {
+		g.icon = iconFor(by, g);
 		g.issues = sorted(g.issues, order, layout.direction);
 		arrange(g, by !== 'none' && by !== layout.subgroup ? layout.subgroup : undefined, layout, context, collapsed);
 	}

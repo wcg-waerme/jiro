@@ -54,6 +54,9 @@ test('shared outside parents stay local to each subgroup, with unique render key
 	const [g] = group(matches, 'status', 'jira', [], { ...layout, subgroup: 'team' }, undefined, context(matches, []));
 	expect(labels(g)).toEqual(['(B-1)', 'A-1', '(B-1)', 'A-2']);
 	expect(new Set(rowsOf(g).map((i) => i.key)).size).toBe(4);
-	expect([...g.heads!.values()]).toEqual([{ label: 'Red', count: 1 }, { label: 'Blue', count: 1 }]);
+	expect([...g.heads!.values()]).toEqual([
+		{ label: 'Red', count: 1, icon: { kind: 'team', name: 'Red' } },
+		{ label: 'Blue', count: 1, icon: { kind: 'team', name: 'Blue' } }
+	]);
 	expect(g.issues).toEqual(matches);
 });

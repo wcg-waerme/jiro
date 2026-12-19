@@ -14,6 +14,7 @@
 	import IssueMark from './issue-mark.svelte';
 	import IssueBranch from './issue-branch.svelte';
 	import IssueContext from './issue-context.svelte';
+	import GroupIcon from './group-icon.svelte';
 	import SubgroupHeading from './subgroup-heading.svelte';
 	import { linked, loadMr, mrsOf } from '#lib/modules/issue/model/index.ts';
 
@@ -147,7 +148,7 @@
 				<div class="sticky top-0 z-[1] mt-1.5 flex items-center rounded-md bg-[color-mix(in_srgb,var(--hover)_80%,var(--surface))] pr-1.5 max-md:mt-1 max-md:bg-surface">
 					<button class="group flex h-9 min-w-0 flex-1 select-none items-center gap-2 pl-2.5 text-left text-text max-md:px-3.5 max-md:text-small max-md:text-text-muted" aria-expanded={!folded(g)} onclick={() => { if ((collapsed[g.id] = !folded(g))) onfold?.(g.issues); }}>
 						<ChevronRight class="size-3.5 text-text-faint transition max-md:order-last {folded(g) ? '' : 'rotate-90'}" />
-						{#if g.cat}<StatusIcon cat={g.cat} />{:else if g.issues[0]?.assignee && g.id === g.issues[0].assignee.id}<Avatar user={g.issues[0].assignee} />{/if}
+						<GroupIcon icon={g.icon} />
 						<span class="truncate font-medium max-md:font-semibold">{g.label}</span>
 						<span class="text-text-faint tabular-nums">{g.issues.length}</span>
 					</button>

@@ -34,12 +34,9 @@
 	import ListTree from '@lucide/svelte/icons/list-tree';
 	import Reply from '@lucide/svelte/icons/reply';
 	import Send from '@lucide/svelte/icons/send';
-	import Eye from '@lucide/svelte/icons/eye';
-	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import FileIcon from '@lucide/svelte/icons/file';
 	import Film from '@lucide/svelte/icons/film';
-	import Maximize2 from '@lucide/svelte/icons/maximize-2';
 	import PenLine from '@lucide/svelte/icons/pen-line';
 	import Pin from '@lucide/svelte/icons/pin';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -50,7 +47,7 @@
 	import { arrange, change, editor, quiet, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { wiki } from '#lib/shared/jira/wiki.ts';
 	import { dur, rest, secs, type Attachment, type Change, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
-	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, beginDraft, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, watch, type Editable } from '#lib/modules/issue/model/index.ts';
+	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, beginDraft, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, day, rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import { CreateIssue } from '#lib/modules/issue/components/create-issue/index.ts';
@@ -64,12 +61,14 @@
 	import { MrStatus } from '#lib/modules/issue/components/mr-status/index.ts';
 	import { WebLinks } from '#lib/modules/issue/components/web-links/index.ts';
 	import { RequestComposer } from '#lib/modules/issue/components/request-composer/index.ts';
+	import { IssueControls } from '#lib/modules/issue/components/issue-controls/index.ts';
 	import RelatedSection from './related-section.svelte';
 	import { projectKind, requestAccess, requestAudiences, sameSession, sendCustomerDocument, type RequestAccess, type RequestAudience } from '#lib/modules/issue/model/index.ts';
 
 	let {
 		issue,
 		full = false,
+		side = false,
 		nav,
 		onclose,
 		onopen,
@@ -79,6 +78,7 @@
 		issue: Issue;
 		/** The main panel's issue (Esc goes back); else the quick look beside the list. */
 		full?: boolean;
+		side?: boolean;
 		/** Where it is in the list, for J/K. */
 		nav?: { index: number; total: number; prev?: () => void; next?: () => void };
 		onclose: () => void;
@@ -685,28 +685,6 @@
 	{/if}
 {/snippet}
 
-{#snippet controls()}
-		{#if nav}
-			<span class="text-small text-text-faint tabular-nums max-sm:hidden">{nav.index + 1} / {nav.total}</span>
-			<button class="grid size-control place-items-center rounded-md hover:bg-hover hover:text-text disabled:opacity-40" aria-label="Previous issue" title="Previous (K)" disabled={!nav.prev} onclick={nav.prev}><ChevronUp class="size-icon" /></button>
-			<button class="grid size-control place-items-center rounded-md hover:bg-hover hover:text-text disabled:opacity-40" aria-label="Next issue" title="Next (J)" disabled={!nav.next} onclick={nav.next}><ChevronDown class="size-icon" /></button>
-		{/if}
-		{#if !full}
-			<button class="grid size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text" aria-label="Open full" title="Open (Enter)" onclick={() => onopen(issue.key)}><Maximize2 class="size-3.5" /></button>
-		{/if}
-		{#if issue.watching !== undefined}
-			<button
-				class="flex h-control items-center gap-1 rounded-md px-1.5 text-small tabular-nums hover:bg-hover hover:text-text {issue.watching ? 'text-text' : 'text-text-faint'}"
-				aria-pressed={issue.watching}
-				aria-label={issue.watching ? 'Stop watching' : 'Watch'}
-				title="{issue.watching ? 'Stop watching' : 'Watch'} (W)"
-				onclick={() => watch(issue.key, !issue.watching).catch(onerror)}
-			>
-				{#if issue.watching}<Eye class="size-icon" />{:else}<EyeOff class="size-icon" />{/if}{#if issue.watchers && !shortHeader}<span>{issue.watchers}</span>{/if}
-			</button>
-		{/if}
-{/snippet}
-
 <svelte:window onfocus={recoverAccess} ononline={recoverAccess} />
 <svelte:document onvisibilitychange={recoverAccess} />
 
@@ -756,12 +734,12 @@
 		</span>
 		<span class="ml-auto"></span>
 		{#if !shortHeader}{@render starIssue()}{/if}
-		{#if nav || !full || issue.watching !== undefined}
+		{#if !side && (nav || !full || issue.watching !== undefined)}
 			<div class="flex shrink-0 items-center gap-1 max-md:glass max-md:gap-0 max-md:rounded-full max-md:*:rounded-full max-md:*:text-text pointer-coarse:[&>button]:size-11 pointer-coarse:[&>button]:justify-center @max-[22rem]:[&>button]:w-10">
-				{@render controls()}
+				<IssueControls {issue} {nav} {shortHeader} onopen={full ? undefined : onopen} {onerror} />
 			</div>
 		{/if}
-		{#if !tightHeader}{@render jiraLink()}{/if}
+		{#if !tightHeader || side}{@render jiraLink()}{/if}
 		{#if !full}
 			<button class="grid size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text" aria-label="Close" title="Close (Space)" onclick={onclose}><X class="size-4" /></button>
 		{/if}
@@ -795,7 +773,7 @@
 					></textarea>
 				{/key}
 				{#if shortHeader}{@render starIssue()}{/if}
-				{#if tightHeader}{@render jiraLink()}{/if}
+				{#if tightHeader && !side}{@render jiraLink()}{/if}
 				</div>
 				{#if compact}
 					<dl class="flex flex-wrap items-center gap-x-1.5 gap-y-2 py-1 text-small [&>dt]:sr-only [&>dd]:h-chip [&>dd]:min-h-0 [&>dd]:max-w-full [&>dd]:rounded-full [&>dd]:border [&>dd]:bg-card [&>dd]:px-2 [&>dd>*]:min-w-0 [&>dd>*]:gap-x-1.5 [&>dd>*]:rounded-full [&>dd>[role=button]]:-mr-2 [&>dd>button]:-mr-2 pointer-coarse:[&>dd]:h-9 pointer-coarse:[&>dd>*]:min-h-11">

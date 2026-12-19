@@ -43,8 +43,7 @@
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
-	import { boards, BUILTIN, fillInbox, filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, notifyInbox, projects, searchFor, sync, unreadInbox } from '#lib/modules/views/model/index.ts';
-	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
+	import { boards, BUILTIN, filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, searchFor, unreadInbox } from '#lib/modules/views/model/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { accounts, error, fail, me, offline } from '#lib/modules/session/model/index.ts';
 	import { switchTo } from '#lib/modules/app/model/index.ts';
@@ -61,16 +60,11 @@
 		compact = false,
 		onnewboard,
 		onsignout
-	}: { current: string; onpick: (id: string) => void; /** An issue picked in Inbox. */ onissue: (key: string) => void; onsearch: () => void; /** New issue. */ onnew: () => void; compact?: boolean; onnewboard?: () => void; onsignout: () => void } = $props();
+	}: { current: string; onpick: (id: string) => void; /** An issue picked in Favorites. */ onissue: (key: string) => void; onsearch: () => void; /** New issue. */ onnew: () => void; compact?: boolean; onnewboard?: () => void; onsignout: () => void } = $props();
 
-	let inboxEl = $state<HTMLElement>();
-	// the popover's list is made while it is open: hidden, it would still follow every change to an issue
-	let inboxOpen = $state(false);
 	// The compact rail leaves both My issues and Recently updated in this menu.
 	const phone = new MediaQuery('(max-width: 767px)');
 	const hasTabs = $derived(phone.current || compact);
-	// mentions and failed pipelines as system notifications while the tab is in the background
-	$effect(() => notifyInbox((k) => onissue(k)));
 
 	const ICONS: Record<string, typeof Inbox> = { mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
 	const byId = $derived(new Map([...BUILTIN, INBOX, ...$filters, ...$boards, ...$projects, ...$releases, RELEASES].map((v) => [v.id, v])));
@@ -354,7 +348,7 @@
 {/snippet}
 
 <!-- rows keep their height and the column scrolls: a flex column would squeeze them to fit -->
-<nav aria-label="Sidebar" class="sidebar flex h-full w-full select-none flex-col gap-px overflow-y-auto overscroll-contain bg-sidebar *:shrink-0 px-2 pb-[calc(0.5rem+var(--page-bottom))] [-webkit-touch-callout:none]"
+<nav data-side-menu aria-label="Sidebar" class="sidebar flex h-full w-full select-none flex-col gap-px overflow-y-auto overscroll-contain bg-sidebar *:shrink-0 px-2 pb-[calc(0.5rem+var(--page-bottom))] [-webkit-touch-callout:none]"
 	ontouchendcapture={(e) => {
 		// Once a hold has opened a sheet, the browser can synthesize its click over the sheet itself.
 		if (held && e.cancelable) e.preventDefault();
@@ -376,19 +370,15 @@
 			</span>
 		</button>
 		{#if !hasTabs}
-			<button class="relative ml-auto grid size-control shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text" aria-label="Inbox" title="Inbox" popovertarget="inbox" onclick={() => sync(INBOX, true).then(fillInbox)}>
+			<button class="relative ml-auto grid size-control shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text" aria-label="Inbox" title="Inbox" aria-current={current === INBOX.id ? 'page' : undefined} onclick={() => onpick(INBOX.id)}>
 				<Bell class="size-icon" />
 				{#if $unreadInbox.length}<span class="absolute top-0.5 right-0.5 grid h-3 min-w-3 place-items-center rounded-full bg-accent px-[0.1875rem] text-[0.5rem] leading-none font-semibold text-on-accent tabular-nums ring-2 ring-sidebar" title="{$unreadInbox.length} unread">{$unreadInbox.length > 9 ? '9+' : $unreadInbox.length}</span>{/if}
 			</button>
 		{/if}
-		<button class="grid size-control shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text {hasTabs ? 'ml-auto' : ''}" aria-label="Quick find" title="Quick find (⌘K)" onclick={onsearch}><Command class="size-icon" /></button>
+		{#if !compact}<button class="grid size-control shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text {hasTabs ? 'ml-auto' : ''}" aria-label="Quick find" title="Quick find (⌘K)" onclick={onsearch}><Command class="size-icon" /></button>{/if}
 		{#if !hasTabs}<button class="grid size-control shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text" aria-label="New issue" title="New issue (C)" onclick={onnew}><SquarePen class="size-icon" /></button>{/if}
 	</div>
 	{#if $me}
-		<!-- under the whole header, not the bell: as wide as it is, it starts at the sidebar's edge -->
-		<div bind:this={inboxEl} id="inbox" popover class="anchored flex [position-anchor:--sidebar-head] max-h-[min(36rem,calc(100vh-4rem))] w-[min(26rem,calc(100vw-1rem))] flex-col rounded-lg border bg-card p-1 text-text shadow-xl [&:not(:popover-open)]:hidden" ontoggle={(e) => (inboxOpen = e.newState === 'open')}>
-			{#if inboxOpen}<InboxList selected={null} onselect={(k) => (inboxEl?.hidePopover(), onissue(k))} />{/if}
-		</div>
 		<!-- a native popover: light dismiss and Esc come with it -->
 		<div id="workspace" popover class="anchored w-60 [position-anchor:--workspace] rounded-lg border bg-card p-1 text-text shadow-xl">
 			<div class="flex items-center gap-2 px-2 py-1.5">

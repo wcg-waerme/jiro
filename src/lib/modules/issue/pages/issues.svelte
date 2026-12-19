@@ -14,10 +14,10 @@
 	import Star from '@lucide/svelte/icons/star';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { canPin, favoriteIds, toggleFavorite } from '#lib/modules/views/model/index.ts';
-	import { Sheet } from '#lib/shared/components/sheet/index.ts';
+	import Command from '@lucide/svelte/icons/command';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
-	import { fillInbox, INBOX, unreadInbox } from '#lib/modules/views/model/index.ts';
+	import { defaultInboxFilter, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, unreadInbox } from '#lib/modules/views/model/index.ts';
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
 	import Menu from '@lucide/svelte/icons/menu';
@@ -39,6 +39,7 @@
 	import { TransitionForm } from '#lib/modules/issue/components/transition-form/index.ts';
 	import { IssueBoard } from '#lib/modules/issue/components/issue-board/index.ts';
 	import { IssueInsights } from '#lib/modules/issue/components/issue-insights/index.ts';
+	import { IssueControls } from '#lib/modules/issue/components/issue-controls/index.ts';
 	import { IssueList } from '#lib/modules/issue/components/issue-list/index.ts';
 	import { IssueTimeline } from '#lib/modules/issue/components/issue-timeline/index.ts';
 	import { IssueMenu } from '#lib/modules/issue/components/issue-menu/index.ts';
@@ -53,7 +54,7 @@
 	import { columns, contextOf, group, groupOf, type Group } from '#lib/modules/issue/model/grouping.ts';
 	import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import { and, splitQuery, type Issue, type Sprint, type Transition } from '#lib/shared/jira/api.ts';
-	import { each, flush, issues, look, moveTo, moveToGroup, notice as told, open, queue, requestFiles, setRequestFiles, seen, sprintField, toSprint, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
+	import { each, flush, issues, moveTo, moveToGroup, notice as told, open, queue, requestFiles, setRequestFiles, seen, sprintField, toSprint, transition, undo, unread, watch } from '#lib/modules/issue/model/index.ts';
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
@@ -134,7 +135,7 @@
 	let localOpen = $state(false);
 	let localInput = $state<HTMLInputElement>();
 	function findInView() {
-		if (narrow) flushSync(() => (localOpen = true));
+		if (narrow || compact) flushSync(() => (localOpen = true));
 		localInput?.focus();
 	}
 	function closeFind() {
@@ -191,20 +192,25 @@
 	const ordered = $derived(mode !== 'board' ? groups.flatMap((g) => g.issues) : columns(onBoard, [], view.board?.columns, display, context).flatMap((c) => c.issues));
 	const count = $derived(mode === 'board' ? ordered.length : shown.length);
 	// Lists render in chunks. Keep their folded groups and let the order grow as more issues load.
-	// Only the timeline renders all its expanded rows, with undated issues moved to the end.
+	// Timeline and Inbox render their complete row order, including undated rows moved to the end.
 	let list = $state<ReturnType<typeof IssueList>>();
 	let foldedGroups = $state.raw<Set<string> | null>(null);
-	let timelineKeys = $state.raw<string[] | null>(null);
+	let snapshotKeys = $state.raw<string[] | null>(null);
 	const order = $derived.by(() => {
+		// Reading a notification can remove it from an unread-only list. Step through
+		// the visible order at open time, even while the Inbox is unmounted.
+		if (view.id === INBOX.id) return (snapshotKeys ?? []).flatMap((k) => $issues[k] ?? []);
 		if (!key) return ordered;
 		const hidden = foldedGroups;
 		if (hidden?.size) return groups.flatMap((g) => hidden.has(g.id) ? [] : g.issues);
-		if (!timelineKeys) return ordered;
+		if (!snapshotKeys) return ordered;
 		const byKey = new Map(ordered.map((i) => [i.key, i]));
-		return timelineKeys.flatMap((k) => byKey.get(k) ?? []);
+		return snapshotKeys.flatMap((k) => byKey.get(k) ?? []);
 	});
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
 	const unsupportedFilter = $derived(facets.some((f) => f.startsWith('m:') || (f.startsWith('v:') && !$reviewerField)));
+	let inboxFilter = $state({ ...defaultInboxFilter });
+	let inboxList = $state<ReturnType<typeof InboxList>>();
 	let searchFields = $state<ReturnType<typeof SearchFields>>();
 	const visualQuery = $derived.by(() => {
 		if (search || filterView) return input;
@@ -284,6 +290,7 @@
 	function refresh() {
 		if (!$me) return;
 		lastRefresh = Date.now();
+		if (inbox) return sync(INBOX, true).then(fillInbox);
 		const ticket = key ?? peek;
 		if (ticket) open(ticket);
 		if (view.id === RELEASES.id) return findReleases($projects.map((p) => p.id.slice(2)), 0);
@@ -291,7 +298,10 @@
 		return sync(results, true);
 	}
 	function resume() {
-		if (!document.hidden && Date.now() - lastRefresh > 1500) refresh();
+		if (!document.hidden && Date.now() - lastRefresh > 1500) {
+			loadTriage();
+			refresh();
+		}
 	}
 	const firstLoad = $derived(!$lists[results.id]);
 	// the sync stopped at its limit: the view has more in Jira than here
@@ -309,9 +319,9 @@
 	// <html data-nav>; none where Safari's own back swipe has shown the move already
 	onNavigate((nav) => {
 		const [from, to] = [nav.from?.params, nav.to?.params];
-		if (!narrow || !from || !to || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+		if (nav.shallow || !narrow || !from || !to || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 		if (nav.type === 'popstate' && nav.event.hasUAVisualTransition) return;
-		const kind = !from.key && to.key ? 'push' : from.key && !to.key ? 'pop' : from.key !== to.key || from.view !== to.view ? 'fade' : null;
+		const kind = menuPage || (!from.key && to.key) ? 'push' : to.view === 'menu' || (from.key && !to.key) ? 'pop' : from.key !== to.key || from.view !== to.view ? 'fade' : null;
 		if (!kind) return;
 		return new Promise<void>((resolve) => {
 			document.documentElement.dataset.nav = kind;
@@ -328,38 +338,32 @@
 	let drawer = $state(false);
 	let railWidth = $state(0);
 	const compact = $derived(railWidth > 0);
-	let inbox = $state(false);
+	const phoneRail = $derived(narrow && compact);
+	const menuPage = $derived(phoneRail && !key && (page.params.view === 'menu' || page.state.menuDepth === 0));
+	const inbox = $derived(view.id === INBOX.id && !key && !menuPage);
 	let hideSidebar = $state(false);
-	let keyboard = $state(0);
-	$effect(() => {
-		const vv = window.visualViewport;
-		if (!vv || !compact || !search) return;
-		const measure = () => (keyboard = Math.max(0, innerHeight - vv.height - vv.offsetTop));
-		measure();
-		vv.addEventListener('resize', measure);
-		vv.addEventListener('scroll', measure);
-		return () => {
-			vv.removeEventListener('resize', measure);
-			vv.removeEventListener('scroll', measure);
-		};
-	});
 	setContext('sheet-actions', sideActions);
 	function closeMenus() {
-		drawer = inbox = false;
+		drawer = false;
 		displayMenu = filterPicker = null;
 		searchFields?.dismiss();
+		inboxList?.dismiss();
 	}
 	function toggleMenu() {
 		const show = !drawer;
 		closeMenus();
-		if (narrow || key) drawer = show;
+		if (phoneRail) {
+			if (menuPage) return;
+			if (page.state.menuDepth) history.go(-page.state.menuDepth);
+			else go('menu', null, true);
+		} else if (narrow || key) drawer = show;
 		else hideSidebar = !hideSidebar;
 	}
-	function toggleInbox() {
-		const show = !inbox;
+	function openInbox() {
 		closeMenus();
-		inbox = show;
-		if (show) sync(INBOX, true).then(fillInbox);
+		peek = null;
+		if (key && view.id === INBOX.id && page.state.fromList) back();
+		else go(INBOX.id, null);
 	}
 	/** Where a touch on the open sidebar began. */
 	let swipe: Touch | null = null;
@@ -429,9 +433,11 @@
 	}
 	// Compare stable values. A background sync can replace the view object without changing its meaning.
 	const viewId = $derived(view.id);
-	const selectionScope = $derived(JSON.stringify([view.id, results.jql, mode, grouping]));
+	const selectionScope = $derived(menuPage ? 'menu' : JSON.stringify([view.id, results.jql, mode, grouping]));
 	$effect(() => {
 		void viewId;
+		void menuPage;
+		inboxFilter = { ...defaultInboxFilter };
 		collapsed.clear();
 		editQuery = false;
 		closeFind();
@@ -446,7 +452,7 @@
 		clearMarks();
 		cursor = hovered = peek = null;
 		rowProp = moving = menu = completing = picker = null;
-		foldedGroups = timelineKeys = null;
+		foldedGroups = snapshotKeys = null;
 	});
 	function retain(keep: (k: string) => boolean) {
 		// Multi-pickers can stay open across edits. Never let a second edit reach a row filtered out by the first.
@@ -575,7 +581,7 @@
 		return true;
 	}
 	function contextmenu(e: MouseEvent) {
-		if (!e.shiftKey && menuAt(e.target, e.clientX, e.clientY)) e.preventDefault();
+		if (!inbox && !e.shiftKey && menuAt(e.target, e.clientX, e.clientY)) e.preventDefault();
 	}
 
 	// A touch screen's right click: a finger held still on a row or card (iOS sends no contextmenu for it). The menu
@@ -588,14 +594,15 @@
 		backStart = null;
 		dismissTap = false;
 		const el = e.target as Element;
-		if (localInput && document.activeElement === localInput && el.closest('[data-key]')) {
+		const field = inbox ? document.querySelector<HTMLInputElement>('#inbox input[type=search]') : localInput;
+		if (field && document.activeElement === field && el.closest('[data-key]')) {
 			dismissTap = true;
-			localInput.blur();
+			field.blur();
 			return;
 		}
 		// Leave Safari's edge gesture, text selection and horizontally scrollable content alone.
 		const finger = e.touches[0];
-		if (e.touches.length === 1 && (key || page.state.inApp) && (compact || matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone || finger.clientX > 24) && finger.clientX < innerWidth * .4 &&
+		if (e.touches.length === 1 && (key || phoneRail || page.state.inApp) && (compact || matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone || finger.clientX > 24) && finger.clientX < innerWidth * .4 &&
 			!el.closest('input,select,textarea:focus,[contenteditable=true]:focus-within,[role=separator],[draggable=true]')) {
 			let scroll: Element | null = el;
 			while (scroll && scroll !== e.currentTarget && !(scroll.scrollWidth > scroll.clientWidth && /auto|scroll/.test(getComputedStyle(scroll).overflowX))) scroll = scroll.parentElement;
@@ -603,7 +610,7 @@
 		}
 		clearTimeout(hold?.timer);
 		const { clientX: x, clientY: y, target } = e.touches[0];
-		hold = e.touches.length > 1 ? null : { x, y, timer: setTimeout(() => hold && (hold.done = menuAt(target, x, y)) && navigator.vibrate?.(10), 450) };
+		hold = inbox || e.touches.length > 1 ? null : { x, y, timer: setTimeout(() => hold && (hold.done = menuAt(target, x, y)) && navigator.vibrate?.(10), 450) };
 	}
 	function touchmove(e: TouchEvent) {
 		// a scroll, not a hold
@@ -629,6 +636,11 @@
 	const toggleFrom = (cur: { owner: Element } | null, e: MouseEvent) => (cur?.owner === e.currentTarget ? null : { anchor: (e.currentTarget as Element).getBoundingClientRect(), owner: e.currentTarget as Element });
 
 	let palette = $state(false);
+	function searchJira(q: string) {
+		peek = typed = null;
+		if (q) searchFor(q, {}, isJql(q));
+		go('search', null).then(() => document.querySelector<HTMLInputElement>('main input[name=q]')?.focus({ preventScroll: true }));
+	}
 	/** The new-issue form: open, or open from a board column's + (the issue then goes to that column). */
 	let creatingBoard = $state(false);
 	let creating = $state<boolean | Column>(false);
@@ -638,9 +650,9 @@
 	let fieldPick = $state<{ role: Role; fields: Array<{ id: string; name: string }>; current?: string } | null>(null);
 	const pickField = (role: Role) => fieldsFor(role).then((r) => (fieldPick = { role, ...r }), report);
 	const actions = $derived.by((): Action[] => {
-		const t = target;
+		const t = inbox || menuPage ? undefined : target;
 		const out: Action[] = [];
-		if (!key && !peek && marked.length) {
+		if (!menuPage && !inbox && !key && !peek && marked.length) {
 			for (const [what, hint] of [['status', 'S'], ['assignee', 'A'], ['priority', 'P'], ['labels', 'L']] as const)
 				out.push({ id: what, label: `Change ${what} of ${marked.length} selected…`, hint, run: () => setTimeout(() => bulkProp(what)) });
 		} else if (t) out.push({ id: 'status', label: `Change status of ${t.key}…`, hint: 'S', run: () => setTimeout(() => statusOf(t)) });
@@ -677,13 +689,15 @@
 			{ id: 'diagnostics', label: 'Copy diagnostics', run: () => navigator.clipboard.writeText(diagnostics()).then(() => say('Diagnostics copied', true), report) },
 			{ id: 'report', label: 'Report a problem…', run: () => window.open(`${ISSUES}/new?body=${encodeURIComponent(`What happened:\n\n\n${diagnostics()}`)}`, '_blank') }
 		);
-		return out;
+		return inbox || menuPage ? out.filter((a) => !['list', 'board', 'insights', 'timeline'].includes(a.id)) : out;
 	});
 
 	// cache first, Jira behind it: on load, on opening a view or an issue, on coming back to the tab, and every minute
 	$effect(() => {
 		if (!$ready) load();
 		else if (!$me) goto('/login', { replace: true });
+		// warm() also restores pinned views and folders on a direct Inbox load.
+		else if (inbox) sync(INBOX, true).then(warm);
 		else {
 			if (rules && view.board) sync(view);
 			sync(results).then(warm);
@@ -691,11 +705,17 @@
 	});
 	// signed in or not, not who: a refreshed `me` (new avatar) mustn't refetch the open issue
 	const signedIn = $derived(!!$me);
+	// The sidebar isn't mounted while reading on a phone.
+	$effect(() => {
+		if (!signedIn) return;
+		loadTriage();
+		return notifyInbox(openIssue);
+	});
 	// Prefetches and a tab hidden behind another window must not clear badges.
 	let visible = $state(!document.hidden);
 	$effect(() => {
 		const i = current ?? peeked;
-		if (visible && i?.description !== undefined && (!i.detailed || i.detailed === i.updated)) look(i);
+		if (visible && i?.description !== undefined && (!i.detailed || i.detailed === i.updated)) lookInboxIssue(i);
 	});
 	$effect(() => {
 		if (signedIn && key) open(key);
@@ -729,12 +749,28 @@
 		setRequestFiles($me, ticket, 'public', []);
 	}
 
+	// Give an installed compact app a real bottom entry, even when it starts on
+	// My issues. Never seed on Back or across an unrelated browser navigation.
+	let seeded = false;
+	$effect(() => {
+		if (!phoneRail || !$me || !signedIn || seeded || key || page.state.inApp || menuPage) return;
+		seeded = true;
+		const url = page.url.href;
+		void goto('/menu', { shallow: true, replace: true, persistState: true, state: { menuDepth: 0 } })
+			.then(() => goto(url, { shallow: true, persistState: true, state: { menuDepth: 1, inApp: true } }));
+	});
+
 	// a view or an opened issue is a new history entry; stepping to the next or previous issue (J/K) replaces it, so Back
 	// leaves the issue rather than walking every one passed
 	function go(viewId: string, issue: string | null, replace = false) {
-		if (viewId === (page.params.view ?? 'mine') && issue === key) return Promise.resolve();
+		if (!menuPage && viewId === (page.params.view ?? 'mine') && issue === key) return Promise.resolve();
+		const depth = page.state.menuDepth ?? (menuPage ? 0 : undefined);
+		const state = viewId === 'menu' ? { menuDepth: 0 } : replace ? page.state : {
+			fromList: !key && !!issue, inApp: true,
+			menuDepth: depth === undefined ? undefined : depth + 1
+		};
 		return goto('/' + viewId + (issue ? '/' + issue : ''), {
-			replace, reset: false, state: replace ? page.state : { fromList: !key && !!issue, inApp: true }
+			replace, reset: false, state, persistState: state.menuDepth !== undefined
 		});
 	}
 	function openIssue(k: string) {
@@ -743,15 +779,18 @@
 		go(view.id, k);
 	}
 	function back() {
+		if (menuPage) return;
 		if (key) cursor = key;
 		// opened from this list: Esc is Back, so the history doesn't grow list → issue → list
 		if (page.state.fromList || page.state.inApp) history.back();
-		else go(key ? view.id : 'mine', null, true);
+		else go(key ? view.id : phoneRail ? 'menu' : 'mine', null, true);
 	}
 	// Opening a ticket unmounts the list. Save both axes, including the board's independent column scrolls.
 	const offsets = new Map<string, [number, number]>();
 	const scrollers = () => document.querySelectorAll<HTMLElement>('main [data-issue-scroll]');
-	onNavigate(({ from, to, complete }) => {
+	onNavigate(({ from, to, complete, shallow }) => {
+		if (shallow) return;
+		drawer = false;
 		rowProp = moving = menu = completing = picker = filterPicker = displayMenu = null;
 		typed = naming = null;
 		if (to?.params?.view === 'search' && !to.params.key && from?.params?.view !== 'search') {
@@ -760,8 +799,8 @@
 		if (!from?.params || !to?.params || (from.params.view ?? 'mine') !== (to.params.view ?? 'mine')) return;
 		if (!from.params.key && to.params.key) {
 			foldedGroups = mode === 'list' && rowFor(to.params.key) ? list?.foldedGroups() ?? null : null;
-			const rows = mode === 'timeline' ? rendered() : [];
-			timelineKeys = rows.includes(to.params.key) ? rows : null;
+			const rows = mode === 'timeline' || inbox ? rendered() : [];
+			snapshotKeys = rows.includes(to.params.key) ? rows : null;
 			offsets.clear();
 			scrollers().forEach((el) => offsets.set(el.dataset.issueScroll!, [el.scrollLeft, el.scrollTop]));
 		} else if (from.params.key && !to.params.key) {
@@ -777,6 +816,7 @@
 		}
 	});
 	const at = $derived(key ? order.findIndex((i) => i.key === key) : -1);
+	const issueNav = $derived(at === -1 ? undefined : { index: at, total: order.length, prev: at > 0 ? () => go(view.id, order[at - 1].key, true) : undefined, next: at < order.length - 1 ? () => go(view.id, order[at + 1].key, true) : undefined });
 	// The body already excludes iOS safe areas. Change the neighbour of the issue, never the editor itself.
 	const touchIssue = $derived(touch && !!key && available < 75 * rem());
 	let splitWidth = $state(18);
@@ -810,11 +850,12 @@
 		const typing = t.matches('input, textarea, select') || t.isContentEditable;
 		if ((e.metaKey || e.ctrlKey) && e.key === 'k' && !palette) {
 			e.preventDefault();
-			picker = filterPicker = displayMenu = menu = null;
+			closeMenus();
+			picker = menu = null;
 			palette = true;
 			return;
 		}
-		if ((e.metaKey || e.ctrlKey) && e.key === '.' && target && !typing) {
+		if ((e.metaKey || e.ctrlKey) && e.key === '.' && target && !inbox && !menuPage && !typing) {
 			e.preventDefault();
 			copyLink(target.key);
 			return;
@@ -828,6 +869,12 @@
 		if (e.key === 'Escape' && displayMenu) return void (displayMenu = null);
 		if (e.metaKey || e.ctrlKey || e.altKey || typing || document.querySelector('[role=dialog]:not(dialog), dialog[open]')) return;
 		const k = e.key.toLowerCase();
+		if (inbox || menuPage) {
+			if (k === 'escape' && inbox) back();
+			else if (k === 'c') creating = true;
+			else if (k === '/' && menuPage) { e.preventDefault(); palette = true; }
+			return;
+		}
 		if (Date.now() - gAt < 1000 && (k === 'l' || k === 'b' || k === 'i' || k === 't')) {
 			gAt = 0;
 			setMode(k === 'l' ? 'list' : k === 'b' ? 'board' : k === 'i' ? 'insights' : 'timeline');
@@ -859,6 +906,7 @@
 			if (marked.length && !key) clearMarks();
 			else if (key) back();
 			else if (peek) peek = null;
+			else if (phoneRail) back();
 		} else if (k === 's' && target) {
 			e.preventDefault();
 			statusOf(target);
@@ -899,7 +947,7 @@
 
 </script>
 
-<svelte:window bind:innerWidth={vw} onkeydown={keydown} onpointermove={pointAt} onpointerover={pointAt} onfocus={resume} onpageshow={(e) => { if (e.persisted) resume(); }} ononline={() => flush().then(() => { refresh(); }, report)} />
+<svelte:window bind:innerWidth={vw} onkeydown={keydown} onpointermove={pointAt} onpointerover={pointAt} onfocus={resume} onpageshow={(e) => { if (e.persisted) resume(); }} ononline={() => flush().then(() => { loadTriage(); refresh(); }, report)} />
 <!-- iOS's app from the home screen comes back without a focus event -->
 <svelte:document onvisibilitychange={() => { visible = !document.hidden; if (visible) resume(); }} />
 
@@ -942,14 +990,34 @@
 {/snippet}
 
 {#snippet navigation()}
-	<Sidebar {compact} onnewboard={$me?.kind === 'cloud' ? () => { drawer = false; creatingBoard = true; } : undefined} current={key ? 'i-' + key : view.id} onpick={(id) => ((drawer = false), (peek = null), go(id, null))} onissue={(k) => ((drawer = false), openIssue(k))} onsearch={() => ((drawer = false), (palette = true))} onnew={() => ((drawer = false), (creating = true))} onsignout={() => signOut().catch(report)} />
+	<Sidebar {compact} onnewboard={$me?.kind === 'cloud' ? () => { drawer = false; creatingBoard = true; } : undefined} current={menuPage ? '' : key ? 'i-' + key : view.id} onpick={(id) => ((drawer = false), (peek = null), go(id, null))} onissue={(k) => ((drawer = false), openIssue(k))} onsearch={() => ((drawer = false), (palette = true))} onnew={() => ((drawer = false), (creating = true))} onsignout={() => signOut().catch(report)} />
 {/snippet}
 
-{#snippet sideActions()}
+{#snippet sideActions(dismiss?: () => void)}
 	{#if compact && $me}
-		<nav data-side-actions class="fixed right-0 bottom-[max(0.75rem,var(--page-bottom))] z-10 flex w-[var(--side-actions)] select-none flex-col items-center gap-3 text-text" aria-label="Tabs">
-			{#if !key && view.id !== RELEASES.id}
-				<div class="glass flex flex-col rounded-full">
+		<nav data-side-actions onclickcapture={() => dismiss?.()} class="fixed right-0 bottom-[max(0.75rem,var(--page-bottom))] z-10 flex w-[var(--side-actions)] select-none flex-col items-center gap-3 text-text" aria-label="Tabs">
+			{#if current && (issueNav || current.watching !== undefined)}
+				<div class="glass flex flex-col rounded-full [&>button]:size-11 [&>button]:justify-center [&>button]:rounded-full" role="group" aria-label="Issue controls">
+					<IssueControls issue={current} nav={issueNav} side onerror={report} />
+				</div>
+			{:else if inbox}
+				<div class="glass flex flex-col rounded-full" role="group" aria-label="Inbox controls">
+					<button class="grid size-11 place-items-center rounded-full" aria-label="Find in Inbox" onclick={() => { closeMenus(); inboxList?.find(); }}>
+						<TextSearch class="size-icon" />
+					</button>
+					<button data-side-trigger class="grid size-11 place-items-center rounded-full" aria-label="Inbox display" aria-expanded={!!inboxList?.showing()} aria-haspopup="dialog"
+						onclick={(e) => {
+							const show = !inboxList?.showing();
+							closeMenus();
+							if (show) inboxList?.showDisplay(e.currentTarget);
+						}}><SlidersHorizontal class="size-icon" /></button>
+				</div>
+			{:else if !key && !menuPage && view.id !== RELEASES.id}
+				<div class="glass flex flex-col rounded-full" role="group" aria-label="View controls">
+					{#if !search}
+						<button class="grid size-11 place-items-center rounded-full {localOpen ? 'text-accent' : ''}" aria-label="Find in view" aria-pressed={localOpen}
+							onclick={() => { closeMenus(); findInView(); }}><TextSearch class="size-icon" /></button>
+					{/if}
 					<button data-side-trigger class="relative grid size-11 place-items-center rounded-full {badges ? 'text-accent' : ''}" aria-label="Filter"
 						onclick={(e) => {
 							const show = !filterPicker && !searchFields?.showing();
@@ -971,17 +1039,13 @@
 				</div>
 			{/if}
 			<div class="glass flex flex-col rounded-full">
-				<button class="grid size-11 place-items-center rounded-full" aria-label="Menu" aria-expanded={drawer || (!narrow && !key && !hideSidebar)} onclick={toggleMenu}><Menu class="size-icon" /></button>
-				<button class="relative grid size-11 place-items-center rounded-full" aria-label="Inbox" aria-expanded={inbox} onclick={toggleInbox}>
+				<button class="grid size-11 place-items-center rounded-full" aria-label="Menu" aria-expanded={menuPage || drawer || (!narrow && !key && !hideSidebar)} class:text-accent={menuPage} onclick={toggleMenu}><Menu class="size-icon" /></button>
+				<button class="relative grid size-11 place-items-center rounded-full" aria-label="Inbox" aria-current={inbox ? 'page' : undefined} class:text-accent={inbox} onclick={openInbox}>
 					<Inbox class="size-icon" />
 					{#if $unreadInbox.length}<span class="absolute top-2 right-1.5 size-2 rounded-full bg-accent"></span>{/if}
 				</button>
-				<button class="grid size-11 place-items-center rounded-full {search && !key ? 'text-accent' : ''}" aria-label="Search"
-					onclick={() => {
-						closeMenus();
-						if (search && !key) document.querySelector<HTMLInputElement>('main input[name=q]')?.focus();
-						else go('search', null);
-					}}><Search class="size-icon" /></button>
+				<button class="grid size-11 place-items-center rounded-full {search && !key && !menuPage ? 'text-accent' : ''}" aria-label="Quick find" title="Quick find (⌘K)"
+					onclick={() => { closeMenus(); palette = true; }}><Command class="size-icon" /></button>
 			</div>
 			<button class="grid size-11 place-items-center rounded-full bg-accent text-on-accent shadow" aria-label="New issue" onclick={() => { closeMenus(); creating = true; }}><SquarePen class="size-icon" /></button>
 		</nav>
@@ -991,24 +1055,24 @@
 {#if $ready && $me}
 	<div class="pointer-events-none fixed h-0" style:width="var(--side-actions, 0px)" aria-hidden="true" bind:clientWidth={railWidth}></div>
 	{@render sideActions()}
-	{#if compact && drawer && (narrow || key)}
-		<Sheet open navigation label="Menu" onclose={() => (drawer = false)}>
-			<div class="h-[min(76dvh,41rem)]">{@render navigation()}</div>
-		</Sheet>
-	{/if}
-	{#if inbox}
-		<Sheet open navigation label="Inbox" onclose={() => (inbox = false)}>
-			<InboxList selected={null} onselect={(k) => ((inbox = false), openIssue(k))} />
-		</Sheet>
-	{/if}
-	<div bind:clientWidth={available} class="flex h-full safe-top {narrow ? 'bg-surface' : 'bg-sidebar'}">
-		{#if split}
+	<div bind:clientWidth={available} data-menu-root={menuPage || undefined} class="flex h-full safe-top {narrow && !menuPage ? 'bg-surface' : 'bg-sidebar'}">
+		{#if menuPage}
+			{@render navigation()}
+		{:else if compact && key && drawer}
+			<div class="relative min-h-0 shrink-0" style:width={Math.min($sideWidth, splitMax) + 'rem'}>
+				{@render navigation()}
+			</div>
+		{:else if split}
 			<nav bind:this={rail} class="relative flex shrink-0 flex-col pt-2" style:width={Math.min(splitWidth, splitMax) + 'rem'} aria-label="Issues in this view">
 				<Resizer bind:width={splitWidth} min={12} max={splitMax} initial={18} edge="right" label="Resize issue list" />
 				<button class="flex min-h-11 items-center gap-2 px-4 font-medium hover:bg-hover" onclick={back}>
-					<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
+					{#if view.id === INBOX.id}
+						<ChevronRight class="size-icon-sm rotate-180" /> Back to Inbox
+					{:else}
+						<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
+					{/if}
 				</button>
-				<IssueList groups={mode === 'board' || timelineKeys || foldedGroups ? [{ id: view.id, label: view.name, issues: order }] : groups} show={show.includes('status') ? ['key', 'status'] : ['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped && !timelineKeys} onend={() => more(results)} />
+				<IssueList groups={mode === 'board' || snapshotKeys || foldedGroups ? [{ id: view.id, label: view.name, issues: order }] : groups} show={show.includes('status') ? ['key', 'status'] : ['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped && !snapshotKeys} onend={() => more(results)} />
 			</nav>
 		{:else if (!touchIssue && !narrow && !(compact && hideSidebar)) || (!compact && narrow && (drawer || slid.current > 0.001))}
 			<!-- narrow screens: the sidebar slides over the page; a strip of its colour to the left covers the overshoot.
@@ -1023,9 +1087,11 @@
 			</div>
 		{/if}
 
+		{#if !menuPage}
 		<!-- the page sits inset on the sidebar's background, as in Linear -->
 		<div class="flex min-w-0 flex-1 overflow-hidden bg-surface {narrow ? '' : 'my-2 mr-2 rounded-lg border'}">
-			<main class="flex min-w-0 flex-1 flex-col" class:can-back={key || page.state.inApp} style:--bulk={marked.length ? '4.5rem' : undefined} onfocusin={(e) => {
+			<main class="flex min-w-0 flex-1 flex-col" class:can-back={key || phoneRail || page.state.inApp} style:--bulk={marked.length ? '4.5rem' : undefined} onfocusin={(e) => {
+				if (inbox) return;
 				const row = (e.target as Element).closest<HTMLElement>('[data-key]');
 				if (row?.matches(':focus-visible')) lead(row.dataset.key!);
 			}} onclickcapture={(e) => {
@@ -1041,7 +1107,8 @@
 								<IssueDetail
 									issue={current}
 									full
-									nav={at === -1 ? undefined : { index: at, total: order.length, prev: at > 0 ? () => go(view.id, order[at - 1].key, true) : undefined, next: at < order.length - 1 ? () => go(view.id, order[at + 1].key, true) : undefined }}
+									nav={issueNav}
+									side={compact}
 									onclose={back}
 									onopen={openIssue}
 									onstatus={pickStatus}
@@ -1056,6 +1123,10 @@
 							{#each [92, 80, 86, 54] as w (w)}<div class="h-3 rounded bg-hover" style:width="{w}%"></div>{/each}
 						</div>
 					{/if}
+				{:else if inbox}
+					<div id="inbox" class="flex min-h-0 flex-1 flex-col pb-[calc(var(--page-bottom)+var(--tab-bar))]">
+						<InboxList bind:this={inboxList} {compact} bind:filter={inboxFilter} onselect={openIssue} onmenu={narrow && !compact ? () => (drawer = true) : undefined} />
+					</div>
 				{:else}
 					{#if Object.keys($requestFiles).length}
 						<div class="flex shrink-0 gap-1 overflow-x-auto px-3 py-1 text-small text-text-muted" aria-label="Unsent files" role="group">
@@ -1068,19 +1139,18 @@
 						</div>
 					{/if}
 					<!-- A single row on touch screens. Local find borrows the title's space while in use. -->
-					<header class="flex h-11 shrink-0 items-center gap-1 px-3 max-md:mb-1.5 max-md:gap-0 max-md:px-2"
-						class:order-last={compact && search} class:mt-auto={compact && search} style:margin-bottom={compact && search ? 'max(var(--page-bottom), ' + keyboard + 'px)' : undefined}>
+					<header class="flex h-11 shrink-0 items-center gap-1 px-3 max-md:mb-1.5 max-md:gap-0 max-md:px-2">
 						{#if narrow && !compact}
 							<button class="grid size-control shrink-0 place-items-center glass rounded-full" aria-label="Menu" onclick={() => (drawer = true)}><Menu class="size-icon" /></button>
 						{/if}
 						{#if search}
-							<form class="mx-1.5 flex h-control min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 ring-within max-md:rounded-full" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), applyInput(input, $advancedSearch || (typed !== null && isJql(typed))))}>
+							<form class="mx-1.5 flex h-control min-w-0 flex-1 items-center pointer-coarse:h-11 gap-1.5 rounded-md border bg-card px-2 ring-within max-md:rounded-full" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), applyInput(input, $advancedSearch || (typed !== null && isJql(typed))))}>
 								<Search class="size-icon-sm shrink-0 text-text-faint max-md:hidden" />
 								<!-- svelte-ignore a11y_autofocus -->
 								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint max-md:px-1 max-md:text-base" type="search" name="q" aria-label="Search Jira" placeholder={$advancedSearch ? 'Enter JQL' : 'Search Jira'} value={visibleQuery} oninput={(e) => (typed = e.currentTarget.value)} autofocus={!cursor} />
 								<button type="button" class="min-h-control shrink-0 rounded px-1 text-small text-text-muted aria-pressed:bg-accent-tint aria-pressed:text-accent" aria-pressed={$advancedSearch} aria-label={$advancedSearch ? 'Hide JQL' : 'Show JQL'} onclick={toggleJql}>JQL</button>
 							</form>
-						{:else if !narrow || !localOpen}
+						{:else if (!narrow && !compact) || !localOpen}
 							<div class="flex min-w-0 items-center gap-1 max-md:ml-2 max-md:flex-1">
 								<!-- a release: the way back up to the page that lists them -->
 								{#if view.release}<button class="shrink-0 rounded-md px-1 text-control text-text-faint hover:bg-hover hover:text-text" onclick={() => go(RELEASES.id, null)}>Releases</button><span class="shrink-0 text-text-faint" aria-hidden="true">›</span>{/if}
@@ -1138,15 +1208,15 @@
 							</button>
 						{/if}
 						{#if view.id !== RELEASES.id}
-							{#if !search && (!narrow || localOpen)}
-								<label class="ml-auto flex h-control w-7 items-center gap-1.5 rounded-md px-2 text-text-faint transition-[width] ring-within hover:bg-hover focus-within:w-44 focus-within:border focus-within:bg-card has-[input:not(:placeholder-shown)]:w-44 has-[input:not(:placeholder-shown)]:border max-md:mx-1.5 max-md:min-w-0 max-md:flex-1 max-md:rounded-full max-md:border" title="Find in view (/)">
+							{#if !search && ((!narrow && !compact) || localOpen)}
+								<label class="ml-auto flex h-control w-7 items-center pointer-coarse:h-11 gap-1.5 rounded-md px-2 text-text-faint transition-[width] ring-within hover:bg-hover focus-within:w-44 focus-within:border focus-within:bg-card has-[input:not(:placeholder-shown)]:w-44 has-[input:not(:placeholder-shown)]:border max-md:mx-1.5 max-md:min-w-0 max-md:flex-1 max-md:rounded-full max-md:border" title="Find in view (/)">
 									<TextSearch class="size-icon-sm shrink-0 max-md:hidden" />
 									<input bind:this={localInput} class="h-full w-0 min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint max-md:text-base" type="search" aria-label="Find in view" placeholder="Key, title or assignee…" bind:value={query}
 										onblur={() => { if (!query) localOpen = false; }} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); closeFind(); e.currentTarget.blur(); } }} />
 								</label>
 							{/if}
-							<div class="flex shrink-0 items-center gap-1 max-md:glass max-md:gap-0 max-md:rounded-full max-md:*:rounded-full">
-								{#if narrow && !search && !localOpen}
+							<div class="flex shrink-0 items-center gap-1 [&:not(:has(button))]:hidden max-md:glass max-md:gap-0 max-md:rounded-full max-md:*:rounded-full">
+								{#if narrow && !compact && !search && !localOpen}
 									<button class="grid size-control place-items-center" aria-label="Find in view" onclick={findInView}><TextSearch class="size-icon" /></button>
 								{/if}
 								{#if filterView && !(narrow && localOpen)}
@@ -1231,7 +1301,7 @@
 					{/if}
 				{/if}
 			</main>
-			{#if narrow && !compact && !key && !peeked && !drawer}<TabBar current={view.id} onpick={(id) => go(id, null)} onissue={openIssue} onnew={() => (creating = true)} />{/if}
+			{#if narrow && !compact && !key && !peeked && !drawer}<TabBar current={view.id} onpick={(id) => go(id, null)} onnew={() => (creating = true)} />{/if}
 
 			{#if peeked}
 				<!-- Space: a quick look beside the list -->
@@ -1245,6 +1315,7 @@
 				</div>
 			{/if}
 		</div>
+		{/if}
 	</div>
 
 	{#if moving && canMoveSprint}
@@ -1357,7 +1428,7 @@
 
 	<TransitionForm />
 
-	{#if marked.length && !key}
+	{#if marked.length && !key && !menuPage && !inbox}
 		<BulkBar keys={marked} onclear={clearMarks} onprop={bulkProp} onsprint={canMoveSprint ? (el) => pickSprint(el, marked) : undefined} onerror={report} />
 	{/if}
 
@@ -1366,7 +1437,7 @@
 	{/if}
 
 	{#if palette}
-		<CommandPalette {actions} recent={Object.keys($seen).reverse()} onissue={openIssue} onview={(id) => ((peek = null), go(id, null))} onclose={() => (palette = false)} />
+		<CommandPalette {actions} onsearch={searchJira} recent={Object.keys($seen).reverse()} onissue={openIssue} onview={(id) => ((peek = null), go(id, null))} onclose={() => (palette = false)} />
 	{/if}
 
 	{#if notice}
