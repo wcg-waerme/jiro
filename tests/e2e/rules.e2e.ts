@@ -136,7 +136,8 @@ test('rules edit the active facets without leaving the board or changing its sco
 	await expect(dialog.getByLabel('Rule field')).toHaveCount(1);
 	await expect(dialog.getByText('In Development').first()).toBeVisible();
 	await expect(page.getByRole('searchbox', { name: 'Search Jira' })).toHaveCount(0);
-	await page.keyboard.press('Escape');
+	await dialog.getByRole('button', { name: 'Apply' }).click();
+	await expect(page.getByRole('button', { name: 'Remove In Development filter' })).toBeVisible();
 	await expect(page.locator('main [data-key]')).toHaveCount(2);
 	expect(jira.writes).toEqual([]);
 });

@@ -24,6 +24,7 @@
 	import ListFilter from '@lucide/svelte/icons/list-filter';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Search from '@lucide/svelte/icons/search';
+	import TextSearch from '@lucide/svelte/icons/text-search';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import { Spring } from 'svelte/motion';
@@ -56,7 +57,7 @@
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
-	import { boards, rememberBoard, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, asJql, searchText, advancedSearch, invalidate, isJql, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
+	import { boards, rememberBoard, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, asJql, searchText, advancedSearch, isJql, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
 	import { error, me, offline } from '#lib/modules/session/model/index.ts';
 	import { diagnostics, ISSUES, load, ready, signOut } from '#lib/modules/app/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
@@ -108,16 +109,17 @@
 	const current = $derived(key ? $issues[key] : undefined);
 	// A rules overlay narrows the source query. It must not replace the board's configuration,
 	// overwrite sidebar counts or inherit the last results of a different rule set.
-	let overlays = $state<Record<string, string>>({});
-	const rules = $derived(overlays[view.id] ?? '');
+	let overlays = $state<Record<string, { rules: string; people: string[]; facets: string[] }>>({});
+	const overlay = $derived(overlays[view.id]);
+	const rules = $derived(overlay?.rules ?? '');
 	const results = $derived(rules && view.jql ? { id: view.id + '~rules', name: view.name, jql: and(view.jql, rules) } : view);
 	const busy = $derived($syncing.includes(results.id));
 	const all = $derived(rules && $lists[results.id]?.jql !== results.jql ? [] : listed($issues, $lists, results.id));
 
 	// A saved filter already says whose tickets to show. Respect any additional filter the user explicitly chose.
-	const chosen = $derived($chosenPeople[view.id] ?? (base === UNAVAILABLE_FILTER || BUILTIN.some((v) => v.id === view.id) || view.id === 'search' || filterView || view.release || !$me ? [] : [$me.user.id]));
+	const chosen = $derived(overlay?.people ?? $chosenPeople[view.id] ?? (base === UNAVAILABLE_FILTER || BUILTIN.some((v) => v.id === view.id) || view.id === 'search' || filterView || view.release || !$me ? [] : [$me.user.id]));
 	const persons = $derived(people(all, $me?.user.id));
-	const facets = $derived($chosenFacets[view.id] ?? []);
+	const facets = $derived(overlay?.facets ?? $chosenFacets[view.id] ?? []);
 	const filterCount = $derived(chosen.length + facets.length + Number(!!rules));
 	const personLabel = (id: string) => id === $me?.user.id ? 'Me' : id === UNASSIGNED ? 'Unassigned' : persons.find((p) => p.id === id)?.user?.name ?? id;
 	function facetLabel(id: string) {
@@ -158,7 +160,7 @@
 		const since = new Date(Date.now() - DONE_DAYS * 86_400_000).toISOString();
 		const open = shown.filter((i) => i.status.cat !== 'done' || i.updated >= since);
 		const has = new Set(open.map((i) => i.key));
-		return [...open, ...listed($issues, $lists, done.id).filter((i) => !has.has(i.key) && passes(i, q))];
+		return [...open, ...($lists[done.id]?.jql === done.jql ? listed($issues, $lists, done.id) : []).filter((i) => !has.has(i.key) && passes(i, q))];
 	});
 	// and every issue of its open epics, so an epic's progress counts those no synced view has; quiet: Server has no `parent`
 	const kids = $derived.by(() => (mode === 'insights' ? kidsOf(results, counted.filter((i) => i.status.cat !== 'done' && /epic/i.test(i.type)).map((i) => i.key)) : null));
@@ -204,16 +206,29 @@
 	const setMode = (m: Mode) => setDisplay(view.id, { mode: m });
 	const unsupportedFilter = $derived(facets.some((f) => f.startsWith('m:') || (f.startsWith('v:') && !$reviewerField)));
 	let searchFields = $state<ReturnType<typeof SearchFields>>();
-	const visualQuery = $derived(search || filterView ? input : [rules && '(' + rules + ')', withFilter('', chosen, facets, $reviewerField)].filter(Boolean).join(' AND '));
+	const visualQuery = $derived.by(() => {
+		if (search || filterView) return input;
+		const quick = withFilter('', chosen, facets, $reviewerField);
+		return rules && quick ? '(' + rules + ') AND ' + quick : rules || quick;
+	});
 	const onlyMe = $derived(!search && filterCount === 1 && chosen[0] === $me?.user.id);
 	const badges = $derived(search || rules ? searchFields?.activeCount() || filterCount : filterCount);
 	function applyRules(q: string) {
 		if (filterView || search) return applyInput(q, $advancedSearch || (typed !== null && isJql(typed)));
+		if (q === visualQuery) return;
 		const { where } = splitQuery(q);
-		invalidate(view.id + '~rules');
-		overlays[view.id] = where;
-		choose(view.id, []);
-		setFacets(view.id, []);
+		// Rules are temporary. Folding existing choices into them must not change another
+		// tab's filters or remove the Space's default assignee after a reload.
+		if (where) overlays[view.id] = { rules: where, people: [], facets: [] };
+		else clearFilter();
+	}
+	function selectPeople(ids: string[]) {
+		if (overlay) overlay.people = ids;
+		else choose(view.id, ids);
+	}
+	function selectFacets(ids: string[]) {
+		if (overlay) overlay.facets = ids;
+		else setFacets(view.id, ids);
 	}
 	function editRules() {
 		const owner = filterPicker?.owner;
@@ -272,6 +287,7 @@
 		const ticket = key ?? peek;
 		if (ticket) open(ticket);
 		if (view.id === RELEASES.id) return findReleases($projects.map((p) => p.id.slice(2)), 0);
+		if (rules && view.board) sync(view, true);
 		return sync(results, true);
 	}
 	function resume() {
@@ -487,10 +503,10 @@
 		try {
 			await what();
 			say(done, true);
-			await sync(results, true);
+			await refresh();
 		} catch (e) {
 			report(e);
-			await sync(results, true);
+			await refresh();
 		} finally {
 			sprinting = false;
 		}
@@ -669,7 +685,7 @@
 		if (!$ready) load();
 		else if (!$me) goto('/login', { replace: true });
 		else {
-			if (rules && untrack(() => $lists[results.id]?.jql) !== results.jql) invalidate(results.id);
+			if (rules && view.board) sync(view);
 			sync(results).then(warm);
 		}
 	});
@@ -936,10 +952,11 @@
 				<div class="glass flex flex-col rounded-full">
 					<button data-side-trigger class="relative grid size-11 place-items-center rounded-full {badges ? 'text-accent' : ''}" aria-label="Filter"
 						onclick={(e) => {
-							const show = !filterPicker;
+							const show = !filterPicker && !searchFields?.showing();
 							closeMenus();
+							if (!show) return;
 							if (search) searchFields?.showFilters(e.currentTarget);
-							else if (show) filterPicker = toggleFrom(null, e);
+							else filterPicker = toggleFrom(null, e);
 						}}>
 						<ListFilter class="size-icon" />
 						{#if onlyMe}<span class="absolute top-0 right-0"><Avatar user={$me.user} /></span>
@@ -1123,14 +1140,14 @@
 						{#if view.id !== RELEASES.id}
 							{#if !search && (!narrow || localOpen)}
 								<label class="ml-auto flex h-control w-7 items-center gap-1.5 rounded-md px-2 text-text-faint transition-[width] ring-within hover:bg-hover focus-within:w-44 focus-within:border focus-within:bg-card has-[input:not(:placeholder-shown)]:w-44 has-[input:not(:placeholder-shown)]:border max-md:mx-1.5 max-md:min-w-0 max-md:flex-1 max-md:rounded-full max-md:border" title="Find in view (/)">
-									<Search class="size-icon-sm shrink-0 max-md:hidden" />
+									<TextSearch class="size-icon-sm shrink-0 max-md:hidden" />
 									<input bind:this={localInput} class="h-full w-0 min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint max-md:text-base" type="search" aria-label="Find in view" placeholder="Key, title or assignee…" bind:value={query}
 										onblur={() => { if (!query) localOpen = false; }} onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); closeFind(); e.currentTarget.blur(); } }} />
 								</label>
 							{/if}
 							<div class="flex shrink-0 items-center gap-1 max-md:glass max-md:gap-0 max-md:rounded-full max-md:*:rounded-full">
 								{#if narrow && !search && !localOpen}
-									<button class="grid size-control place-items-center" aria-label="Find in view" onclick={findInView}><Search class="size-icon" /></button>
+									<button class="grid size-control place-items-center" aria-label="Find in view" onclick={findInView}><TextSearch class="size-icon" /></button>
 								{/if}
 								{#if filterView && !(narrow && localOpen)}
 									<button class="min-h-control rounded-md px-2 text-small text-text-muted aria-pressed:text-accent" aria-label="Edit view query" aria-pressed={editQuery} onclick={() => {
@@ -1177,7 +1194,7 @@
 								{@const name = person ? personLabel(id.slice(2)) : facetLabel(id)}
 								<button class="flex h-chip max-w-56 shrink-0 items-center gap-1 rounded-md bg-accent-tint px-2 text-small hover:bg-hover pointer-coarse:min-h-11"
 									aria-label="Remove {name} filter"
-									onclick={() => person ? choose(view.id, chosen.filter((p) => p !== id.slice(2))) : setFacets(view.id, facets.filter((f) => f !== id))}>
+									onclick={() => person ? selectPeople(chosen.filter((p) => p !== id.slice(2))) : selectFacets(facets.filter((f) => f !== id))}>
 									<span class="truncate">{name}</span><X class="size-icon-sm shrink-0 text-text-muted" />
 								</button>
 							{/each}
@@ -1206,7 +1223,7 @@
 						<IssueInsights issues={counted} name={view.name} {show} {capped} onopen={openIssue} onsearch={searchInsight} />
 					{:else if mode === 'board'}
 						<!-- a view of its own: the board renders its first cards anew, not the last view's count -->
-						{#key view.id}<IssueBoard {context} issues={onBoard} {display} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={highlighted} onselect={openIssue} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(view, k, to).catch(report) : undefined} />{/key}
+						{#key view.id}<IssueBoard {context} issues={onBoard} {display} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={highlighted} onselect={openIssue} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(results, k, to, view.id).catch(report) : undefined} />{/key}
 					{:else if mode === 'timeline'}
 						{#key view.id}<IssueTimeline {groups} {show} {marked} onmark={mark} unread={(i) => unread($seen, i)} selected={highlighted} onselect={openIssue} onstatus={pickRowStatus} onfold={folded} {branch} onprop={pickProp} />{/key}
 					{:else}
@@ -1309,7 +1326,7 @@
 	{/if}
 
 	{#if filterPicker}
-		<FilterPicker anchor={filterPicker.anchor} owner={filterPicker.owner} view={view.id} {all} {persons} {chosen} {facets} onrules={view.jql ? editRules : undefined} rulesLabel={filterView ? 'Edit view rules' : 'Rules'} onclear={rules ? clearFilter : undefined} onclose={() => (filterPicker = null)} />
+		<FilterPicker anchor={filterPicker.anchor} owner={filterPicker.owner} onpeople={selectPeople} onfacets={selectFacets} {all} {persons} {chosen} {facets} onrules={view.jql ? editRules : undefined} rulesLabel={filterView ? 'Edit view rules' : 'Rules'} onclear={clearFilter} hasRules={!!rules} onclose={() => (filterPicker = null)} />
 	{/if}
 
 	{#if displayMenu}

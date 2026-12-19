@@ -122,6 +122,7 @@
 		owner ??= trigger?.getClientRects().length ? trigger : document.querySelector<HTMLButtonElement>('button[aria-label="Filter"]') ?? undefined;
 		if (owner) rules = { owner, anchor: owner.getBoundingClientRect() };
 	}
+	export const showing = () => !!(open || rules);
 	export function dismiss() {
 		open = rules = null;
 	}

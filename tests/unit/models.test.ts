@@ -63,6 +63,19 @@ test('sync: one light search, then full fields only for new and changed issues',
 	expect(calls).toHaveLength(0); // synced under 30 s ago
 });
 
+test('fresh Insights slots do not retain closed issues from an earlier rule set', async () => {
+	const old = { id: 'mine~rules~done', name: 'Insights', jql: 'statusCategory = Done AND project = A' };
+	const before = jira;
+	jira = { 'A-1': 't1' };
+	await sync(old);
+	expect(lists.get()[old.id].keys).toEqual(['A-1']);
+	const next = { ...old, jql: 'statusCategory = Done AND project = B' };
+	jira = { 'B-9': 't1' };
+	await sync(next);
+	expect(lists.get()[old.id].keys).toEqual(['B-9']);
+	jira = before;
+});
+
 test('transition: the status changes at once and comes back when Jira refuses', async () => {
 	const to = { id: '9', name: 'Done', cat: 'done' as const };
 	const p = transition('A-1', { id: '31', name: 'Done', to });
@@ -421,6 +434,13 @@ test('rank: a view ordered by rank reorders at once and tells Jira; a refusal pu
 	await rank({ ...view, jql: 'project = A ORDER BY Rank DESC' }, 'A-3', { before: 'A-1' });
 	expect(sent[2]).toEqual({ issues: ['A-3'], rankAfterIssue: 'A-1' });
 
+	// The narrower list can include a card outside the base board's first page.
+	const filtered = { ...view, id: 'r~rules' };
+	lists.set({ ...lists.get(), [filtered.id]: { keys: ['A-4', 'A-6'], at: 1 } });
+	await rank(filtered, 'A-4', { after: 'A-6' }, view.id);
+	expect(sent.at(-1)).toEqual({ issues: ['A-4'], rankAfterIssue: 'A-6' });
+	expect(lists.get()[filtered.id].keys).toEqual(['A-6', 'A-4']);
+	expect(lists.get().r.at).toBe(0);
 	refuse = true;
 	await expect(rank(view, 'A-2', { before: 'A-3' })).rejects.toThrow('No ranking here');
 	expect(lists.get().r.keys).toEqual(['A-3', 'A-1', 'A-2']);

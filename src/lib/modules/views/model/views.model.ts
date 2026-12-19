@@ -160,7 +160,7 @@ export const cut = (l: Record<string, List>, ext: Record<string, number>, id: st
 
 /** The next STEP issues of a cut view, once its sync now running is done; true when the list grew. */
 export async function more(view: View): Promise<boolean> {
-	await inflight.get(view.id);
+	await inflight.get(view.id)?.promise;
 	const had = lists.get()[view.id]?.keys.length ?? 0;
 	if (!cut(lists.get(), extent.get(), view.id)) return false;
 	extent.set({ ...extent.get(), [view.id]: reach(view.id) + STEP });
@@ -462,7 +462,7 @@ export const ranked = (jql: string): 'asc' | 'desc' | null => {
  * with no Jira); Jira's refusal puts the list back and throws.
  * ponytail: no ⌘Z (undo's steps are the issue model's, the lists are this one's): drag it back
  */
-export async function rank(view: View, key: string, to: { before: string } | { after: string }) {
+export async function rank(view: View, key: string, to: { before: string } | { after: string }, sourceId = view.id) {
 	const dir = ranked(view.jql);
 	const old = lists.get()[view.id];
 	const other = 'before' in to ? to.before : to.after;
@@ -479,6 +479,14 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 	const above = 'before' in to === (dir === 'asc');
 	try {
 		await send(key, 'PUT', 'agile/1.0/issue/rank', { issues: [key], [above ? 'rankBeforeIssue' : 'rankAfterIssue']: other }, 'Reordering');
+		// The filtered result can include cards outside the base board's current page.
+		// Retain the base cache for offline use but reconcile with Jira on next display.
+		const source = lists.get()[sourceId];
+		if (sourceId !== view.id && source) {
+			const dirty = { ...source, at: 0 };
+			lists.set({ ...lists.get(), [sourceId]: dirty });
+			db.putList(sourceId, dirty);
+		}
 	} catch (e) {
 		// a sync since then has Jira's order already
 		if (lists.get()[view.id] === now) keep(old);
@@ -576,10 +584,10 @@ async function migrate() {
 	}
 }
 
-const inflight = new Map<string, Promise<void>>();
+const inflight = new Map<string, { promise: Promise<void>; jql: string }>();
 
 // A later query can reuse the same view id before an earlier request finishes.
-export function invalidate(id: string) {
+function invalidate(id: string) {
 	inflight.delete(id);
 	syncing.set(syncing.get().filter((x) => x !== id));
 	const { [id]: _, ...rest } = lists.get();
@@ -592,16 +600,20 @@ export function invalidate(id: string) {
  * view synced in the background, whose refusal (a board whose filter the user can't see) is no error of the page's.
  */
 export function sync(view: View, force = false, fresh = FRESH, quiet = false): Promise<void> {
+	// The rule set and Insights queries change independently of their stable cache slot.
+	// An older in-flight response must not repopulate it after a change.
+	const previous = inflight.get(view.id)?.jql ?? lists.get()[view.id]?.jql;
+	if (view.id.includes('~') && previous !== undefined && previous !== view.jql) invalidate(view.id);
 	const at = lists.get()[view.id]?.at ?? 0;
 	// an empty Search has nothing to ask (a board's JQL comes with its configuration)
 	if (!me.get() || (!view.jql && !view.board) || (!force && Date.now() - at < fresh)) return Promise.resolve();
-	let p = inflight.get(view.id);
+	let p = inflight.get(view.id)?.promise;
 	if (!p) {
-		const current = () => inflight.get(view.id) === p;
+		const current = () => inflight.get(view.id)?.promise === p;
 		p = run(view, quiet, current).finally(() => {
 			if (current()) inflight.delete(view.id);
 		});
-		inflight.set(view.id, p);
+		inflight.set(view.id, { promise: p, jql: view.jql });
 	}
 	return p;
 }
