@@ -433,9 +433,10 @@
 	}
 	// Compare stable values. A background sync can replace the view object without changing its meaning.
 	const viewId = $derived(view.id);
-	const selectionScope = $derived(JSON.stringify([view.id, results.jql, mode, grouping]));
+	const selectionScope = $derived(menuPage ? 'menu' : JSON.stringify([view.id, results.jql, mode, grouping]));
 	$effect(() => {
 		void viewId;
+		void menuPage;
 		inboxFilter = { ...defaultInboxFilter };
 		collapsed.clear();
 		editQuery = false;
@@ -695,9 +696,8 @@
 	$effect(() => {
 		if (!$ready) load();
 		else if (!$me) goto('/login', { replace: true });
-		else if (inbox) {
-			sync(INBOX, true).then(fillInbox);
-		}
+		// warm() also restores pinned views and folders on a direct Inbox load.
+		else if (inbox) sync(INBOX, true).then(warm);
 		else {
 			if (rules && view.board) sync(view);
 			sync(results).then(warm);
@@ -1066,7 +1066,11 @@
 			<nav bind:this={rail} class="relative flex shrink-0 flex-col pt-2" style:width={Math.min(splitWidth, splitMax) + 'rem'} aria-label="Issues in this view">
 				<Resizer bind:width={splitWidth} min={12} max={splitMax} initial={18} edge="right" label="Resize issue list" />
 				<button class="flex min-h-11 items-center gap-2 px-4 font-medium hover:bg-hover" onclick={back}>
-					<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
+					{#if view.id === INBOX.id}
+						<ChevronRight class="size-icon-sm rotate-180" /> Back to Inbox
+					{:else}
+						<span class="truncate">{view.name}</span><span class="text-text-muted tabular-nums">{order.length}</span>
+					{/if}
 				</button>
 				<IssueList groups={mode === 'board' || snapshotKeys || foldedGroups ? [{ id: view.id, label: view.name, issues: order }] : groups} show={show.includes('status') ? ['key', 'status'] : ['key']} unread={(i) => unread($seen, i)} selected={key} onselect={(k) => go(view.id, k, true)} onstatus={pickStatus} more={capped && !snapshotKeys} onend={() => more(results)} />
 			</nav>
@@ -1424,7 +1428,7 @@
 
 	<TransitionForm />
 
-	{#if marked.length && !key}
+	{#if marked.length && !key && !menuPage && !inbox}
 		<BulkBar keys={marked} onclear={clearMarks} onprop={bulkProp} onsprint={canMoveSprint ? (el) => pickSprint(el, marked) : undefined} onerror={report} />
 	{/if}
 

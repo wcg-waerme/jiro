@@ -13,7 +13,7 @@
 	import { issues, type Event } from '#lib/modules/issue/model/index.ts';
 	import {
 		canTriage, defaultInboxFilter, inboxDisplay, inboxItems, inboxRows, inboxTriage, INBOX_TYPES, INBOX_WINDOW_MS, markInboxRead, markInboxUnread,
-		setInboxTriage, triageError, triageNow, type InboxFilter, type InboxRow
+		setInboxTriage, triageError, triageNow, type InboxEntry, type InboxFilter, type InboxRow
 	} from '#lib/modules/views/model/index.ts';
 	import { ago } from '#lib/shared/helpers/ui.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
@@ -86,7 +86,7 @@
 		if (filter.unreadOnly) tick().then(() => focusRow(n));
 	}
 
-	let menu = $state<{ owner: HTMLButtonElement; anchor: DOMRect; row: InboxRow } | null>(null);
+	let menu = $state<{ owner: HTMLButtonElement; anchor: DOMRect; row: InboxRow; before: InboxEntry | null } | null>(null);
 	let saving = $state('');
 	const labels = { hour: 'Snooze for 1 hour', tomorrow: 'Snooze until 9 AM tomorrow', week: 'Snooze for 1 week', dismiss: 'Dismiss', restore: 'Restore', unsnooze: 'Unsnooze' };
 	type Action = keyof typeof labels;
@@ -94,17 +94,18 @@
 		['hour', 'tomorrow', 'week', 'dismiss']);
 	async function triage(action: Action) {
 		if (!menu || saving) return;
-		const { row, owner } = menu;
+		const { row, owner, before } = menu;
 		const { key, at } = row.last;
 		const index = rows.findIndex((r) => r.last.key === key);
 		menu = null;
 		saving = key;
 		try {
-			const { dismissedAt, snoozedUntil } = $inboxTriage[key] ?? {};
+			const save = (next: InboxEntry | null) => setInboxTriage(key, next, before);
+			const { dismissedAt, snoozedUntil } = before ?? {};
 			const dismissed = dismissedAt && Date.parse(dismissedAt) >= Date.now() - INBOX_WINDOW_MS ? { dismissedAt } : null;
-			if (action === 'restore') await setInboxTriage(key, snoozedUntil && Date.parse(snoozedUntil) > Date.now() ? { snoozedUntil } : null);
-			else if (action === 'unsnooze') await setInboxTriage(key, dismissed);
-			else if (action === 'dismiss') await setInboxTriage(key, { dismissedAt: new Date(at).toISOString() });
+			if (action === 'restore') await save(snoozedUntil && Date.parse(snoozedUntil) > Date.now() ? { snoozedUntil } : null);
+			else if (action === 'unsnooze') await save(dismissed);
+			else if (action === 'dismiss') await save({ dismissedAt: new Date(at).toISOString() });
 			else {
 				const until = new Date();
 				if (action === 'hour') until.setTime(until.getTime() + 3600000);
@@ -112,7 +113,7 @@
 					until.setDate(until.getDate() + (action === 'week' ? 7 : 1));
 					if (action === 'tomorrow') until.setHours(9, 0, 0, 0);
 				}
-				await setInboxTriage(key, { ...dismissed, snoozedUntil: until.toISOString() });
+				await save({ ...dismissed, snoozedUntil: until.toISOString() });
 			}
 			await tick();
 			if (document.activeElement === document.body || document.activeElement === owner) focusRow(index);
@@ -269,7 +270,7 @@
 					</button>
 					{#if $canTriage}
 						<button class={icon} aria-label="Inbox actions for {last.key}" aria-haspopup="dialog" aria-expanded={menu?.row.last.key === last.key} title="Inbox actions" disabled={!!saving}
-							onclick={(e) => (menu = menu?.owner === e.currentTarget ? null : { owner: e.currentTarget, anchor: e.currentTarget.getBoundingClientRect(), row })}>
+							onclick={(e) => (menu = menu?.owner === e.currentTarget ? null : { owner: e.currentTarget, anchor: e.currentTarget.getBoundingClientRect(), row, before: $inboxTriage[last.key] ?? null })}>
 							<Ellipsis class="size-icon-sm" />
 						</button>
 					{/if}

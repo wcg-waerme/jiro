@@ -171,7 +171,12 @@ test.describe('compact navigation', () => {
 		await install(page);
 		await expect(button(page, 'Quick find')).toBeVisible();
 		const side = page.getByRole('navigation', { name: 'Sidebar' });
+		await row(page, 1).focus();
+		await page.keyboard.press('x');
+		const bulk = page.getByRole('toolbar', { name: 'Selected issues' });
+		await expect(bulk).toContainText('1 selected');
 		await button(page, 'Menu').tap();
+		await expect(bulk).toHaveCount(0);
 		const favorite = side.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Exports' });
 		await expect(favorite).toHaveCSS('user-select', 'none');
 		const rect = (await favorite.boundingBox())!;
@@ -201,6 +206,7 @@ test.describe('compact navigation', () => {
 		await expect(side).toBeVisible();
 		await expect(page).toHaveURL(/\/menu$/);
 		await side.getByRole('button', { name: 'My issues' }).tap();
+		await expect(row(page, 1)).toHaveAttribute('aria-pressed', 'false');
 		await row(page, 1).tap();
 		await expect(button(page, 'Back to list')).toBeVisible();
 		await page.goBack();

@@ -2,8 +2,8 @@ import { atom, onMount } from 'nanostores';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { cloudPreference, currentCloud } from './cloud-preference.ts';
 
-type Entry = { dismissedAt?: string; snoozedUntil?: string };
-type Triage = Record<string, Entry>;
+export type InboxEntry = { dismissedAt?: string; snoozedUntil?: string };
+type Triage = Record<string, InboxEntry>;
 
 export const INBOX_WINDOW_MS = 14 * 86400_000;
 export const inboxTriage = atom<Triage>({});
@@ -39,9 +39,9 @@ function timestamp(text: string) {
 }
 
 // Only drop a dismissal once every event it covers has left Inbox, even for issues missing from this tab.
-function active({ dismissedAt, snoozedUntil }: Entry, now: number) {
+function active({ dismissedAt, snoozedUntil }: InboxEntry, now: number) {
 	if (dismissedAt === undefined && snoozedUntil === undefined) throw invalid();
-	const entry: Entry = {};
+	const entry: InboxEntry = {};
 	if (dismissedAt !== undefined && milliseconds(dismissedAt) >= now - INBOX_WINDOW_MS) entry.dismissedAt = dismissedAt;
 	if (snoozedUntil !== undefined && milliseconds(snoozedUntil) > now) entry.snoozedUntil = snoozedUntil;
 	return entry.dismissedAt || entry.snoozedUntil ? entry : undefined;
@@ -102,7 +102,8 @@ export async function loadTriage() {
 	}
 }
 
-export async function setInboxTriage(key: string, value: Entry | null) {
+// The menu can outlive a refresh. Compare with what was visible when it opened.
+export async function setInboxTriage(key: string, value: InboxEntry | null, before: InboxEntry | null = inboxTriage.get()[key] ?? null) {
 	const account = me.get();
 	if (!account || !canTriage.get()) throw new Error('Jira preferences are unavailable.');
 	if (writing) throw new Error('Wait for the current Inbox change to save.');
@@ -110,10 +111,9 @@ export async function setInboxTriage(key: string, value: Entry | null) {
 	writing = true;
 	try {
 		if (!issueKey.test(key)) throw invalid();
-		const before = inboxTriage.get()[key];
 		const saved = await preference.change(account, (entries) => {
 			const now = Date.now();
-			const previous = before && active(before, now);
+			const previous = before ? active(before, now) : undefined;
 			const current = entries[key];
 			if (previous?.dismissedAt !== current?.dismissedAt || previous?.snoozedUntil !== current?.snoozedUntil) {
 				inboxTriage.set(entries);

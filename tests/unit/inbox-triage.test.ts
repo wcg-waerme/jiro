@@ -73,6 +73,16 @@ test('re-reading Jira preserves other issues, prunes expired fields and refuses 
 	expect(inboxTriage.get()).toEqual({ 'A-2': { snoozedUntil } });
 });
 
+test('a refresh while an action menu is open cannot silently replace a newer snooze', async () => {
+	await loadTriage();
+	const before = inboxTriage.get()['A-1'] ?? null;
+	remote = `A-1~${until}`;
+	await loadTriage();
+	await expect(setInboxTriage('A-1', { dismissedAt }, before)).rejects.toThrow('changed elsewhere');
+	expect(calls.some((r) => r.method === 'PUT')).toBe(false);
+	expect(inboxTriage.get()['A-1']).toEqual({ snoozedUntil });
+});
+
 test('overflow leaves all 255 characters intact until an item is restored', async () => {
 	const full = Array.from({ length: 16 }, (_, i) => `ABC-${10 + i}:${dismissed}`).join(',');
 	expect(full).toHaveLength(255);

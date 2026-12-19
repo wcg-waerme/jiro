@@ -91,7 +91,9 @@ test('Inbox snooze and dismiss survive a reload, support restore and retain fail
 	await act('Snooze for 1 hour');
 	await expect(row).toHaveCount(0);
 	await expect(bell.getByTitle('2 unread')).toHaveCount(0);
+	jira.favoritePreferences.set('demo.atlassian.net', '[[""],["Today","p-DEMO"]]');
 	await page.reload();
+	await expect(page.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Today' })).toBeVisible();
 	await filter.selectOption('Snoozed');
 	await expect(row).toContainText('Snoozed until');
 	await act('Unsnooze');
