@@ -34,14 +34,14 @@
 	let el = $state<HTMLElement>();
 	const phone = matchMedia('(max-width: 767px)').matches;
 	let open = $state(true);
-	/** Closes it: the sheet slides out first. */
+	/** Close the native dialog before notifying the owner. */
 	export const close = () => (phone ? (open = false) : onclose());
 
 	$effect(() => (phone ? undefined : dismissOn(() => [el, owner], onclose, onanchorscroll)));
 </script>
 
 {#if phone}
-	<Sheet navigation={owner?.hasAttribute('data-side-trigger')} {open} {label} header={head} {onclose}>{@render children()}</Sheet>
+	<Sheet navigation={owner?.hasAttribute('data-side-trigger') || !!owner?.closest('[data-side-menu], #inbox')} {open} {label} header={head} {onclose}>{@render children()}</Sheet>
 {:else}
 	<Popup {anchor} data-side-popup={owner?.hasAttribute('data-side-trigger') || undefined} bind:el class="z-40 flex flex-col rounded-lg border bg-card text-text shadow-xl {cls}" role="dialog" aria-label={label}>
 		{@render head?.()}

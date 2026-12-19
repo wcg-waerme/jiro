@@ -5,7 +5,7 @@ import * as db from '#lib/shared/db/db.ts';
 import { and, splitQuery, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import { fail, me, offline, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
-import { issues, open, seen, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
+import { issues, look, open, seen, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
 import { eventsOf, type Event } from '#lib/modules/issue/model/events.ts';
 import { flush, send } from '#lib/modules/issue/model/queue.model.ts';
 import { linked, mrFields, mrsIn, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
@@ -13,6 +13,9 @@ import { chosenFacets, chosenPeople, displays, setDisplay, withFilter } from './
 import { findReleases, RELEASES, releases } from './releases.model.ts';
 import { boardSprints, forgetSprints } from './sprints.model.ts';
 import { favoriteGroups, loadFavorites, moveFavorite } from './favorites.model.ts';
+import { defaultInboxDisplay, inboxFolder, inboxType, type InboxItem } from './inbox.ts';
+import { INBOX_WINDOW_MS, inboxTriage, triageNow } from './inbox-triage.model.ts';
+export * from './inbox.ts';
 
 export const BUILTIN: View[] = [
 	{ id: 'mine', name: 'My issues', jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },
@@ -393,19 +396,51 @@ export const loadCatalog = () =>
 		}));
 
 /** Inbox's events, newest first: others' comments and changes on its issues, as far as they were fetched. */
-export const inbox = computed([issues, lists, me, pipelineEvents], (all, l, m, pipelines) => {
+export const inbox = computed([issues, lists, me, pipelineEvents, triageNow], (all, l, m, pipelines, now) => {
 	if (!m) return [];
-	const since = new Date(Date.now() - 14 * 86400_000).toISOString();
+	const since = now - INBOX_WINDOW_MS;
 	return [...listed(all, l, INBOX.id).flatMap((i) => eventsOf(i, m.user)), ...pipelines]
-		.filter((e) => e.at >= since)
-		.sort((a, b) => b.at.localeCompare(a.at));
+		.filter((e) => Date.parse(e.at) >= since)
+		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 });
 /** When Inbox first ran on this site (ms): what came before is read, so it doesn't open on a hundred old lines. */
 export const inboxSince = atom(0);
-/** Not read: after Inbox's start and the last time its issue was looked at. */
-export const fresh = (s: Record<string, string>, e: Event) => Date.parse(e.at) > Math.max(inboxSince.get(), s[e.key] ? Date.parse(s[e.key]) : 0);
-/** Inbox's unread events. */
-export const unreadInbox = computed([inbox, seen, inboxSince], (events, s) => events.filter((e) => fresh(s, e)));
+export const inboxDisplay = atom(defaultInboxDisplay);
+// A manual unread and a pipeline that finished after Jira's updated timestamp belong to this session.
+// Neither should put an invented update time in the issue's per-site read history.
+const marks = atom<Record<string, { unread?: string; readThrough?: number }>>({});
+export function markInboxUnread(e: Event) {
+	const old = marks.get();
+	marks.set({ ...old, [e.key]: { ...old[e.key], unread: e.id } });
+}
+export function markInboxRead(key: string) {
+	const issue = issues.get()[key];
+	if (issue) look(issue);
+	const latest = inbox.get().find((e) => e.key === key);
+	const at = latest && Date.parse(latest.at);
+	const readThrough = at && (!issue || at > Date.parse(issue.updated)) ? at : undefined;
+	const old = marks.get();
+	if (!old[key]?.unread && old[key]?.readThrough === readThrough) return;
+	const next = { ...old };
+	if (readThrough) next[key] = { readThrough };
+	else delete next[key];
+	marks.set(next);
+}
+/** Called only when the issue detail is actually in view, never while warming the Inbox. */
+export function lookInboxIssue(issue: Issue) {
+	markInboxRead(issue.key);
+}
+export const fresh = (s: Record<string, string>, e: Event) => {
+	const mark = marks.get()[e.key];
+	return mark?.unread === e.id || Date.parse(e.at) > Math.max(inboxSince.get(), mark?.readThrough ?? 0, s[e.key] ? Date.parse(s[e.key]) : 0);
+};
+export const inboxItems = computed([inbox, seen, inboxSince, marks, inboxTriage, triageNow], (events, s, _since, _marks, triage, now): InboxItem[] =>
+	events.map((event) => ({ event, unread: fresh(s, event), folder: inboxFolder(event, triage[event.key], now) })));
+/** Badge scope is independent of search and display filters. */
+export const unreadInbox = computed([inboxItems, inboxDisplay], (items, display) => items
+	.filter(({ event, folder, unread }) => unread && folder === 'Inbox' &&
+		(!display.priority || !display.priorityBadge || display.include.includes(inboxType(event))))
+	.map(({ event }) => event));
 
 /**
  * A system notification of each new mention or failed pipeline while Jiro's tab is in the background, once the user
@@ -414,13 +449,15 @@ export const unreadInbox = computed([inbox, seen, inboxSince], (events, s) => ev
 export function notifyInbox(onclick: (key: string) => void) {
 	const start = Date.now();
 	const told = new Set<string>();
-	return unreadInbox.subscribe((events) => {
+	// Record arrivals even while hidden. Restoring, unsnoozing or changing the badge must not replay them.
+	return inbox.subscribe((events) => {
 		for (const e of events) {
+			if ((e.kind !== 'mention' && e.kind !== 'failed') || Date.parse(e.at) < start) continue;
 			const id = `${e.key}/${e.id}`;
 			if (told.has(id)) continue;
 			told.add(id);
-			const worth = (e.kind === 'mention' || e.kind === 'failed') && Date.parse(e.at) >= start;
-			if (!worth || !document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') continue;
+			if (!fresh(seen.get(), e) || inboxFolder(e, inboxTriage.get()[e.key], triageNow.get()) !== 'Inbox') continue;
+			if (!document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') continue;
 			const n = new Notification(`${e.key} ${issues.get()[e.key]?.summary ?? ''}`, { body: e.kind === 'mention' ? `${e.who?.name ?? 'Someone'}: ${e.text}` : e.text, tag: id });
 			n.onclick = () => {
 				focus();

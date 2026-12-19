@@ -66,7 +66,10 @@ test('subgroups keep sprint membership intact and nesting never moves a card to 
 	const [current, planned, backlog] = group(issues, 'sprint', 'jira', [active, future], { subgroup: 'team', hierarchy: true });
 	expect(keys(current.issues)).toEqual(['A-3', 'A-1', 'A-2']);
 	expect(current.depth?.get('A-2')).toBe(0);
-	expect([...current.heads!]).toEqual([['A-3', { label: 'A', count: 2 }], ['A-2', { label: 'B', count: 1 }]]);
+	expect([...current.heads!]).toEqual([
+		['A-3', { label: 'A', count: 2, icon: { kind: 'team', name: 'A' } }],
+		['A-2', { label: 'B', count: 1, icon: { kind: 'team', name: 'B' } }]
+	]);
 	expect(planned.sprint).toEqual(future);
 	expect(planned.issues).toEqual([]);
 	expect(keys(backlog.issues)).toEqual(['A-4']);

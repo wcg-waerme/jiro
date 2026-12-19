@@ -4,34 +4,25 @@
 	import Clock from '@lucide/svelte/icons/clock';
 	import Search from '@lucide/svelte/icons/search';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
-	import { fillInbox, INBOX, sync, unreadInbox } from '#lib/modules/views/model/index.ts';
-	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
-	import { Sheet } from '#lib/shared/components/sheet/index.ts';
+	import { unreadInbox } from '#lib/modules/views/model/index.ts';
 
-	// a phone's way around, as Linear's iOS tab bar: the views used every day, Inbox in a sheet, New issue apart.
-	// The rest (filters, boards, projects) stays in the menu
-	let { current, onpick, onissue, onnew }: { current: string; onpick: (id: string) => void; /** An issue picked in Inbox. */ onissue: (key: string) => void; onnew: () => void } = $props();
+	let { current, onpick, onnew }: { current: string; onpick: (id: string) => void; onnew: () => void } = $props();
 
-	let inbox = $state(false);
-	function openInbox() {
-		inbox = true;
-		sync(INBOX, true).then(fillInbox);
-	}
 	const TABS = [
 		{ id: 'inbox', label: 'Inbox', icon: Inbox },
 		{ id: 'mine', label: 'My issues', icon: CircleUser },
 		{ id: 'recent', label: 'Recently updated', icon: Clock },
 		{ id: 'search', label: 'Search', icon: Search }
 	];
-	const pick = (i: number) => (i ? onpick(TABS[i].id) : openInbox());
+	const pick = (i: number) => onpick(TABS[i].id);
 	const tab = 'relative grid h-full flex-1 place-items-center rounded-full';
 
 	// The thumb, as fmc's dock: a lit copy of the row (.lit) clipped to one cell, the clip sliding on the spring. A finger
-	// drags it along the bar. Inbox is a sheet, not a page: dropped there, the thumb springs back
+	// drags it along the bar.
 	let bar = $state<HTMLElement>();
 	/** A drag in progress: the thumb as a fractional tab index. */
 	let dragAt = $state<number | null>(null);
-	const activeAt = $derived(TABS.findIndex((t, i) => i && t.id === current));
+	const activeAt = $derived(TABS.findIndex((t) => t.id === current));
 	const thumbAt = $derived(dragAt ?? activeAt);
 
 	let start: { position: number; vertical: boolean; id: number } | null = null;
@@ -92,10 +83,6 @@
 	</div>
 	<button class="glass grid size-[calc(var(--h-control)+1rem)] shrink-0 place-items-center rounded-full text-text" aria-label="New issue" onclick={onnew}><SquarePen class="size-icon" /></button>
 </nav>
-
-<Sheet open={inbox} onclose={() => (inbox = false)}>
-	<InboxList selected={null} onselect={(k) => ((inbox = false), onissue(k))} />
-</Sheet>
 
 <style>
 	/* --i is the cell (fractional under a finger), --n how many: moving the clip is the whole animation, the lit icons

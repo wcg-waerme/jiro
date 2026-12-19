@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+	import Search from '@lucide/svelte/icons/search';
 	import Command from '@lucide/svelte/icons/command';
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
 	import { boards, filters, findFilters, openFilter, projects, releases, views } from '#lib/modules/views/model/index.ts';
@@ -11,7 +12,7 @@
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 
-	let { actions, recent = [], onissue, onview, onclose }: { actions: Action[]; /** Keys opened lately, the latest first: what an empty query offers first. */ recent?: string[]; onissue: (key: string) => void; onview: (id: string) => void; onclose: () => void } = $props();
+	let { actions, recent = [], onissue, onview, onsearch, onclose }: { actions: Action[]; /** Keys opened lately, the latest first: what an empty query offers first. */ recent?: string[]; onissue: (key: string) => void; onview: (id: string) => void; onsearch: (query: string) => void; onclose: () => void } = $props();
 
 	type Entry = { section: string; id: string; label: string; hint?: string; issue?: Issue; run: () => void };
 
@@ -96,13 +97,19 @@
 		e.run();
 	}
 
+	function fullSearch() {
+		onclose();
+		onsearch(query.trim());
+	}
+
 	function keydown(e: KeyboardEvent) {
 		if (e.isComposing) return;
 		if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'n' || e.key === 'p'))) {
 			const by = e.key === 'ArrowDown' || e.key === 'n' ? 1 : -1;
 			highlighted = entries[(active + by + entries.length) % Math.max(1, entries.length)]?.id ?? '';
 			dialog?.querySelector(`[data-entry="${active}"]`)?.scrollIntoView({ block: 'nearest' });
-		} else if (e.key === 'Enter') pick(entries[active]);
+		} else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) fullSearch();
+		else if (e.key === 'Enter') pick(entries[active]);
 		else return;
 		e.preventDefault();
 	}
@@ -112,7 +119,8 @@
 <dialog
 	bind:this={dialog}
 	aria-label="Quick find"
-	class="m-auto mt-[12vh] max-h-[min(32rem,76vh)] max-md:mt-[calc(var(--safe-area-top)+0.5rem)] max-md:max-h-[45vh] w-160 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-card p-0 open:flex text-text shadow-2xl backdrop:bg-black/30"
+	style="inset-inline: var(--safe-area-left) var(--action-inset-right); max-width: calc(100vw - var(--safe-area-left) - var(--action-inset-right) - 2rem)"
+	class="mx-auto mt-[12vh] max-h-[min(32rem,76vh)] max-md:mt-[var(--action-inset-top)] max-md:max-h-[45vh] w-160 flex-col overflow-hidden rounded-xl border bg-card p-0 open:flex text-text shadow-2xl backdrop:bg-black/30"
 	onclose={onclose}
 	onclick={(e) => e.target === dialog && dialog?.close()}
 >
@@ -128,7 +136,7 @@
 				<div class="px-2 pt-2 pb-1 text-tiny font-medium text-text-faint">{e.section}</div>
 			{/if}
 			<button
-				class="flex h-9 shrink-0 items-center gap-2.5 rounded-inner px-2 text-left max-md:h-11 {n === active ? 'bg-hover' : ''}"
+				class="flex h-9 min-w-0 shrink-0 items-center gap-2.5 rounded-inner px-2 text-left max-md:h-11 {n === active ? 'bg-hover' : ''}"
 				role="option"
 				aria-selected={n === active}
 				tabindex="-1"
@@ -148,4 +156,9 @@
 			<p class="px-2 py-3 text-text-faint">{query.trim().length >= 2 && remote.q !== query.trim() ? 'Searching Jira…' : 'No results'}</p>
 		{/each}
 	</div>
+	<button class="flex min-h-11 shrink-0 items-center gap-2 border-t px-4 text-left text-text-muted hover:bg-hover hover:text-text" aria-label="Search Jira" onclick={fullSearch}>
+		<Search class="size-icon-sm shrink-0" />
+		<span class="min-w-0 flex-1 truncate">Search Jira{query.trim() ? ` for “` + query.trim() + `”` : ''}</span>
+		<kbd class="font-sans text-tiny text-text-faint pointer-coarse:hidden">⌘↵</kbd>
+	</button>
 </dialog>

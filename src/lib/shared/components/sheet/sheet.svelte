@@ -1,6 +1,6 @@
 <!--
   A bottom sheet, from fmc_frontend: a modal <dialog> whose panel rides a snap scroller, so a swipe down closes it as
-  in iOS, Esc and a tap outside slide it out, and it sits on the keyboard's top edge. For the phone; a wider screen
+  in iOS, Esc and a tap outside dismiss it, and it sits on the keyboard's top edge. For the phone; a wider screen
   shows the same content in a popover of its own.
 -->
 <script lang="ts">
@@ -19,7 +19,7 @@
 		children?: Snippet;
 	}
 	const { open = false, onclose, label, header, children, navigation = false }: Props = $props();
-	const actions = getContext<Snippet | undefined>('sheet-actions');
+	const actions = getContext<Snippet<[dismiss?: () => void]> | undefined>('sheet-actions');
 
 	let el = $state<HTMLDialogElement>();
 	let scroller = $state<HTMLDivElement>();
@@ -79,7 +79,12 @@
 	// Re-armed whenever focus leaves for nothing (the keyboard's Done).
 	let focusArmed = true;
 
+	// Read native movement, not the finger alone. A scroll inside a long picker must
+	// reach its top and actually pull the outer sheet before it can dismiss it.
+	let pull: { y: number; top: number } | null = null;
 	function ontouchstart(e: TouchEvent) {
+		pull = e.touches.length === 1 && scroller?.contains(e.target as Node)
+			? { y: e.touches[0].clientY, top: scroller.scrollTop } : null;
 		if (!focusArmed || !panel?.contains(e.target as Node)) return;
 		focusArmed = false;
 		panel.focus({ preventScroll: true });
@@ -88,6 +93,18 @@
 	// a tap on the field that still has focus with the keyboard down: iOS would scroll to reveal it again, so hand
 	// focus to the panel first and let focusout redo it
 	function ontouchend(e: TouchEvent) {
+		const start = pull;
+		pull = null;
+		if (start && panel && scroller && !e.touches.length) {
+			const threshold = Math.min(panel.offsetHeight * .45, 80);
+			if (e.changedTouches[0].clientY - start.y >= threshold && start.top - scroller.scrollTop >= threshold) {
+				// A full-screen snap can still be coasting after a short panel is gone.
+				// Release the native modal now so that the next tap reaches the page.
+				if (e.cancelable) e.preventDefault();
+				el?.close();
+				return;
+			}
+		}
 		if (e.target === document.activeElement && typable(e.target) && !keyboard()) panel?.focus({ preventScroll: true });
 	}
 
@@ -128,16 +145,14 @@
 	}
 
 	function dismiss() {
-		// already at the top: a smooth scroll to 0 fires no scroll event, so onscroll would never close the dialog
-		if (armed && scroller && scroller.scrollTop > 0) scroller.scrollTo({ top: 0, behavior: 'smooth' });
-		else el?.close();
+		el?.close();
 	}
 
 	function onscroll() {
 		if (!scroller || !dock) return;
 		const max = dock.offsetHeight;
 		travel = max > 0 ? Math.min(Math.max(scroller.scrollTop / max, 0), 1) : 0;
-		if (armed && scroller.scrollTop <= 0) el?.close();
+		if (armed && panel && (scroller.scrollTop <= 0 || max - scroller.scrollTop >= panel.offsetHeight + kb)) el?.close();
 	}
 
 	onMount(() => el?.blur());
@@ -161,11 +176,12 @@
 		onclose?.();
 	}}
 	oncancel={(e) => {
-		e.preventDefault(); /* let Esc slide it out too */
+		e.preventDefault();
 		dismiss();
 	}}
 	{ontouchstart}
 	{ontouchend}
+	ontouchcancel={() => (pull = null)}
 	{onfocusout}
 	{onfocusin}
 >
@@ -186,7 +202,7 @@
 	</div>
 	<!-- last, so it is the topmost fixed box at the top edge: that is the one Safari reads -->
 	<div class="edge" aria-hidden="true"></div>
-	{#if navigation && actions && open}{@render actions()}{/if}
+	{#if navigation && actions && open}{@render actions(dismiss)}{/if}
 </dialog>
 
 <style>
@@ -321,6 +337,9 @@
 	}
 	.head {
 		flex: none;
+		-webkit-user-select: none;
+		user-select: none;
+		-webkit-touch-callout: none;
 		padding: 0.5rem 1rem 0.75rem;
 	}
 	.body {

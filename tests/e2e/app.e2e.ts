@@ -775,7 +775,7 @@ test('rows show the pipelines of MRs in a field an opened issue had one in, with
 	await expect(row(page, 'DEMO-3').locator('[data-pipeline="failed"]')).toBeVisible();
 });
 
-test('Inbox: a popover by Search; what came before its first run is read, what others do after is unread until the issue is opened', async ({ page }) => {
+test('Inbox: what came before its first run is read, what others do after is unread until the issue is opened', async ({ page }) => {
 	// the fake's events are of early December, and Inbox shows two weeks: its clock stays there
 	await page.clock.setFixedTime(new Date('2026-12-05T12:00:00Z'));
 	const jira = await fakeJira(page);
@@ -787,6 +787,7 @@ test('Inbox: a popover by Search; what came before its first run is read, what o
 	await expect(page.locator('#inbox [data-key="DEMO-3"]')).toContainText(/Ann Lee moved it\s+Backlog → Open/);
 	await expect(page.locator('#inbox').getByRole('button', { name: /^Mark .* read$/ })).toHaveCount(0);
 	await page.keyboard.press('Escape');
+	await expect(page.locator('#inbox')).toHaveCount(0);
 
 	annComments(jira, 'DEMO-2', 'Ship it');
 	await bell.click();

@@ -7,7 +7,7 @@
 	import type { Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
 	import type { Cat, Issue } from '#lib/shared/jira/api.ts';
 	import { kept, rem } from '#lib/shared/helpers/ui.ts';
-	import { IssueBranch, IssueContext, IssueMark, SubgroupHeading } from '#lib/modules/issue/components/issue-list/index.ts';
+	import { GroupIcon, IssueBranch, IssueContext, IssueMark, SubgroupHeading } from '#lib/modules/issue/components/issue-list/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
@@ -152,8 +152,8 @@
 						<!-- opaque too: the months' lines pass under it -->
 						<span class="sticky left-0 z-[1] flex h-full shrink-0 items-center gap-2 pl-2.5 {BAND} {SIDE}">
 							<ChevronRight class="size-3.5 text-text-faint transition {folded(g) ? '' : 'rotate-90'}" />
-							{#if g.cat}<StatusIcon cat={g.cat} />{/if}
-							<span class="truncate font-medium">{g.label}</span>
+							<GroupIcon icon={g.icon} />
+							<span class="truncate font-medium" title={g.label}>{g.label}</span>
 							<span class="text-text-faint tabular-nums">{g.issues.length}</span>
 						</span>
 					</button>

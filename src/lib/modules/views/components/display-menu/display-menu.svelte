@@ -106,18 +106,19 @@
 					</select>
 				</label>
 			{/if}
-			<span class="sr-only" id="nesting-hint">{hint}</span>
-			<label class="{row} min-h-control pointer-coarse:min-h-11" data-tip={hint}>
-				Nest child issues
-				<input class="size-icon accent-accent" type="checkbox" aria-describedby="nesting-hint" checked={!!display.hierarchy} onchange={(e) => setDisplay(view, { hierarchy: e.currentTarget.checked })} />
-			</label>
-			{#if display.hierarchy}
-				<label class="{row} min-h-control pl-3 pointer-coarse:min-h-11">
-					Show issues outside filters
-					<input class="size-icon accent-accent" type="checkbox" aria-describedby="outside-hint" checked={!!display.outside} onchange={(e) => setDisplay(view, { outside: e.currentTarget.checked })} />
+			<div class="flex flex-col">
+				<span class="sr-only" id="nesting-hint">{hint}</span>
+				<label class="{row} min-h-control pointer-coarse:min-h-11" data-tip={hint}>
+					Nest child issues
+					<input class="size-icon accent-accent" type="checkbox" aria-describedby="nesting-hint" checked={!!display.hierarchy} onchange={(e) => setDisplay(view, { hierarchy: e.currentTarget.checked })} />
 				</label>
-				<p id="outside-hint" class="pl-3 text-small text-text-muted">Show known parents and children as read-only context. Only matches count.</p>
-			{/if}
+				{#if display.hierarchy}
+					<label class="{row} min-h-control pl-5 pointer-coarse:min-h-11">
+						Show issues outside filters
+						<input class="size-icon accent-accent" type="checkbox" checked={!!display.outside} onchange={(e) => setDisplay(view, { outside: e.currentTarget.checked })} />
+					</label>
+				{/if}
+			</div>
 		</div>
 	{/if}
 	{#if mode !== 'insights'}
