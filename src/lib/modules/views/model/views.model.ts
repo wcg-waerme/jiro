@@ -799,16 +799,13 @@ let discovered = 0;
 // Keep board sync scoped to active spaces, previously opened boards and favorites.
 // A star or a personal pin can be outside the first page or even outside those spaces.
 async function discoverBoards(account: Me, scanSpaces: boolean) {
-	const known = new Map(boards.get().map((b) => [b.id, b]));
-	const found = new Map<string, View>();
+	const known = new Set(boards.get().map((b) => b.id));
+	const found = new Map<string, JiraBoard>();
 	const pins = favoriteIds.get();
 	function add(b: JiraBoard) {
 		const id = 'b-' + b.id;
-		const old = found.get(id) ?? known.get(id);
-		found.set(id, {
-			id, name: b.name, jql: old?.jql ?? '', avatar: b.location?.avatarURI ?? old?.avatar,
-			board: { ...old?.board, id: b.id, type: b.type, favourite: b.favourite ?? old?.board?.favourite }
-		});
+		const previous = found.get(id);
+		found.set(id, { ...previous, ...b, favourite: b.favourite ?? previous?.favourite });
 	}
 
 	const keys = projects.get().slice(0, 10).map((p) => p.id.slice(2));
@@ -838,22 +835,31 @@ async function discoverBoards(account: Me, scanSpaces: boolean) {
 		} catch (e) {
 			// A site can deny the directory while still listing boards by space.
 			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
-			if (!scanSpaces) return;
 		}
 	}
-	// A recently created board can take time to appear. Check access before keeping it.
-	for (const b of boards.get()) {
+	// Pins can be absent from the directory even if the board is accessible by id.
+	for (const id of new Set([...known, ...pins])) {
 		if (!sameSession(account)) return;
-		if (!b.board || found.has(b.id)) continue;
+		if (!id.startsWith('b-') || found.has(id)) continue;
 		try {
-			const live = await api('GET', 'agile/1.0/board/' + b.board.id);
-			if (live.id === b.board.id) add({ ...b.board, name: b.name, ...live });
+			const live = await api<JiraBoard>('GET', 'agile/1.0/board/' + id.slice(2));
+			if ('b-' + live.id === id) add(live);
 		} catch (e) {
 			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
 		}
 	}
 	if (!sameSession(account)) return;
-	boards.set([...found.values()].sort((a, b) => Number(!!b.board!.favourite) - Number(!!a.board!.favourite) || a.name.localeCompare(b.name)));
+	// Directory results own names and stars. Keep configurations and new boards that arrived while polling.
+	const current = new Map(boards.get().map((b) => [b.id, b]));
+	for (const id of known) if (!found.has(id)) current.delete(id);
+	for (const [id, b] of found) {
+		const old = current.get(id);
+		current.set(id, {
+			id, name: b.name, jql: old?.jql ?? '', avatar: b.location?.avatarURI ?? old?.avatar,
+			board: { ...old?.board, id: b.id, type: b.type, favourite: b.favourite ?? old?.board?.favourite }
+		});
+	}
+	boards.set([...current.values()].sort((a, b) => Number(!!b.board!.favourite) - Number(!!a.board!.favourite) || a.name.localeCompare(b.name)));
 	db.set('boards', boards.get());
 }
 
@@ -902,7 +908,8 @@ async function resolveBoard(view: View): Promise<View> {
 	if (c.subQuery?.query) jql = and(jql, c.subQuery.query);
 	if (view.board!.type === 'scrum') jql = and(jql, 'sprint in openSprints() OR statusCategory != Done');
 	const columns = c.columnConfig.columns.filter((col: any) => col.statuses.length).map((col: any) => ({ name: col.name, statuses: col.statuses.map((s: any) => String(s.id)) }));
-	const resolved = { ...view, jql, board: { ...view.board!, columns, resolved: Date.now() } };
+	const current = boards.get().find((b) => b.id === view.id) ?? view;
+	const resolved = { ...current, jql, board: { ...current.board!, columns, resolved: Date.now() } };
 	boards.set(boards.get().map((b) => (b.id === view.id ? resolved : b)));
 	db.set('boards', boards.get());
 	return resolved;

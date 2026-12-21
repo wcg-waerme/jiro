@@ -325,3 +325,45 @@ test('Favorites: a fresh device reads Jira space and board stars beyond active s
 	await expect(pin('On call')).toBeEnabled();
 	expect(jira.writes.map((w) => w.path)).toEqual(Array(3).fill('api/3/mypreferences'));
 });
+
+test('Favorites: a board pin works without directory access and loses its name when access is revoked', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.favoritePreferences.set('demo.atlassian.net', '[["","b-7"]]');
+	let allowed = true;
+	await page.route('**/agile/1.0/board?*', (route) => route.fulfill({ status: 403, json: {} }));
+	await page.route('**/agile/1.0/board/7', (route) => route.fulfill(allowed ?
+		{ json: { id: 7, name: 'Field work', type: 'scrum' } } : { status: 404, json: {} }));
+	await signIn(page);
+	const favorites = page.getByRole('region', { name: 'Favorites' });
+	await expect(favorites.getByRole('button', { name: 'Field work' })).toBeEnabled();
+	allowed = false;
+	await page.getByRole('button', { name: 'Sync', exact: true }).click();
+	await expect(favorites.getByRole('button', { name: 'Board 7' })).toBeDisabled();
+	await expect(page.getByRole('navigation', { name: 'Sidebar' })).not.toContainText('Field work');
+	expect(jira.writes).toEqual([]);
+});
+
+test('Favorites: slow board configuration keeps the star and name from a concurrent Sync', async ({ page }) => {
+	await fakeJira(page);
+	let starred = false;
+	await page.route('**/agile/1.0/board?*', (route) => route.fulfill({ json: {
+		values: [{ id: 7, name: starred ? 'Renamed' : 'Original', type: 'scrum', favourite: starred }], isLast: true
+	} }));
+	const config = Promise.withResolvers<void>();
+	const started = page.waitForRequest('**/board/7/configuration');
+	await page.route('**/board/7/configuration', async (route) => {
+		await config.promise;
+		await route.fallback();
+	});
+	await signIn(page);
+	await started;
+	starred = true;
+	await page.getByRole('button', { name: 'Sync', exact: true }).click();
+	const board = page.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Renamed' });
+	await expect(board).toBeVisible();
+	const resolved = page.waitForRequest('**/board/7/sprint?*');
+	config.resolve();
+	await resolved;
+	await board.click();
+	await expect(page.getByRole('heading', { name: 'Renamed' })).toBeVisible();
+});
