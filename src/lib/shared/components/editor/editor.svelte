@@ -200,9 +200,19 @@
 	$effect(() => {
 		const e = editor;
 		const next = content;
-		if (!e || e.isFocused || untrack(() => choosing || uploading || formatting?.editing()) || JSON.stringify(e.getJSON()) !== baseline) return;
-		e.commands.setContent(next, { emitUpdate: false });
-		baseline = JSON.stringify(e.getJSON());
+		if (!e || untrack(() => choosing || uploading || formatting?.editing()) || JSON.stringify(e.getJSON()) !== baseline) return;
+		const before = baseline;
+		function refresh() {
+			if (!e || e.isDestroyed || e.isFocused || choosing || uploading || formatting?.editing() ||
+				baseline !== before || JSON.stringify(e.getJSON()) !== before) return;
+			e.commands.setContent(next, { emitUpdate: false });
+			baseline = JSON.stringify(e.getJSON());
+		}
+		if (!e.isFocused) return untrack(refresh);
+		// A media lookup can finish while the description has focus. Recheck on blur,
+		// but never replace edits typed since the lookup or a newer server revision.
+		e.on('blur', refresh);
+		return () => { e.off('blur', refresh); };
 	});
 
 	onDestroy(() => {

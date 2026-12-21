@@ -35,15 +35,21 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		// Serve the file directly from the signed-in Jira site. ADF lookup alone
 		// requests a redirect, and never makes a request to the signed destination.
 		const asked = new URL(`${s.site}/rest/${params.path}${url.search}`);
-		if (file) asked.searchParams.set('redirect', media ? 'true' : 'false');
+		if (file) {
+			asked.searchParams.delete('jiro-retry');
+			asked.searchParams.set('redirect', media ? 'true' : 'false');
+			if (file[1] === 'thumbnail') asked.searchParams.set('fallbackToDefault', 'false');
+		}
 		const { res } = await reach(asked.href, {
 			method: request.method,
 			redirect: media ? 'manual' : 'follow',
 			headers: {
 				Authorization: authorization(s),
-				Accept: request.headers.get('Accept') ?? 'application/json',
-				// a video seeks by ranges
-				...(request.headers.has('Range') ? { Range: request.headers.get('Range')! } : {}),
+				Accept: file ? '*/*' : request.headers.get('Accept') ?? 'application/json',
+				...(file ? { 'Accept-Encoding': 'identity' } : {}),
+				// The one-byte range identifies the internal probe. Upstream it can elicit a
+				// partial file without a Location header. Preserve ranges for actual media seeks.
+				...(!media && request.headers.has('Range') ? { Range: request.headers.get('Range')! } : {}),
 				...(body?.byteLength ? { 'Content-Type': request.headers.get('Content-Type') ?? 'application/json' } : {}),
 				// JSM's temporary file endpoint requires explicit opt-in on some sites.
 				...(/^servicedeskapi\/servicedesk\/\d+\/attachTemporaryFile$/.test(params.path) && request.method === 'POST'
@@ -64,11 +70,13 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		const headers = new Headers({
 			'Content-Type': type,
 			// Jira preferences are account data even when returned as plain text.
-			'Cache-Control': res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
+			'Cache-Control': !file && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
 			// an attachment opens under Jiro's address: an HTML or SVG one must run nothing here
 			...inert(type)
 		});
 		for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges', 'Retry-After']) if (res.headers.has(h)) headers.set(h, res.headers.get(h)!);
+		// Node fetch decompresses a response but retains its original wire length.
+		if (res.headers.has('Content-Encoding')) headers.delete('Content-Length');
 		if (file) headers.set('Vary', 'X-Jiro-Media-Id');
 		return new Response(res.body, { status: res.status, headers });
 	} catch {

@@ -92,7 +92,7 @@
 		void $zoom;
 		if (scroller) untrack(toToday);
 	});
-	// ponytail: every dated row renders (content-visibility skips the unseen ones' layout); the list's row budget if a
+	// ponytail: every dated row renders; the list's row budget if a
 	// view with thousands of dated issues opens slowly
 </script>
 
@@ -173,7 +173,8 @@
 								{@const parent = branch && g.parents?.has(i.key)}
 								<div class={parent ? 'flex' : 'contents'}>
 									{#if parent}{@render branch?.(i.key)}{/if}
-									<button class="group/row flex {stacked ? 'h-12' : 'h-9'} w-full select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] text-left [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} data-depth={depth} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
+									<!-- Keep the sticky column below its sibling disclosure button, even after horizontal scrolling. -->
+									<button class="group/row isolate flex {stacked ? 'h-12' : 'h-9'} w-full select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] text-left max-md:h-12 scroll-mt-12 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'}" data-key={i.key} data-depth={depth} aria-current={selected === i.key ? 'true' : undefined} aria-pressed={checked.has(i.key)} aria-keyshortcuts="X" onclick={(e) => click(e, i)}>
 										<!-- opaque, so the bars scroll under it; its tint inside -->
 										<span class="sticky left-0 z-[1] shrink-0 border-r bg-surface {SIDE}">
 											<span class="flex h-full items-center gap-2 pr-3 pl-4 max-md:gap-1 max-md:px-2 {gutter ? '!pl-9' : ''} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : ''}">

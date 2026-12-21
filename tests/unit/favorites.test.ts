@@ -15,7 +15,7 @@ test('favorites reject invalid, duplicate, oversized and unsafe preferences befo
 	const groups = changedFolder(emptyGroups(), null, 'Today');
 	expect(() => changedFolder(groups, null, 'today')).toThrow('already exists');
 	expect(() => moved(groups, 'mine', 'Missing')).toThrow('no longer exists');
-	expect(() => encodeGroups(changedFolder(groups, null, 'a'.repeat(255)))).toThrow('255');
+	expect(() => encodeGroups(changedFolder(groups, null, 'a'.repeat(4000)))).toThrow('4000');
 	for (const text of ['{}', 'null', '[]', 'old format', '[["","search"]]', '[["","mine","mine"]]', '[["","i-../../login"]]', '[["","p-DEMO"],["Today","p-DEMO"]]', '[["","~b-1"]]', '[["","*","~b-1","!b-1"]]', '[[""],["Today","/"]]'])
 		expect(() => decodeGroups(text)).toThrow();
 });
@@ -47,10 +47,20 @@ test('folder order and its contents survive a rename, new pin and round trip', (
 	expect(() => reordered(groups, 'Today', ['b-1', 'b-1'])).toThrow();
 });
 
-test('a full preference stays readable and cannot be overwritten with a partial order', () => {
+test('a full legacy preference can grow without discarding its original entries', () => {
 	const groups = changedFolder(emptyGroups(), null, 'x'.repeat(244));
 	const original = encodeGroups(groups);
 	expect(original.length).toBe(255);
-	expect(() => encodeGroups(reordered(groups, '', ['f-2', 'f-1']))).toThrow('255');
+	const larger = encodeGroups(reordered(groups, '', ['f-2', 'f-1']));
+	expect(larger.length).toBeGreaterThan(255);
+	expect(decodeGroups(larger)[1]).toEqual(groups[1]);
 	expect(encodeGroups(groups)).toEqual(original);
+});
+
+test('the published size limit counts encoded IDs and order metadata, not visible view names', () => {
+	const ids = Array.from({ length: 399 }, (_, i) => 'f-' + (10000 + i));
+	const full = reordered(emptyGroups(), '', ids);
+	expect(encodeGroups(full)).toHaveLength(4000);
+	expect(() => encodeGroups(moved(full, 'i-ABC-123', ''))).toThrow('4012/4000');
+	expect(encodeGroups(alphabeticalGroups(full))).toBe('[[""]]');
 });

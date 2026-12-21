@@ -62,7 +62,7 @@ export const path = (key: string, rich = false) => `api/${rich && me.get()?.kind
 /** Ask the proxy for only the ADF media ID, independently of any cached image bytes. */
 export async function mediaIdOf(id: string): Promise<string | undefined> {
 	const session = me.get()?.sessionId;
-	const res = await fetch(rest(`api/3/attachment/content/${encodeURIComponent(id)}`), {
+	const res = await fetch(rest(`api/3/attachment/content/${encodeURIComponent(id)}?redirect=true`), {
 		cache: 'no-store',
 		headers: { Range: 'bytes=0-0', 'X-Jiro-Media-Id': '1', ...(session && { 'X-Jiro-Session': session }) }
 	}).catch(() => null);

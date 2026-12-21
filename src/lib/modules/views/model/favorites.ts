@@ -36,10 +36,13 @@ export function decodeGroups(value: string): FavoriteGroup[] {
 	});
 }
 
+// Keep even a very large sidebar to at most 16 Jira preference parts.
+export const FAVORITES_LIMIT = 4000;
+
 export function encodeGroups(groups: FavoriteGroup[]): string {
 	const value = JSON.stringify(groups.map(({ name, ids, manual, manualFolders }) =>
 		[name, ...(manual ? ['*'] : []), ...(manualFolders ? ['/'] : []), ...ids]));
-	if (value.length > 255) throw new Error('Jira allows 255 characters for favorites. Shorten a folder name or reset the order.');
+	if (value.length > FAVORITES_LIMIT) throw new Error(`Favorites are full (${value.length}/${FAVORITES_LIMIT} characters). Shorten a folder name or reset the order.`);
 	decodeGroups(value);
 	return value;
 }

@@ -58,14 +58,14 @@
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
-	import { boards, rememberBoard, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, asJql, searchText, advancedSearch, isJql, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
+	import { boards, rememberBoard, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, knownSpaces, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, asJql, searchText, advancedSearch, isJql, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
 	import { error, me, offline } from '#lib/modules/session/model/index.ts';
 	import { diagnostics, ISSUES, load, ready, signOut } from '#lib/modules/app/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Resizer } from '#lib/shared/components/resizer/index.ts';
 
 	/** The view as Jira has it; `view`, as the page shows it: a saved filter with the edits not saved yet. */
-	const base = $derived(page.params.view === 'search' ? searchView($searched, $criteria) : viewFor(page.params.view ?? 'mine', $views, $projects, $boards, $releases));
+	const base = $derived(page.params.view === 'search' ? searchView($searched, $criteria) : viewFor(page.params.view ?? 'mine', $views, $knownSpaces, $boards, $releases));
 	const view = $derived(drafted(base, $drafts));
 	const filterView = $derived(base.id.startsWith('f-'));
 	// A field picker should compose with what is being typed, even before Enter runs the search.
@@ -430,6 +430,14 @@
 	function clearMarks() {
 		marked = [];
 		markedFrom = null;
+	}
+	function clearSelection() {
+		clearMarks();
+		cursor = hovered = null;
+		// A restored button would still handle Enter natively after its highlight is gone.
+		if (document.activeElement instanceof HTMLElement && document.activeElement.matches('main [data-key]')) {
+			document.activeElement.blur();
+		}
 	}
 	// Compare stable values. A background sync can replace the view object without changing its meaning.
 	const viewId = $derived(view.id);
@@ -903,9 +911,10 @@
 			editProp('time');
 		} else if (k === 'w' && (key || peek) && target?.watching !== undefined) watch(target.key, !target.watching).catch(report);
 		else if (e.key === 'Escape') {
-			if (marked.length && !key) clearMarks();
+			if (marked.length && !key) clearSelection();
 			else if (key) back();
 			else if (peek) peek = null;
+			else if (!phoneRail && highlighted) clearSelection();
 			else if (phoneRail) back();
 		} else if (k === 's' && target) {
 			e.preventDefault();
@@ -1095,7 +1104,12 @@
 				const row = (e.target as Element).closest<HTMLElement>('[data-key]');
 				if (row?.matches(':focus-visible')) lead(row.dataset.key!);
 			}} onclickcapture={(e) => {
-				if (dismissTap && (e.target as Element).closest('[data-key]')) { e.preventDefault(); e.stopPropagation(); }
+				const el = e.target as Element;
+				if (!key && !peek && !inbox && !dismissTap && el.closest('[data-issue-scroll]') &&
+					!el.closest('[data-key], [data-context-key], button, a, input, select, textarea, [role=button], [contenteditable=true]')) {
+					clearSelection();
+				}
+				if (dismissTap && el.closest('[data-key]')) { e.preventDefault(); e.stopPropagation(); }
 				dismissTap = false;
 			}} oncontextmenu={contextmenu} ontouchstart={touchstart} ontouchmove={touchmove} ontouchend={touchend} ontouchcancel={touchend}>
 				{#if key}
@@ -1429,7 +1443,7 @@
 	<TransitionForm />
 
 	{#if marked.length && !key && !menuPage && !inbox}
-		<BulkBar keys={marked} onclear={clearMarks} onprop={bulkProp} onsprint={canMoveSprint ? (el) => pickSprint(el, marked) : undefined} onerror={report} />
+		<BulkBar keys={marked} onclear={clearSelection} onprop={bulkProp} onsprint={canMoveSprint ? (el) => pickSprint(el, marked) : undefined} onerror={report} />
 	{/if}
 
 	{#if help}

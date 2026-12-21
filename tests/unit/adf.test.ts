@@ -177,3 +177,11 @@ test('media display keeps captions and sizing, and never guesses between two fil
 	expect(toPm(doc(single('unknown')), [file, { ...file, id: '44' }]).content![0].attrs?.view.kind).toBe('missing');
 	expect(roundTrip(source, [a, b])).toEqual(source);
 });
+
+test('a partially resolved media group keeps the working preview and a route to the rest', () => {
+	const file = { id: '7', name: 'shot.png', mime: 'image/png', mediaId: 'known' };
+	const source = doc({ type: 'mediaGroup', content: ['known', 'missing'].map((id) => ({ type: 'media', attrs: { id, type: 'file' } })) });
+	const href = 'https://jira.invalid/browse/DEMO-1';
+	expect(toPm(source, [file], href).content![0].attrs?.view).toMatchObject({ files: [file], href });
+	expect(roundTrip(source, [file])).toEqual(source);
+});

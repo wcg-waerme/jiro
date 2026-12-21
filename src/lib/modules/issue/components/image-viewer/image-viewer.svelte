@@ -36,6 +36,8 @@
 		scroller.scrollTop = ((e.clientY - r.top) / r.height) * el.offsetHeight - (e.clientY - s.top);
 	}
 	const img = $derived(images[index]);
+	let retry = $state('');
+	const source = $derived(img.src + retry);
 	const many = $derived(images.length > 1);
 
 	// a modal <dialog>, its own dimmed and blurred background as tall as the screen (100vh: the top layer is fixed, which
@@ -58,7 +60,7 @@
 		return `translate(${from!.x + from!.width / 2 - (to.x + to.width / 2)}px, ${from!.y + from!.height / 2 - (to.y + to.height / 2)}px) scale(${s})`;
 	}
 	function loaded(el: HTMLImageElement) {
-		if (!el.isConnected || el.src !== img.src) return;
+		if (!el.isConnected || el.src !== source) return;
 		shown = el;
 		if (motion && from && index === start && !grown) {
 			grown = true;
@@ -89,6 +91,7 @@
 
 	function show(n: number) {
 		if (n === index && !failed) return;
+		retry = n === index ? `?jiro-retry=${Date.now()}` : '';
 		index = n;
 		shown = undefined;
 		ready = '';
@@ -160,14 +163,14 @@
 					</div>
 				{:else}
 					{#if ready !== img.src}<span class="pointer-events-none absolute inset-0 grid place-items-center text-white/70" role="status">Loading image…</span>{/if}
-					{#key img.src}
+					{#key source}
 						<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 						<img
 							class="transition-opacity duration-200 select-none m-auto {ready === img.src ? '' : 'opacity-0'} {zoomed ? 'max-w-none shrink-0 cursor-zoom-out' : 'max-h-full max-w-full cursor-zoom-in rounded-md object-contain shadow-2xl'}"
-							src={img.src}
+							src={source}
 							alt={img.name}
 							onload={(e) => loaded(e.currentTarget as HTMLImageElement)}
-							onerror={() => (failed = true)}
+							onerror={(e) => { if ((e.currentTarget as HTMLImageElement).src === source) failed = true; }}
 							onclick={zoom}
 						/>
 					{/key}

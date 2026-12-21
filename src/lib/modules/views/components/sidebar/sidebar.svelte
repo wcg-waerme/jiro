@@ -43,7 +43,7 @@
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
-	import { boards, BUILTIN, filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, searchFor, unreadInbox } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, unreadInbox } from '#lib/modules/views/model/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { accounts, error, fail, me, offline } from '#lib/modules/session/model/index.ts';
 	import { switchTo } from '#lib/modules/app/model/index.ts';
@@ -67,7 +67,7 @@
 	const hasTabs = $derived(phone.current || compact);
 
 	const ICONS: Record<string, typeof Inbox> = { mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
-	const byId = $derived(new Map([...BUILTIN, INBOX, ...$filters, ...$boards, ...$projects, ...$releases, RELEASES].map((v) => [v.id, v])));
+	const byId = $derived(new Map([...BUILTIN, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
 	const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 	const byName = (a: View, b: View) => collator.compare(a.name, b.name) || a.id.localeCompare(b.id);
 	const views = $derived([...$filters].sort(byName));

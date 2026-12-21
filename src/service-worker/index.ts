@@ -46,12 +46,22 @@ async function prune(cache: Cache) {
 }
 
 async function picture(req: Request) {
-	const cache = await caches.open(FILES);
-	const hit = await cache.match(req.url);
-	if (hit) return hit;
-	const own = new URL(req.url).origin === location.origin;
-	const res = (await fetch(own ? req : new Request(req.url, { mode: 'cors', credentials: 'omit' })).catch(() => null)) ?? (await fetch(req));
-	if (res.ok && res.type !== 'opaque') void cache.put(req.url, res.clone()).then(() => ++puts % PRUNE || prune(cache));
+	const url = new URL(req.url);
+	const own = url.origin === location.origin;
+	const attachment = own && /^\/api\/jira\/[^/]+\/api\/3\/attachment\/(content|thumbnail)\//.test(url.pathname);
+	// A viewer retry bypasses both caches. A good replacement belongs under the original key.
+	const retry = attachment && url.searchParams.has('jiro-retry');
+	if (retry) url.searchParams.delete('jiro-retry');
+	const cache = await caches.open(FILES).catch(() => null);
+	const hit = await cache?.match(url.href).catch(() => undefined);
+	const pictureBytes = (r: Response) => r.status === 200 && !r.headers.has('Content-Range') && /^image\//i.test(r.headers.get('Content-Type') ?? '');
+	if (hit && !retry && (!attachment || pictureBytes(hit))) return hit;
+	if (hit) await cache?.delete(url.href).catch(() => {});
+	const res = own
+		? await fetch(req, retry || hit ? { cache: 'reload' } : {})
+		: await fetch(new Request(req.url, { mode: 'cors', credentials: 'omit' })).catch(() => fetch(req));
+	// Older workers also cached HTML login pages and JSON errors returned with status 200.
+	if (cache && pictureBytes(res)) void cache.put(url.href, res.clone()).then(() => ++puts % PRUNE || prune(cache)).catch(() => {});
 	return res;
 }
 

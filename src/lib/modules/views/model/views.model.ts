@@ -376,6 +376,18 @@ export function searchFor(q = searched.get(), c = criteria.get(), advanced = isJ
  */
 export type Catalog = { projects: Issue['project'][]; types: Array<{ name: string; icon?: string }>; statuses: Status[]; priorities: Array<{ name: string; icon?: string }> };
 export const catalog = atom<Catalog | null>(null);
+// Quick find can open a space before a single one of its issues is cached. Keep the
+// background board and release sync scoped to the user's active spaces (projects).
+export const knownSpaces = computed([projects, catalog], (active, site) => {
+	const spaces = new Map(active.map((v) => [v.id, v]));
+	for (const p of site?.projects ?? []) {
+		const v = projectView(p.key, p.name, p.avatar);
+		const current = spaces.get(v.id);
+		if (!current) spaces.set(v.id, v);
+		else if (!current.avatar && v.avatar) spaces.set(v.id, { ...current, avatar: v.avatar });
+	}
+	return [...spaces.values()];
+});
 let cataloging: Promise<void> | undefined;
 
 export const loadCatalog = () =>
