@@ -13,6 +13,9 @@ export type User = { id: string; name: string; avatar?: string };
 export type Status = { id: string; name: string; cat: Cat };
 export type Comment = {
   id: string;
+  parentId?: string;
+  /** Group or role visibility. Never downgrade a restricted reply to a public comment. */
+  restricted?: boolean;
   author: User | null;
   body: Rich;
   created: string;
@@ -97,7 +100,7 @@ export type Issue = {
   /** `updated` as it was when the comments and changes above were fetched: older than `updated`, they miss the latest. */
   detailed?: string;
 };
-export type Me = { user: User; site: string; kind: Kind; sessionId?: string };
+export type Me = { user: User; site: string; kind: Kind; sessionId?: string; oauth?: true };
 /** A board's column as Jira configures it: a name over one or more statuses. */
 export type BoardColumn = { name: string; statuses: string[] };
 /**
@@ -233,8 +236,10 @@ export const attachment = (a: any): Attachment => ({
   created: a.created,
   author: user(a.author),
 });
-const comment = (c: any): Comment => ({
-  id: c.id,
+export const normalizeComment = (c: any): Comment => ({
+  id: String(c.id),
+  ...(c.parentId != null && c.parentId !== "" && { parentId: String(c.parentId) }),
+  ...(c.visibility != null && { restricted: true }),
   author: user(c.author),
   body: c.body ?? null,
   created: c.created,
@@ -357,7 +362,7 @@ export function normalize(raw: any): Issue {
     }
   }
   if (f.attachment) issue.attachments = f.attachment.map(attachment);
-  if (f.comment) issue.comments = f.comment.comments.map(comment);
+  if (f.comment) issue.comments = f.comment.comments.map(normalizeComment);
   // Cloud lists the newest first, Server/DC the oldest: oldest first, like comments
   if (raw.changelog)
     issue.history = raw.changelog.histories

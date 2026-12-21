@@ -1,7 +1,8 @@
 // Pending writes, kept in order per issue until Jira answers.
 import { atom } from 'nanostores';
 import { toPm, type Adf } from '#lib/shared/jira/adf.ts';
-import { restoreDraft } from './drafts.model.ts';
+import { holdDraft, restoreDraft } from './drafts.model.ts';
+import { commentPages } from './comments.ts';
 import { ordinaryCommentTarget, projectKind, sameSession } from './service-request.ts';
 import * as db from '#lib/shared/db/db.ts';
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
@@ -19,7 +20,8 @@ export const queue = atom<Pending[]>([]);
 /** Something to tell the user that no caller is left to tell: a queued write Jira refused later. The page shows it. */
 export const notice = atom('');
 
-let posting: Promise<boolean> | undefined;
+type Receipt = { key: string; parentId: string; id?: string };
+let posting: Promise<boolean | Receipt> | undefined;
 
 // The PWA and another tab can share the same SQLite queue. Always reload it under the same
 // account lock before replacing it, including on the very first direct comment submission.
@@ -48,9 +50,59 @@ async function checkComment(key: string, session: Me | null) {
 	if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
 }
 
+const parentOf = (w: Pending) => w.method === 'POST' && w.path.endsWith('/comment') ?
+	(w.body as { parentId?: string } | undefined)?.parentId : undefined;
+
+// A site ignoring parentId must never turn a restricted reply into a public comment.
+// Check the source comment again after a reload or offline interval.
+async function submit(write: Pending, session: Me | null, keepalive: boolean) {
+	const { key, method, path, body, submission } = write;
+	if (path.startsWith('servicedeskapi/')) throw new JiraError('Choose an audience in the service request.', 400);
+	const parentId = parentOf(write);
+	if (parentId != null) {
+		if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+		if (!submission || !parentId || session.kind !== 'cloud' || path !== `api/3/issue/${encodeURIComponent(key)}/comment`)
+			throw new JiraError('Open this thread in Jira to reply.', 400);
+		const parent = await api('GET', path + '/' + encodeURIComponent(parentId));
+		if (!parent?.id || String(parent.id) !== parentId || parent.visibility != null || parent.jsdPublic === false || parent.parentId != null)
+			throw new JiraError('The original comment or its visibility changed. Check the thread in Jira.', 400);
+	}
+	// The ticket may have moved while its parent comment was being read.
+	if (COMMENT.test(path)) await checkComment(key, session);
+	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
+	if (submission && !submission.attempted) {
+		// An offline preflight is safe to retry. Once POST may have left this tab, first reconcile its marker.
+		await db.writeQueue(queue.get().map((w) => w === write ? { ...w, submission: { ...submission, attempted: true } } : w));
+		submission.attempted = true;
+	}
+	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
+	try {
+		return await api(method, path, body, { keepalive });
+	} catch (e) {
+		if (parentId && submission && sameSession(session) && e instanceof JiraError && [401, 429].includes(e.status)) {
+			submission.attempted = false;
+			await db.writeQueue(queue.get());
+		}
+		throw e;
+	}
+}
+
+// Verify the actual saved placement on the dedicated comment list. A successful
+// POST is final even when this read fails or Jira saved a top-level comment.
+async function refresh(key: string, session: Me, receipts: Receipt[]) {
+	await open(key, true);
+	if (!sameSession(session)) return;
+	for (const r of receipts) {
+		if (r.key !== key) continue;
+		const saved = issues.get()[key]?.comments?.find((c) => !c.pending && c.id === r.id);
+		if (!saved || saved.parentId !== r.parentId)
+			notice.set(`Jira accepted your comment on ${key}, but ${saved ? 'saved it outside the selected thread' : 'the thread could not be verified'}. Check Jira before sending again.`);
+	}
+}
+
 // Record the first attempt before it can reach Jira. Replays wait for this
 // request while the page is alive, and verify its marker after a reload.
-async function postComment(write: Pending, session: Me | null, queued?: () => void): Promise<boolean> {
+async function postComment(write: Pending, session: Me | null, queued?: () => void): Promise<boolean | Receipt> {
 	try {
 		await db.writeQueue(queue.get());
 	} catch (e) {
@@ -59,11 +111,11 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
 	}
 	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
 	queued?.();
+	let created;
 	try {
-		await checkComment(write.key, session);
-		await api(write.method, write.path, write.body, { keepalive: true });
+		created = await submit(write, session, true);
 	} catch (e) {
-		if (unreachable(e)) return false;
+		if (unreachable(e) || (parentOf(write) && e instanceof JiraError && e.status >= 500)) return false;
 		if (sameSession(session) && e instanceof JiraError && e.status === 401) {
 			fail(e);
 			return false;
@@ -71,8 +123,10 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
 		if (sameSession(session)) await remove(write);
 		throw e;
 	}
-	if (sameSession(session)) await remove(write);
-	return true;
+	if (!sameSession(session)) return false;
+	await remove(write);
+	const parentId = parentOf(write);
+	return parentId ? { key: write.key, parentId, id: created?.id && String(created.id) } : true;
 }
 
 /**
@@ -105,12 +159,12 @@ export async function send(key: string, method: string, path: string, body: unkn
 		}
 	};
 	if (direct && await attempt()) return true;
-	return serialized(async () => {
+	const result = await serialized(async () => {
 		if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
 		const write = { key, method, path, body, label, ...(submission && { submission }) };
 		if (!queue.get().length && !posting) {
 			if (submission) {
-				submission.attempted = true;
+				submission.attempted = !parentOf(write);
 				queue.set([write]);
 				posting = postComment(write, session, queued).finally(() => {
 					posting = undefined;
@@ -128,6 +182,10 @@ export async function send(key: string, method: string, path: string, body: unkn
 		if (!direct) flush();
 		return false;
 	});
+	// Opening an issue takes the queue lock again. Release the writer's lock first.
+	if (typeof result === 'boolean') return result;
+	if (sameSession(session)) await refresh(key, session, [result]);
+	return true;
 }
 
 let flushing: Promise<void> | undefined;
@@ -137,43 +195,42 @@ export const flush = (): Promise<void> => (flushing ??= serialized(drain).finall
 
 // Only after a lost response. Jira returns newest first. Check properties only
 // on new comments from this account, even if a busy issue needs several pages.
-async function alreadyPosted(path: string, submission: Submission, session: Me): Promise<boolean> {
+async function alreadyPosted(path: string, submission: Submission, session: Me, threaded: boolean) {
 	const known = new Set(submission.known);
-	let offset = 0;
-	for (;;) {
-		if (!sameSession(session)) return false;
-		const page = await api('GET', `${path}?orderBy=-created&maxResults=50&startAt=${offset}`);
-		if (!Array.isArray(page.comments) || (page.startAt != null && page.startAt !== offset)) throw new Error('Invalid comment page');
+	for await (const comments of commentPages(path, () => sameSession(session), true)) {
 		let reachedKnown = false;
-		for (const c of page.comments) {
-			if (!c.id) throw new Error('Missing comment ID');
-			if (known.has(c.id)) {
+		for (const c of comments) {
+			if (known.has(String(c.id))) {
 				reachedKnown = true;
 				continue;
 			}
 			if (c.author?.accountId && c.author.accountId !== submission.author) continue;
 			try {
-				if (!sameSession(session)) return false;
+				if (!sameSession(session)) return;
 				const property = await api('GET', `api/3/comment/${encodeURIComponent(c.id)}/properties/${MARKER}`);
 				if (!property.value?.id) throw new Error('Invalid comment property');
-				if (property.value.id === submission.id) return true;
+				if (property.value.id === submission.id) return String(c.id);
 			} catch (e) {
 				// An ordinary Jira comment has no Jiro marker.
 				if (!(e instanceof JiraError && e.status === 404)) throw e;
 			}
 		}
-		offset += page.comments.length;
-		if (reachedKnown || (page.total != null && offset >= page.total)) return false;
-		if (page.total == null) {
-			if (page.comments.length < (page.maxResults ?? 50)) return false;
-			throw new Error('Missing comment count');
-		}
-		if (!page.comments.length) throw new Error('Incomplete comment page');
+		if (reachedKnown && !threaded) return;
 	}
+}
+
+function recoverComment(w: Pending, session: Me, uncertain = false) {
+	const body = (w.body as { body?: string | Adf }).body;
+	if (!body) return;
+	const parentId = parentOf(w);
+	const draft = typeof body === 'string' ? body : { ...toPm(body, issues.get()[w.key]?.attachments), ...(parentId && { replyTo: parentId }) };
+	if (uncertain) holdDraft(session.site, session.user.id, w.key, draft, w.submission?.id);
+	else restoreDraft(session.site, session.user.id, w.key, draft);
 }
 
 async function drain() {
 	const touched = new Set<string>();
+	const receipts: Receipt[] = [];
 	const blocked = new Set<string>();
 	const session = me.get();
 	while (sameSession(session) && queue.get().length) {
@@ -183,17 +240,18 @@ async function drain() {
 			await posting.catch(() => {});
 			continue;
 		}
-		let w = queue.get().find((entry) => !blocked.has(entry.key));
+		const w = queue.get().find((entry) => !blocked.has(entry.key));
 		if (!w) break;
 		const submission = w.submission;
 		if (submission && submission.author !== session.user.id) {
 			notice.set(`Sign in with the original account to send your comment on ${w.key}.`);
 			break;
 		}
-		let posted = false;
+		const parentId = parentOf(w);
+		let posted: string | undefined;
 		if (submission?.attempted) {
 			try {
-				posted = await alreadyPosted(w.path, submission, session);
+				posted = await alreadyPosted(w.path, submission, session, !!parentId);
 			} catch (e) {
 				if (e instanceof JiraError && e.status === 401) {
 					if (sameSession(session)) fail(e);
@@ -207,32 +265,25 @@ async function drain() {
 				continue;
 			}
 		}
-		if (!posted) {
-			if (submission && !submission.attempted) {
-				// A reload during the very first queued attempt also needs confirmation.
-				const attempted = { ...w, submission: { ...submission, attempted: true } };
-				queue.set(queue.get().map((entry) => entry === w ? attempted : entry));
-				w = attempted;
-				await db.writeQueue(queue.get());
-			}
-			if (!sameSession(session) || !queue.get().includes(w)) break;
+		if (!sameSession(session) || !queue.get().includes(w)) break;
+		if (posted) {
+			if (parentId) receipts.push({ key: w.key, id: posted, parentId });
+		} else if (parentId && submission?.attempted) {
+			// A reply can be invisible briefly or after a permissions change.
+			// No marker is not proof of failure. Keep the text for manual review.
+			recoverComment(w, session, true);
+			notice.set(`Couldn’t confirm the reply on ${w.key}. Check Jira before resending. Your draft is saved for review.`);
+		} else {
 			try {
-				// Pre-upgrade comments carry no audience. Check the live ticket, not the
-				// local cache, before replaying a Jira comment after a move or a reload.
-				if (w.path.startsWith('servicedeskapi/')) throw new JiraError('Choose an audience in the service request.', 400);
-				if (COMMENT.test(w.path)) await checkComment(w.key, session);
-				if (!sameSession(session) || !queue.get().includes(w)) break;
-				await api(w.method, w.path, w.body);
+				const result = await submit(w, session, false);
+				if (parentId) receipts.push({ key: w.key, id: result?.id && String(result.id), parentId });
 			} catch (e) {
-				if (unreachable(e)) break;
+				if (unreachable(e) || (parentId && e instanceof JiraError && e.status >= 500) || !sameSession(session)) break;
 				if (e instanceof JiraError && e.status === 401) {
 					if (sameSession(session)) fail(e);
 					break;
 				}
-				if (sameSession(session) && w.method === 'POST' && w.path.endsWith('/comment')) {
-					const body = (w.body as { body?: string | Adf }).body;
-					if (body) restoreDraft(session.site, session.user.id, w.key, typeof body === 'string' ? body : toPm(body, issues.get()[w.key]?.attachments));
-				}
+				if (w.method === 'POST' && w.path.endsWith('/comment')) recoverComment(w, session);
 				notice.set(`${w.label} (${w.key}) was refused: ${(e as Error).message}`);
 			}
 		}
@@ -240,5 +291,5 @@ async function drain() {
 		touched.add(w.key);
 		await remove(w);
 	}
-	if (sameSession(session)) for (const key of touched) open(key, true);
+	if (sameSession(session)) for (const key of touched) void refresh(key, session, receipts);
 }

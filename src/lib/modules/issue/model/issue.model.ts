@@ -6,8 +6,9 @@ import { api, DETAIL, FIELDS, normalize, OWN, rest, search, user, type Issue, ty
 import { pinsOf, stats, type Meta, type Opt } from '#lib/shared/jira/fields.ts';
 import { mediaUuid, redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
-import { flush } from './queue.model.ts';
-import { sameSession } from './service-request.ts';
+import { flush, queue } from './queue.model.ts';
+import { projectKind, sameSession } from './service-request.ts';
+import { cloudComments } from './comments.ts';
 
 export const issues = atom<Record<string, Issue>>({});
 /** Per `project/type` (see metaKey): the fields its edit screen has and how its issues fill them. */
@@ -104,6 +105,15 @@ async function fetchIssue(key: string, current: () => boolean) {
 		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
+		const embedded = issue.comments ?? [];
+		// The initial detail can omit relationships. Keep known parents until the
+		// dedicated list arrives, and never replace pending edits with a stale GET.
+		const pending = queue.get().some((w) => w.key === key && w.path.includes('/comment'));
+		if (pending && cached?.comments) issue.comments = cached.comments;
+		else if (cloud && cached?.comments) {
+			const parents = new Map(cached.comments.filter((c) => c.parentId).map((c) => [c.id, c.parentId]));
+			for (const c of embedded) c.parentId ??= parents.get(c.id);
+		}
 		sprintOf(issue, raw);
 		// until the rest arrives: the last known changes, and transitions while the status is the same
 		issue.history = cached?.history;
@@ -120,6 +130,15 @@ async function fetchIssue(key: string, current: () => boolean) {
 		if (raw.fields.issuetype?.hierarchyLevel > 0) issue.subtasks = cached?.subtasks;
 		put(issue);
 		learn(issue);
+		const readComments = cloud && !pending && projectKind(issue) !== 'service' &&
+			(embedded.length || raw.fields.comment?.total || !raw.fields.comment || cached?.comments?.some((c) => c.pending));
+		const comments = readComments && cloudComments(path(key, true) + '/comment', current, embedded).then((all) => {
+			const now = issues.get()[key];
+			if (current() && now && now.comments === issue.comments && now.updated === issue.updated) put({ ...now, comments: all });
+		}).catch((e) => {
+			// A site can deny the dedicated endpoint. The embedded comments are still usable.
+			if (current() && e?.status === 401) fail(e);
+		});
 		// ponytail: an epic's first 100 issues
 		const kids = raw.fields.issuetype?.hierarchyLevel > 0 ? search(me.get()!.kind, `parent = ${key} ORDER BY created ASC`, FIELDS, 100) : null;
 		// A refused changelog or child search should neither delay nor discard working inline images.
@@ -142,7 +161,7 @@ async function fetchIssue(key: string, current: () => boolean) {
 				put({ ...now, attachments: now.attachments.map((a) => a.mediaId ? a : { ...a, mediaId: media.get(a.id) }) });
 			}
 		}
-		await details;
+		await Promise.all([details, comments]);
 	} catch (e) {
 		if (current()) fail(e);
 	}

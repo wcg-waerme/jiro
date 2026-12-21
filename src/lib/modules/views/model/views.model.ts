@@ -1,6 +1,7 @@
 // What lists issues (built-in views, Jira filters, projects, boards) and keeping their lists in sync: the page
 // renders from the cache at once and syncs with Jira behind it.
 import { atom, computed } from 'nanostores';
+import { teamViews, refreshTeamViews } from './team-views.ts';
 import * as db from '#lib/shared/db/db.ts';
 import { and, splitQuery, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Me, type Status, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
@@ -15,7 +16,8 @@ import { boardSprints, forgetSprints } from './sprints.model.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { directory, type JiraBoard, type JiraSpace } from './directory.ts';
 import { favoriteGroups, loadFavorites, savePin } from './favorites.model.ts';
-import { defaultInboxDisplay, inboxFolder, inboxType, type InboxItem } from './inbox.ts';
+import { inboxFolder, inboxType, type InboxItem } from './inbox.ts';
+import { inboxDisplay, manualUnread, setManualUnread } from './personal-settings.model.ts';
 import { INBOX_WINDOW_MS, inboxTriage, triageNow } from './inbox-triage.model.ts';
 export * from './inbox.ts';
 
@@ -180,6 +182,10 @@ export const lists = atom<Record<string, List>>({});
 // Before saved and starred were separate, every cached filter was starred.
 type SavedFilter = View & { favourite?: boolean };
 export const filters = atom<SavedFilter[]>([]);
+export const availableFilters = computed([filters, teamViews], (personal, shared) => {
+	const ids = new Set(personal.map((f) => f.id));
+	return [...personal, ...Object.values(shared).filter((v) => !ids.has(v.id))];
+});
 /** The Jira boards of the projects the user's issues are in, favourites first. */
 export const boards = atom<View[]>([]);
 /** Boards the user hid from the sidebar, by site: not kept warm either. */
@@ -202,7 +208,7 @@ export function toggleBoard(id: string) {
 export const syncing = atom<string[]>([]);
 
 // All saved filters can be opened. Only favorites need a background sync.
-export const views = computed(filters, (f) => [...BUILTIN, INBOX, ...f]);
+export const views = computed(availableFilters, (f) => [...BUILTIN, INBOX, ...f]);
 // the same list while the projects are: a change to an issue mustn't make every page reading them start over
 let lastProjects: View[] = [];
 export const projects = computed(issues, (all) => {
@@ -437,36 +443,35 @@ export const inbox = computed([issues, lists, me, pipelineEvents, triageNow], (a
 });
 /** When Inbox first ran on this site (ms): what came before is read, so it doesn't open on a hundred old lines. */
 export const inboxSince = atom(0);
-export const inboxDisplay = atom(defaultInboxDisplay);
-// A manual unread and a pipeline that finished after Jira's updated timestamp belong to this session.
-// Neither should put an invented update time in the issue's per-site read history.
-const marks = atom<Record<string, { unread?: string; readThrough?: number }>>({});
+// A pipeline can finish after Jira's updated timestamp. Keep that read boundary separate
+// from both the issue's actual update time and synced manual unread marks.
+const readPipelines = atom<Record<string, number>>({});
 export function markInboxUnread(e: Event) {
-	const old = marks.get();
-	marks.set({ ...old, [e.key]: { ...old[e.key], unread: e.id } });
+	setManualUnread(e.key, e);
 }
 export function markInboxRead(key: string) {
+	setManualUnread(key);
 	const issue = issues.get()[key];
 	if (issue) look(issue);
 	const latest = inbox.get().find((e) => e.key === key);
 	const at = latest && Date.parse(latest.at);
 	const readThrough = at && (!issue || at > Date.parse(issue.updated)) ? at : undefined;
-	const old = marks.get();
-	if (!old[key]?.unread && old[key]?.readThrough === readThrough) return;
+	const old = readPipelines.get();
+	if (old[key] === readThrough) return;
 	const next = { ...old };
-	if (readThrough) next[key] = { readThrough };
+	if (readThrough) next[key] = readThrough;
 	else delete next[key];
-	marks.set(next);
+	readPipelines.set(next);
 }
 /** Called only when the issue detail is actually in view, never while warming the Inbox. */
 export function lookInboxIssue(issue: Issue) {
 	markInboxRead(issue.key);
 }
 export const fresh = (s: Record<string, string>, e: Event) => {
-	const mark = marks.get()[e.key];
-	return mark?.unread === e.id || Date.parse(e.at) > Math.max(inboxSince.get(), mark?.readThrough ?? 0, s[e.key] ? Date.parse(s[e.key]) : 0);
+	return manualUnread.get()[e.key]?.startsWith(e.id + '~') ||
+		Date.parse(e.at) > Math.max(inboxSince.get(), readPipelines.get()[e.key] ?? 0, s[e.key] ? Date.parse(s[e.key]) : 0);
 };
-export const inboxItems = computed([inbox, seen, inboxSince, marks, inboxTriage, triageNow], (events, s, _since, _marks, triage, now): InboxItem[] =>
+export const inboxItems = computed([inbox, seen, inboxSince, manualUnread, readPipelines, inboxTriage, triageNow], (events, s, _since, _marks, _read, triage, now): InboxItem[] =>
 	events.map((event) => ({ event, unread: fresh(s, event), folder: inboxFolder(event, triage[event.key], now) })));
 /** Badge scope is independent of search and display filters. */
 export const unreadInbox = computed([inboxItems, inboxDisplay], (items, display) => items
@@ -618,7 +623,9 @@ export async function toggleFavorite(v: View) {
 	const n = v.id.slice(2);
 	// Removing a star never deletes the Jira filter or edits its query.
 	await api(remove ? 'DELETE' : 'PUT', me.get()?.kind === 'server' ? `api/1.0/filters/${n}/favourite` : `api/2/filter/${n}/favourite`);
-	keepFilters(filters.get().map((f) => f.id === v.id ? { ...f, favourite: !remove } : f));
+	if (!remove && !filters.get().some((f) => f.id === v.id))
+		rememberFilter({ id: v.id, name: v.name, jql: v.jql, favourite: true });
+	else keepFilters(filters.get().map((f) => f.id === v.id ? { ...f, favourite: !remove } : f));
 	if (remove && favoriteGroups.get()?.some((g) => g.ids.includes(v.id))) await moveFavorite(v.id, null);
 }
 
@@ -886,7 +893,7 @@ async function rediscover(force: boolean) {
 	await migrate();
 	if (!sameSession(m)) return;
 	const spaces = m.kind === 'cloud' ? loadSpaces(force)?.catch(discoveryError) : undefined;
-	await Promise.all([discoverFilters().catch(discoveryError), loadFavorites()]);
+	await Promise.all([discoverFilters().catch(discoveryError), loadFavorites(), refreshTeamViews()]);
 	if (sameSession(m)) await discoverBoards(m, scanSpaces);
 	await spaces;
 }

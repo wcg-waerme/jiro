@@ -62,7 +62,7 @@ test('Inbox filters and find match earlier activity, with keyboard navigation an
 	expect(jira.writes).toEqual([]);
 });
 
-test('Inbox display controls change badge scope and row properties without writing preferences', async ({ page }) => {
+test('Inbox display controls sync badge scope and row properties without changing issues', async ({ page }) => {
 	const { jira, inbox, button, row, bell } = await openInbox(page);
 	await expect(bell.getByTitle('2 unread')).toBeVisible();
 	await button('Inbox display').click();
@@ -74,11 +74,17 @@ test('Inbox display controls change badge scope and row properties without writi
 	await display.getByRole('button', { name: 'Preview' }).click();
 	await display.getByRole('button', { name: 'Comments' }).click();
 	await expect(bell.getByTitle('2 unread')).toBeVisible();
+	await expect(display.getByRole('status')).toContainText('Display options and manual unread marks sync');
 	await page.keyboard.press('Escape');
 	await expect(display).toHaveCount(0);
 	await expect(inbox.getByRole('heading', { name: 'Unread · Demo project' })).toBeVisible();
 	await expect(row).not.toContainText('Ready to ship');
 	await expect(row).toContainText('Export report as CSV');
+	await page.reload();
+	await expect(inbox.getByRole('heading', { name: 'Unread · Demo project' })).toBeVisible();
+	await expect(row).toContainText('Export report as CSV');
+	await expect(row).not.toContainText('Ready to ship');
+	expect(jira.settingsWrites.length).toBeGreaterThan(0);
 	expect(jira.writes).toEqual([]);
 });
 

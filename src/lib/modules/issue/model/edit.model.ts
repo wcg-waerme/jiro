@@ -466,24 +466,28 @@ export function setField(key: string, id: string, name: string, c: Change): Prom
 }
 
 /** Shows the comment at once, marked pending, until Jira has it (queued: until it is sent). */
-export async function comment(key: string, body: Rich, queued?: () => void) {
-	const pending: Comment = { id: `pending-${Date.now()}`, author: me.get()!.user, body, created: new Date().toISOString(), pending: true };
+export async function comment(key: string, body: Rich, queued?: () => void, parentId?: string) {
+	const account = me.get()!;
+	const cloud = account.kind === 'cloud';
+	if (parentId != null && (!cloud || !parentId || typeof body !== 'object' || !body))
+		throw new Error('Open the original comment in Jira to reply.');
+	const pending: Comment = { id: `pending-${crypto.randomUUID()}`, author: account.user, body, created: new Date().toISOString(), pending: true, parentId };
 	const show = () => {
 		queued?.();
 		const i = issues.get()[key];
 		if (i) put({ ...i, comments: [...(i.comments ?? []), pending] });
 	};
-	const cloud = me.get()!.kind === 'cloud';
 	// Once the composer shows a pending Cloud comment, reloading must be safe.
 	if (!cloud) show();
 	try {
-		if (!(await send(key, 'POST', `${path(key, true)}/comment`, { body }, 'Commenting', cloud ? show : undefined))) return;
+		if (!(await send(key, 'POST', `${path(key, true)}/comment`, { body, parentId }, parentId ? 'Replying' : 'Commenting', cloud ? show : undefined))) return;
 	} catch (e) {
 		const now = issues.get()[key];
-		put({ ...now, comments: now.comments?.filter((c) => c.id !== pending.id) });
+		if (now && sameSession(account)) put({ ...now, comments: now.comments?.filter((c) => c.id !== pending.id) });
 		throw e;
 	}
-	await open(key, true);
+	// Native replies already refreshed the issue to verify the thread.
+	if (!parentId && sameSession(account)) await open(key, true);
 }
 
 /** Puts `comments` on the issue at once, then sends the write; Jira's refusal puts the old ones back and throws. */

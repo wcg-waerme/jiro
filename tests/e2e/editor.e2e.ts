@@ -11,6 +11,54 @@ async function comment(page: Page) {
 	return { editor, form, jira };
 }
 
+test('Jira clipboard HTML preserves formatting and links in lists without loading foreign content', async ({ page }) => {
+	const { editor, jira } = await comment(page);
+	let requested = false;
+	await page.route('https://untrusted.invalid/**', (route) => { requested = true; return route.abort(); });
+	await editor.evaluate((el) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/plain', 'fallback');
+		clipboardData.setData('text/html', `<div data-pm-slice='1 1 ["expand",{"title":"fake"}]'>
+			<p><span style="font-weight:700">Check</span> <a href="javascript:alert(1)">this</a></p>
+			<ol start="4"><li><p><a href="https://example.org/doc" onclick="alert(1)">Docs</a></p></li>
+			<li><p><em>Review</em></p></li></ol><script>window.bad = true</script>
+			<img src="https://untrusted.invalid/pixel" onerror="alert(1)"><iframe src="https://untrusted.invalid/frame"></iframe>
+		</div>`);
+		el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	});
+	await expect(editor.locator('strong')).toHaveText('Check');
+	await expect(editor.locator('ol li')).toHaveCount(2);
+	await expect(editor.locator('a')).toHaveAttribute('href', 'https://example.org/doc');
+	await expect(editor.locator('script,img,iframe,[onclick],.adf-expand')).toHaveCount(0);
+	await page.keyboard.press('ControlOrMeta+Enter');
+	await expect.poll(() => jira.writes.at(-1)?.body.body.content).toMatchObject([
+		{ type: 'paragraph', content: [{ text: 'Check', marks: [{ type: 'strong' }] }, { text: ' this' }] },
+		{ type: 'orderedList', attrs: { order: 4 }, content: [
+			{ type: 'listItem', content: [{ content: [{ text: 'Docs', marks: [{ type: 'link', attrs: { href: 'https://example.org/doc' } }] }] }] },
+			{ type: 'listItem', content: [{ content: [{ text: 'Review', marks: [{ type: 'em' }] }] }] }
+		] }
+	]);
+	expect(requested).toBe(false);
+});
+
+test('Jira clipboard ADF wins over text when supported and falls back on malformed input', async ({ page }) => {
+	const { editor, jira } = await comment(page);
+	await editor.evaluate((el) => {
+		for (const [adf, text] of [
+			[JSON.stringify({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Review', marks: [{ type: 'strong' }] }] }] }), 'ignored'],
+			['{', ' tomorrow']
+		]) {
+			const clipboardData = new DataTransfer();
+			clipboardData.setData('application/vnd.atlaskit.adf+json', adf);
+			clipboardData.setData('text/plain', text);
+			el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+		}
+	});
+	await expect(editor).toHaveText('Review tomorrow');
+	await page.keyboard.press('ControlOrMeta+Enter');
+	await expect.poll(() => jira.writes.at(-1)?.body.body.content[0].content[0].marks).toEqual([{ type: 'strong' }]);
+});
+
 test('formatting follows focus and leaves the submit button under the mouse', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
@@ -193,6 +241,42 @@ test('image size and caption update one occurrence and preserve the original Jir
 		type: 'mediaSingle', attrs: { layout: 'center', width: 50, widthType: 'percentage' },
 		content: [picture, { type: 'caption', content: [{ type: 'text', text: 'Before the fix' }] }]
 	});
+});
+
+test('formatted image captions render links and keep unknown content when editing one occurrence', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const picture = { type: 'media', attrs: { type: 'file', alt: 'before.png', id: 'm', collection: '' } };
+	const caption = { type: 'caption', attrs: { localId: 'original' }, content: [
+		{ type: 'text', text: 'Docs', marks: [{ type: 'link', attrs: { href: 'https://example.org/docs', title: 'Docs' } }] },
+		{ type: 'inlineExtension', attrs: { extensionKey: 'opaque', extensionType: 'example' } },
+		{ type: 'text', text: ' sample' }
+	] };
+	const single = { type: 'mediaSingle', attrs: { layout: 'center' }, content: [picture, caption] };
+	jira.issues[1].fields.description.content.push(single as never, single as never);
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const description = page.locator('aside .tiptap').first();
+	await expect(description.locator('.adf-caption a')).toHaveCount(2);
+	await description.locator('p').first().click();
+	await page.locator('aside').getByRole('button', { name: 'More formatting' }).first().click();
+	await page.getByRole('option', { name: 'Image options' }).click();
+	await page.getByLabel('Image', { exact: true }).selectOption({ index: 1 });
+	const field = page.getByRole('textbox', { name: 'Caption' });
+	await field.click();
+	await expect(field.locator('.ProseMirror-selectednode')).toHaveCount(0);
+	// Collapse at the end of the whole caption, regardless of where this line wraps.
+	await field.press('ControlOrMeta+a');
+	await field.press('ArrowRight');
+	await page.getByRole('group', { name: 'Text formatting' }).getByRole('button', { name: 'Bold' }).click();
+	await page.keyboard.type(' updated');
+	await page.getByRole('button', { name: 'Apply', exact: true }).click();
+	const updated = { type: 'text', text: ' updated', marks: [{ type: 'strong' }] };
+	await expect.poll(() => jira.writes.at(-1)?.body.fields?.description?.content?.slice(-2)).toEqual([
+		single, { ...single, content: [picture, { ...caption, content: [...caption.content, updated] }] }
+	]);
+	await page.reload();
+	await expect(description.locator('.adf-caption strong')).toHaveText('updated');
+	await expect(description.locator('.adf-caption a').last()).toHaveAttribute('href', 'https://example.org/docs');
 });
 
 async function escapeFromLinkButton(page: Page) {

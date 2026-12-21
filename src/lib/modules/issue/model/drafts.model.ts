@@ -1,7 +1,9 @@
 import { persistentMap } from '@nanostores/persistent';
 import type { Pm } from '#lib/shared/jira/adf.ts';
 
-type Draft = string | Pm;
+/** Keep the thread with the local document across reloads. toAdf serializes only its contents. */
+export type CommentDraft = Pm & { replyTo?: string };
+type Draft = string | CommentDraft;
 
 /**
  * An unsent comment belongs to one site and user. One key per issue also lets two tabs
@@ -26,7 +28,11 @@ export function draftsFor(site?: string, accountId?: string) {
 	);
 }
 
-type Composer = { read: () => Draft | undefined; replace: (value: Draft | undefined) => void };
+type Composer = {
+	read: () => Draft | undefined;
+	replace: (value: Draft | undefined) => void;
+	review?: (slot: string, value: Draft) => void;
+};
 const composers = new Map<string, Composer>();
 
 /** A reply may be refused after the original issue detail was closed and another opened. */
@@ -64,12 +70,25 @@ export function beginDraft(site: string, accountId: string, key: string, submitt
 	};
 }
 
+/** A different thread or uncertain delivery must never be prepended to the next message. */
+export function holdDraft(site: string, accountId: string, key: string, lost: Draft, id: string = crypto.randomUUID()) {
+	const slot = `${key}:review:${id}`;
+	const composer = composers.get(JSON.stringify([site, accountId, key]));
+	if (composer?.review) composer.review(slot, lost);
+	else draftsFor(site, accountId)?.setKey(slot, lost);
+}
+
 export function restoreDraft(site: string, accountId: string, key: string, lost: Draft) {
 	const drafts = draftsFor(site, accountId);
 	if (!drafts) return;
 	const composer = composers.get(JSON.stringify([site, accountId, key]));
 	// A live editor may have newer input than storage. Otherwise hydrate a fresh map, never the sender's old one.
 	const next = composer ? composer.read() : drafts.get()[key];
+	if (next && (typeof next !== typeof lost ||
+		(typeof next === 'object' && typeof lost === 'object' && next.replyTo !== lost.replyTo))) {
+		holdDraft(site, accountId, key, lost);
+		return;
+	}
 	const restored = prepend(lost, next);
 	const pending = handoffs.get(JSON.stringify([site, accountId, key]));
 	if (pending && same(next, pending.expected)) {

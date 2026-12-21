@@ -4,7 +4,9 @@ import { atom, computed, type WritableAtom } from 'nanostores';
 import { and, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
-import type { Grouping, Layout } from '#lib/modules/issue/model/grouping.ts';
+import { GROUPS, ORDERS, type Grouping, type Layout } from '#lib/modules/issue/model/grouping.ts';
+import { me } from '#lib/modules/session/model/session.model.ts';
+import { flag, listOf, mergeSelection, oneOf, options } from './personal-setting.ts';
 
 /** `mrs`: the issue's merge requests and their pipelines; on by default but on a phone, apart from `show` so a saved choice keeps it. */
 export type Mode = 'list' | 'board' | 'insights' | 'timeline';
@@ -19,13 +21,15 @@ export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'st
 export const chosenPeople = kept<Record<string, string[]>>('people', {});
 /** The rest of Filter, per view: `s:<status>`, `c:<status category>`, `t:<type>`, `l:<label>`, `m:<team>`, `y:<priority>`, `j:<project key>`, `r:<reporter's id>`, `v:<reviewer's id>`. */
 export const chosenFacets = kept<Record<string, string[]>>('facets', {});
-// Keep the original display preferences compatible with other tabs and older releases. New controls only arrange
-// the current session's matches. A saved Jira filter contains the query alone.
+// The old browser preferences are defaults until the view has a Cloud layout. Only Server/DC
+// continues to write the legacy format. A saved Jira filter still contains the query alone.
 const legacyGroups = new Set(['cat', 'status', 'assignee', 'type', 'priority', 'sprint', 'none']);
 const legacyOrders = new Set(['jira', 'updated', 'created', 'key', 'priority', 'status', 'assignee', 'type', 'summary']);
 const remembered = kept<Record<string, Display>>('display', {});
 const layouts = atom<Record<string, Display>>({});
-export const displays = computed([remembered, layouts], (previous, current) => {
+const cloudLayouts = atom<Record<string, Display>>({});
+export const displays = computed([remembered, layouts, me, cloudLayouts], (previous, current, account, cloud) => {
+	if (account?.kind === 'cloud') return { ...previous, ...cloud };
 	const merged = { ...previous };
 	for (const [view, layout] of Object.entries(current)) merged[view] = { ...previous[view], ...layout };
 	return merged;
@@ -33,11 +37,48 @@ export const displays = computed([remembered, layouts], (previous, current) => {
 /** The list/board choice from when it lived on its own. */
 export const oldModes = kept<Record<string, 'list' | 'board'>>('modes', {}).get();
 
+// Each view has its own preference. Adding more views never rewrites another layout or
+// exhausts a shared list. Only a view ID can appear in the key, never its JQL or title.
+const displayId = /^(?:mine|reported|recent|search|[fbr]-\d+|p-[a-zA-Z]\w*)$/;
+const group = oneOf(Object.keys(GROUPS));
+const settings = new Map<string, ReturnType<typeof options<Display>>>();
+function displaySetting(view: string) {
+	const known = settings.get(view);
+	if (known) return known;
+	const setting = options<Display>('view.' + view, {
+		mode: oneOf(['list', 'board', 'insights', 'timeline']), group, subgroup: group, boardSubgroup: group,
+		order: oneOf(Object.keys(ORDERS)), direction: oneOf(['asc', 'desc']), hierarchy: flag, outside: flag,
+		show: listOf(oneOf(PROPS)), mrs: flag
+	});
+	setting.value.listen((layout) => {
+		const next = { ...cloudLayouts.get() };
+		if (Object.keys(layout).length) next[view] = layout;
+		else delete next[view];
+		cloudLayouts.set(next);
+	});
+	settings.set(view, setting);
+	return setting;
+}
+export function loadDisplay(view: string) {
+	if (me.get()?.kind === 'cloud' && displayId.test(view)) return displaySetting(view).sync();
+}
+
 const save = <T>(store: WritableAtom<Record<string, T>>, view: string, value: T) => store.set({ ...store.get(), [view]: value });
 
 export const choose = (view: string, ids: string[]) => save(chosenPeople, view, ids);
 export const setFacets = (view: string, facets: string[]) => save(chosenFacets, view, facets);
-export function setDisplay(view: string, d: Display) {
+export function setDisplay(view: string, d: Display, beforeShow?: string[]) {
+	if (me.get()?.kind === 'cloud') {
+		if (!displayId.test(view)) return;
+		const previous: Display = { ...(oldModes[view] && { mode: oldModes[view] }), ...remembered.get()[view] };
+		displaySetting(view).edit((current) => {
+			const next = { ...(Object.keys(current).length ? current : previous), ...d };
+			if (d.show && beforeShow) next.show = mergeSelection(beforeShow, d.show, current.show);
+			if (d.order && !('direction' in d)) delete next.direction;
+			return next;
+		});
+		return;
+	}
 	const { mode, show, mrs, ...layout } = d;
 	const temporary = { ...layouts.get()[view], ...layout };
 	const preferences: Display = {};

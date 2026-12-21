@@ -33,7 +33,8 @@
 	import UserPen from '@lucide/svelte/icons/user-pen';
 	import UserPlus from '@lucide/svelte/icons/user-plus';
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
-	import { boards, BUILTIN, filters, findFilters, INBOX, knownSpaces, loadCatalog, openFilter, RELEASES, releases } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, availableFilters as filters, findFilters, INBOX, knownSpaces, loadCatalog, openFilter, RELEASES, releases, teamViews } from '#lib/modules/views/model/index.ts';
+	import { teamIcons } from '#lib/modules/views/components/sidebar/team-icons.ts';
 	import { issues } from '#lib/modules/issue/model/index.ts';
 	import { me, offline } from '#lib/modules/session/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
@@ -122,7 +123,8 @@
 			const match = (items: readonly View[]) => items.filter((v) => v.name.toLowerCase().includes(q))
 				.sort((a, b) => Number(b.name.toLowerCase() === q) - Number(a.name.toLowerCase() === q)).slice(0, 5);
 			const view = (v: View, Icon: typeof Command, shared = false): Entry => ({
-				id: v.id, label: v.name, Icon, detail: shared ? 'Shared' : v.release?.project,
+				id: v.id, label: v.name, Icon: $teamViews[v.id] ? teamIcons[$teamViews[v.id].symbol] : Icon,
+				detail: $teamViews[v.id] ? 'Team view' : shared ? 'Shared' : v.release?.project,
 				run: () => {
 					if (shared) openFilter(v);
 					if (v.id === 'search') onsearch('');

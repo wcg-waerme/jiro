@@ -56,7 +56,7 @@ test('compact issue sections and a single-line composer keep tools scrollable be
 	expect(jira.writes).toEqual([]);
 });
 
-test('Reply keeps the draft, adds one Jira permalink and waits for explicit submission', async ({ page }) => {
+test('Reply keeps its Jira Cloud thread and draft through a reload and waits for explicit submission', async ({ page }) => {
 	const jira = await fakeJira(page);
 	const issue = await open(page);
 	const editor = issue.locator('form .tiptap');
@@ -65,18 +65,23 @@ test('Reply keeps the draft, adds one Jira permalink and waits for explicit subm
 	await reply.tap();
 	await expect(editor).toBeFocused();
 	const href = 'https://demo.atlassian.net/browse/DEMO-1?focusedCommentId=c1';
-	await expect(editor.locator('a')).toHaveAttribute('href', href);
+	const target = issue.getByRole('link', { name: 'Replying to Ann Lee' });
+	await expect(target).toHaveAttribute('href', href);
 	await reply.tap();
-	await expect(editor.locator('a')).toHaveCount(1);
+	await expect(target).toHaveCount(1);
+	await expect(editor.locator('a')).toHaveCount(0);
 	await page.reload();
 	await expect(editor).toContainText('Keep this draft');
-	await expect(editor.locator('a')).toHaveAttribute('href', href);
+	await expect(target).toHaveAttribute('href', href);
 	expect(jira.writes).toEqual([]);
-	await issue.getByRole('button', { name: 'Comment', exact: true }).tap();
-	await expect.poll(() => jira.writes.find((w) => w.path.endsWith('/comment'))?.body.body.content).toMatchObject([
-		{ type: 'paragraph', content: [{ text: 'In reply to this comment', marks: [{ type: 'link', attrs: { href } }] }] },
-		{ type: 'paragraph', content: [{ text: 'Keep this draft' }] }
-	]);
+	await issue.getByRole('button', { name: 'Send reply', exact: true }).tap();
+	await expect.poll(() => jira.writes.find((w) => w.path.endsWith('/comment'))?.body).toMatchObject({
+		parentId: 'c1', body: { content: [{ type: 'paragraph', content: [{ text: 'Keep this draft' }] }] }
+	});
+	await expect(target).toHaveCount(0);
+	const saved = issue.locator('article[data-parent-id="c1"]');
+	await expect(saved).toContainText('Keep this draft');
+	await expect(saved).not.toContainText('sending…');
 });
 
 test('request replies stay with the confirmed audience and never include the agent reference', async ({ page }) => {
