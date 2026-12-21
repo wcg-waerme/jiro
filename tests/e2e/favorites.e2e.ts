@@ -266,3 +266,104 @@ test.describe('Favorites on a phone', () => {
 		await expect(page.getByRole('dialog')).toHaveCount(0);
 	});
 });
+
+test('Favorites: a fresh device reads Jira space and board stars beyond active spaces, with no writes', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await page.route('**/agile/1.0/board/81/configuration', (route) =>
+		route.fulfill({ json: { filter: { id: '70' }, columnConfig: { columns: [] } } }));
+	const pref = jira.favoritePreferences;
+	const host = 'demo.atlassian.net';
+	pref.set(host, '[["","p-DEMO","b-81","i-OPS-77"],["Today"]]');
+	let starred = true;
+	await page.route('**/api/2/project/search?*', (route) => {
+		const startAt = Number(new URL(route.request().url()).searchParams.get('startAt'));
+		const values = startAt ? [{ key: 'OPS', name: 'Operations', favourite: starred }] : [{ key: 'DEMO', name: 'Demo project', favourite: false }];
+		return route.fulfill({ json: { startAt, values, total: 2 } });
+	});
+	await page.route('**/agile/1.0/board?*', (route) => {
+		const query = new URL(route.request().url()).searchParams;
+		if (query.has('projectKeyOrId')) return route.fulfill({ json: { values: [] } });
+		const startAt = Number(query.get('startAt'));
+		const values = startAt ? [{ id: 7, name: 'Field work', type: 'scrum', favourite: starred }] :
+			[{ id: 81, name: 'On call', type: 'kanban' }, { id: 82, name: 'Unrelated', type: 'kanban' }];
+		return route.fulfill({ json: { startAt, values, isLast: startAt === 2 } });
+	});
+	await page.route('**/api/2/search/jql', (route) => {
+		const body = route.request().postDataJSON();
+		if (body.jql !== 'key in (OPS-77)') return route.fallback();
+		expect(body.fields).toEqual(['summary']);
+		return route.fulfill({ json: { issues: [{ key: 'OPS-77', fields: { summary: 'Replace pump' } }] } });
+	});
+	await signIn(page);
+	const favorites = page.getByRole('region', { name: 'Favorites' });
+	const pin = (name: string) => favorites.getByRole('button', { name, exact: true });
+	for (const name of ['Operations', 'Demo project', 'Field work', 'On call', 'OPS-77 · Replace pump']) await expect(pin(name)).toBeEnabled();
+	await expect(page.getByRole('navigation', { name: 'Sidebar' })).not.toContainText('Unrelated');
+	expect(jira.writes).toEqual([]);
+	await pin('Operations').click({ button: 'right' });
+	await page.getByRole('option', { name: 'Hide from Jiro Favorites' }).click();
+	await expect(pin('Operations')).toHaveCount(0);
+	await expect.poll(() => pref.get(host)).toContain('!p-OPS');
+	await page.reload();
+	await expect(pin('OPS-77 · Replace pump')).toBeVisible();
+	await expect(pin('Operations')).toHaveCount(0);
+	await pin('Favorites').click({ button: 'right' });
+	await page.getByRole('option', { name: 'Restore Jira favorites' }).click();
+	await expect(pin('Operations')).toBeVisible();
+	await pin('Operations').click({ button: 'right' });
+	await page.getByRole('option', { name: 'Move to Today' }).click();
+	await expect.poll(() => pref.get(host)).toContain('["Today","~p-OPS"]');
+	await expect(favorites.locator('[data-group="Today"]')).toContainText('Operations');
+	starred = false;
+	pref.set(host, pref.get(host)!.replace('"b-81"', '"b-81","recent"'));
+	await page.getByRole('button', { name: 'Sync', exact: true }).click();
+	await expect(pin('Recently updated')).toBeVisible();
+	await expect(pin('OPS-77 · Replace pump')).toBeVisible();
+	await expect(pin('Operations')).toHaveCount(0);
+	await expect(pin('Field work')).toHaveCount(0);
+	await expect(pin('Demo project')).toBeEnabled();
+	await expect(pin('On call')).toBeEnabled();
+	expect(jira.writes.map((w) => w.path)).toEqual(Array(3).fill('api/3/mypreferences'));
+});
+
+test('Favorites: a board pin works without directory access and loses its name when access is revoked', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.favoritePreferences.set('demo.atlassian.net', '[["","b-7"]]');
+	let allowed = true;
+	await page.route('**/agile/1.0/board?*', (route) => route.fulfill({ status: 403, json: {} }));
+	await page.route('**/agile/1.0/board/7', (route) => route.fulfill(allowed ?
+		{ json: { id: 7, name: 'Field work', type: 'scrum' } } : { status: 404, json: {} }));
+	await signIn(page);
+	const favorites = page.getByRole('region', { name: 'Favorites' });
+	await expect(favorites.getByRole('button', { name: 'Field work' })).toBeEnabled();
+	allowed = false;
+	await page.getByRole('button', { name: 'Sync', exact: true }).click();
+	await expect(favorites.getByRole('button', { name: 'Board 7' })).toBeDisabled();
+	await expect(page.getByRole('navigation', { name: 'Sidebar' })).not.toContainText('Field work');
+	expect(jira.writes).toEqual([]);
+});
+
+test('Favorites: slow board configuration keeps the star and name from a concurrent Sync', async ({ page }) => {
+	await fakeJira(page);
+	let starred = false;
+	await page.route('**/agile/1.0/board?*', (route) => route.fulfill({ json: {
+		values: [{ id: 7, name: starred ? 'Renamed' : 'Original', type: 'scrum', favourite: starred }], isLast: true
+	} }));
+	const config = Promise.withResolvers<void>();
+	const started = page.waitForRequest('**/board/7/configuration');
+	await page.route('**/board/7/configuration', async (route) => {
+		await config.promise;
+		await route.fallback();
+	});
+	await signIn(page);
+	await started;
+	starred = true;
+	await page.getByRole('button', { name: 'Sync', exact: true }).click();
+	const board = page.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Renamed' });
+	await expect(board).toBeVisible();
+	const resolved = page.waitForRequest('**/board/7/sprint?*');
+	config.resolve();
+	await resolved;
+	await board.click();
+	await expect(page.getByRole('heading', { name: 'Renamed' })).toBeVisible();
+});

@@ -80,6 +80,62 @@ test('the link picker keeps selection and accepts a link without opening the com
 	]);
 });
 
+test('editing one smart link preserves duplicate URLs, other card types and opaque Jira data after reload', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const url = 'https://example.org/before';
+	const after = 'https://example.org/after?q=1#notes';
+	const inline = { type: 'inlineCard', attrs: { url } };
+	const block = { type: 'blockCard', attrs: { url, localId: 'original' } };
+	const embed = { type: 'embedCard', attrs: { url, layout: 'center', width: 50 } };
+	const opaque = { type: 'blockCard', attrs: { data: { name: 'Keep me' } } };
+	const unsafe = { type: 'blockCard', attrs: { url: 'javascript:alert(1)' } };
+	const description = jira.issues[1].fields.description;
+	const paragraph = { type: 'paragraph', content: [inline, { type: 'text', text: ' and ' }, inline] };
+	const content = [...description.content, paragraph, block, embed, opaque, unsafe];
+	description.content = content as typeof description.content;
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const editor = page.locator('aside .tiptap').first();
+	await editor.locator('p').first().click();
+	await page.locator('aside').getByRole('button', { name: 'More formatting' }).first().click();
+	await page.getByRole('option', { name: 'Edit smart link' }).click();
+	const links = page.getByRole('combobox', { name: 'Smart link' });
+	await expect(links.locator('option')).toHaveCount(4);
+	await links.selectOption({ index: 2 });
+	const target = page.getByRole('textbox', { name: 'Smart link URL' });
+	await expect(target).toHaveValue(url);
+	await target.fill('javascript:alert(1)');
+	await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+	await target.fill(after);
+	await target.press('Enter');
+	await expect.poll(() => jira.writes.at(-1)?.body.fields?.description?.content).toEqual(
+		content.map((node) => node === block ? { ...block, attrs: { ...block.attrs, url: after } } : node)
+	);
+	await page.reload();
+	await expect(editor.getByRole('link', { name: after })).toHaveCount(1);
+	await expect(editor.getByRole('link', { name: url })).toHaveCount(3);
+});
+
+test('a newly inserted smart link can be corrected before posting a comment', async ({ page }) => {
+	const { editor, jira } = await comment(page);
+	await page.keyboard.type('/smart');
+	await page.keyboard.press('Enter');
+	const target = page.getByRole('textbox', { name: 'Smart link URL' });
+	await target.fill('https://example.org/first');
+	await target.press('Enter');
+	await expect(editor).toBeFocused();
+	await page.keyboard.type(' /edit');
+	await page.getByRole('option', { name: 'Edit smart link' }).click();
+	await expect(target).toHaveValue('https://example.org/first');
+	await target.fill('https://example.org/corrected');
+	await target.press('Enter');
+	await expect(editor).toBeFocused();
+	await page.keyboard.press('ControlOrMeta+Enter');
+	await expect.poll(() => jira.writes.at(-1)?.body.body.content[0].content[0]).toEqual({
+		type: 'inlineCard', attrs: { url: 'https://example.org/corrected' }
+	});
+});
+
 test('a table can gain a column before being posted as ADF', async ({ page }) => {
 	const { editor, form, jira } = await comment(page);
 	await page.keyboard.type('/table');

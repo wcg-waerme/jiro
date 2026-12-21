@@ -42,7 +42,7 @@
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
-	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
+	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, placedIds, pinTitles, jiraStars, favoriteAction, restoreJiraStars, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
 	import { boards, BUILTIN, filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, unreadInbox } from '#lib/modules/views/model/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { accounts, error, fail, me, offline } from '#lib/modules/session/model/index.ts';
@@ -78,16 +78,16 @@
 		const list = $favoriteGroups?.slice(1) ?? [];
 		return root?.manualFolders ? list : list.sort((a, b) => collator.compare(a.name, b.name));
 	});
-	const inFolder = $derived(new Set(folders.flatMap((f) => f.ids)));
+	const inFolder = $derived(new Set(folders.flatMap(placedIds)));
 	const sortedPins = (ids: string[]) => ids.map(favorite).sort(byName).map((v) => v.id);
 	const loose = $derived(orderedIds(root, sortedPins([...$favoriteIds].filter((id) => !inFolder.has(id)))));
-	const contents = $derived(new Map(folders.map((f) => [f.name, orderedIds(f, sortedPins(f.ids.filter((id) => $favoriteIds.has(id))))])));
+	const contents = $derived(new Map(folders.map((f) => [f.name, orderedIds(f, sortedPins(placedIds(f).filter((id) => $favoriteIds.has(id))))])));
 	let folded = $state<string[]>([]);
 	const visiblePin = (id: string) => !$closed.Favorites && $favoriteIds.has(id) && !folded.some((name) => contents.get(name)?.includes(id));
 	const selected = $derived(current.startsWith('r-') && !visiblePin(current) ? RELEASES.id : current);
 	function favorite(id: string): View {
 		const key = id.slice(2);
-		const name = id.startsWith('i-') ? [key, $issues[key]?.summary].filter(Boolean).join(' · ') :
+		const name = id.startsWith('i-') ? [key, $issues[key]?.summary ?? $pinTitles[key]].filter(Boolean).join(' · ') :
 			id.startsWith('b-') ? `Board ${key}` : id.startsWith('r-') ? `Release ${key}` : key;
 		return byId.get(id) ?? { id, name, jql: '' };
 	}
@@ -243,12 +243,12 @@
 		if (view) {
 			const pinned = $favoriteIds.has(view.id);
 			if ($canPin || view.id.startsWith('f-')) items.push({
-				label: pinned ? 'Remove from Favorites' : 'Add to Favorites',
+				label: favoriteAction(pinned, $jiraStars.has(view.id)),
 				Icon: pinned ? StarOff : Star, run: () => action(toggleFavorite(view))
 			});
 			if (pinned && $canPin) {
 				if (inFolder.has(view.id)) items.push({ label: 'Move out of folder', Icon: FolderMinus, run: () => action(moveFavorite(view.id, '')) });
-				for (const f of folders) if (!f.ids.includes(view.id))
+				for (const f of folders) if (!placedIds(f).includes(view.id))
 					items.push({ label: `Move to ${f.name}`, Icon: Folder, run: () => action(moveFavorite(view.id, f.name)) });
 			}
 			if (view.board) {
@@ -267,6 +267,8 @@
 		if (others.some((s) => !isClosed(s))) out.push({ label: 'Collapse others', Icon: ChevronsDownUp, run: () => closed.set({ ...$closed, ...Object.fromEntries(others.map((s) => [s, true])), [name]: false }) });
 		if (name === 'Favorites' && $canPin) {
 			out.push({ label: 'New folder', Icon: FolderPlus, run: () => nameFolder(anchor) });
+			if (root?.ids.some((id) => id.startsWith('!')))
+				out.push({ label: 'Restore Jira favorites', Icon: Star, run: () => action(restoreJiraStars()) });
 			if (root?.manualFolders || $favoriteGroups?.some((g) => g.manual))
 				out.push({ label: 'Sort alphabetically', Icon: ArrowDownAZ, run: () => action(resetFavoriteOrder()) });
 		}

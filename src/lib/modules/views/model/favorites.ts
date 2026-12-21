@@ -3,9 +3,11 @@ export type FavoriteGroup = { name: string; ids: string[]; manual?: boolean; man
 export const emptyGroups = (): FavoriteGroup[] => [{ name: '', ids: [] }];
 
 /** The preference is user editable. Only accept IDs that can safely be placed in a Jiro URL. */
-const PIN = /^(?:mine|reported|recent|inbox|releases|[frb]-\d+|p-[a-zA-Z][\w]*|i-[a-zA-Z][\w]*-\d+|[!~]b-\d+)$/;
-// ! hides a starred Jira board. ~ records its position without pinning a board Jira may later unstar.
+const PIN = /^(?:mine|reported|recent|inbox|releases|[fr]-\d+|[!~]?(?:b-\d+|p-[a-zA-Z]\w*)|i-[a-zA-Z]\w*-\d+)$/;
+// ! hides a Jira star in Jiro. ~ places it without keeping it pinned if Jira removes it.
 const pinId = (id: string) => id.replace(/^[!~]/, '');
+const readOnlyStar = (id: string) => id.startsWith('b-') || id.startsWith('p-');
+export const placedIds = (group: FavoriteGroup) => group.ids.filter((id) => !id.startsWith('!')).map(pinId);
 const invalid = () => new Error('Could not read the favorites preference in Jira. It was left unchanged.');
 
 export function decodeGroups(value: string): FavoriteGroup[] {
@@ -29,7 +31,7 @@ export function decodeGroups(value: string): FavoriteGroup[] {
 		if (manualFolders) ids.shift();
 		for (const id of ids) {
 			if (typeof id !== 'string' || !PIN.test(id) || entries.has(pinId(id))) throw invalid();
-			if (id.startsWith('~') && (name || !manual)) throw invalid();
+			if (id.startsWith('~') && !name && !manual) throw invalid();
 			entries.add(pinId(id));
 		}
 		return { name, ids, ...(manual && { manual }), ...(manualFolders && { manualFolders }) };
@@ -51,7 +53,7 @@ export function encodeGroups(groups: FavoriteGroup[]): string {
 export function orderedIds(group: FavoriteGroup | undefined, alphabetical: string[]) {
 	if (!group?.manual) return alphabetical;
 	const remaining = new Set(alphabetical);
-	return [...group.ids.filter((id) => !id.startsWith('!')).map(pinId).filter((id) => remaining.delete(id)), ...remaining];
+	return [...placedIds(group).filter((id) => remaining.delete(id)), ...remaining];
 }
 
 /** A null group orders the folders themselves. Reorder only the visible subset, leaving hidden pins intact. */
@@ -68,7 +70,7 @@ export function reordered(groups: FavoriteGroup[], folder: string | null, order:
 	const next = order.map((id) => {
 		if (target.ids.includes(id)) return id;
 		if (!folder && id.startsWith('f-')) return id;
-		if (!folder && id.startsWith('b-')) return '~' + id;
+		if (readOnlyStar(id) && (!folder || target.ids.includes('~' + id))) return '~' + id;
 		throw invalid();
 	});
 	let i = 0;
@@ -76,18 +78,19 @@ export function reordered(groups: FavoriteGroup[], folder: string | null, order:
 	return groups.map((g) => g === target ? { ...g, manual: true, ids: [...arranged, ...next.slice(i)] } : g);
 }
 
-/** Drop only the ordering metadata. Jira still owns the loose view and board stars. */
+/** Drop only the ordering metadata. Jira still owns the loose stars. */
 export function alphabeticalGroups(groups: FavoriteGroup[]): FavoriteGroup[] {
 	return groups.map(({ name, ids }) => ({ name, ids: name ? ids : ids.filter((id) => !id.startsWith('~') && !id.startsWith('f-')) }));
 }
 
-/** null removes the pin, '' moves it out of its folder. A starred board in Jira stays starred there. */
-export function moved(groups: FavoriteGroup[], id: string, folder: string | null, jiraBoard = false) {
+/** null removes the pin, '' moves it out of its folder. Preserve explicit Jiro pins even if Jira also starred them. */
+export function moved(groups: FavoriteGroup[], id: string, folder: string | null, jiraStar = false) {
 	if (folder !== null && !groups.some((g) => g.name === folder)) throw new Error('This folder no longer exists.');
+	const followsJira = jiraStar && !groups.some((g) => g.ids.includes(id));
 	return groups.map((g) => {
 		const next = g.ids.filter((x) => pinId(x) !== id);
-		if (g.name === folder && (g.name || g.manual || !id.startsWith('f-'))) next.push(id);
-		if (!g.name && folder === null && jiraBoard) next.push('!' + id);
+		if (g.name === folder && (g.name || g.manual || (!followsJira && !id.startsWith('f-')))) next.push(followsJira ? '~' + id : id);
+		if (!g.name && folder === null && jiraStar) next.push('!' + id);
 		return { ...g, ids: next };
 	});
 }
@@ -103,5 +106,5 @@ export function changedFolder(groups: FavoriteGroup[], from: string | null, to: 
 	if (!source) throw new Error('This folder no longer exists.');
 	if (to) return groups.map((g) => g === source ? { ...g, name: to } : g);
 	const rest = groups.filter((g) => g !== source);
-	return rest.map((g) => g.name ? g : { ...g, ids: [...g.ids, ...source.ids.filter((id) => g.manual || !id.startsWith('f-'))] });
+	return rest.map((g) => g.name ? g : { ...g, ids: [...g.ids, ...source.ids.filter((id) => g.manual || (!id.startsWith('~') && !id.startsWith('f-')))] });
 }
