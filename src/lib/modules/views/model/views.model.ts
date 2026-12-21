@@ -360,10 +360,20 @@ export function editFilter(v: View, q: string) {
 
 /** Saves a filter's draft to Jira as its JQL. */
 export async function saveDraft(v: View) {
-	const jql = asJql(drafts.get()[v.id] ?? '');
+	const account = me.get();
+	const draft = drafts.get()[v.id];
+	const jql = asJql(draft ?? '');
 	if (!jql) return;
 	const f = await api('PUT', `api/2/filter/${v.id.slice(2)}`, { name: v.name, jql });
-	keepFilters(filters.get().map((x) => (x.id === v.id ? { ...x, jql: f.jql ?? jql } : x)));
+	if (!sameSession(account)) return;
+	// A Jira filter editor need not own or star the view. Update both sources
+	// without turning a team-only entry into a personal filter.
+	const saved = f.jql ?? jql;
+	const shared = teamViews.get()[v.id];
+	if (shared) teamViews.set({ ...teamViews.get(), [v.id]: { ...shared, jql: saved } });
+	if (filters.get().some((x) => x.id === v.id))
+		keepFilters(filters.get().map((x) => (x.id === v.id ? { ...x, jql: saved } : x)));
+	if (drafts.get()[v.id] !== draft) return;
 	const { [v.id]: _, ...rest } = drafts.get();
 	drafts.set(rest);
 }

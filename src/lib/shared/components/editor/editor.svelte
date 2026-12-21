@@ -15,7 +15,7 @@
 	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import type { Transaction } from '@tiptap/pm/state';
 	import Formatting from './formatting.svelte';
-	import { clipboardHTML, pasteAdf } from './clipboard.ts';
+	import { clipboardFiles, clipboardHTML, pasteAdf } from './clipboard.ts';
 	import type { User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { Popup } from '#lib/shared/components/popup/index.ts';
@@ -183,7 +183,7 @@
 					return formatting?.keydown(e) ?? false;
 				},
 				transformPastedHTML: clipboardHTML,
-				handlePaste: (v, e) => files(e.clipboardData?.files ?? null) || pasteAdf(v, e.clipboardData),
+				handlePaste: (v, e) => pasteAdf(v, e.clipboardData) || files(clipboardFiles(e.clipboardData)),
 				handleDrop: (v, e) => files(e.dataTransfer?.files ?? null, v.posAtCoords({ left: e.clientX, top: e.clientY })?.pos)
 			},
 			onUpdate: ({ editor: e }) => {

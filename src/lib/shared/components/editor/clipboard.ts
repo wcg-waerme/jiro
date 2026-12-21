@@ -115,9 +115,30 @@ export function clipboardAdf(raw: string) {
 	} catch { /* malformed or unsupported: use the normal paste path */ }
 }
 
+const adfData = (data: DataTransfer) => data.getData('application/vnd.atlaskit.adf+json') ||
+	data.getData('application/vnd.atlassian.adf+json') || data.getData('application/x-atlassian-adf');
+
+// Spreadsheets and rich editors can include a PNG rendition of the copied text.
+// Prefer editable content and never attach that preview as a separate file.
+export function clipboardFiles(data: DataTransfer | null) {
+	if (!data?.files.length) return null;
+	const raw = adfData(data);
+	if (raw && clipboardAdf(raw)) return null;
+	const html = data.getData('text/html');
+	if (html) {
+		const source = document.createElement('template');
+		source.innerHTML = html;
+		source.content.querySelectorAll('script,style,template,noscript').forEach((el) => el.remove());
+		if (source.content.textContent?.trim() || source.content.querySelector('table')) return null;
+		// Copy Image can include a URL as plain text alongside the actual file.
+		if (source.content.querySelector('img')) return data.files;
+	}
+	return data.getData('text/plain').trim() ? null : data.files;
+}
+
 export function pasteAdf(view: EditorView, data?: DataTransfer | null) {
 	if (!data || view.state.selection.$from.parent.type.spec.code) return false;
-	const raw = data.getData('application/vnd.atlaskit.adf+json') || data.getData('application/vnd.atlassian.adf+json') || data.getData('application/x-atlassian-adf');
+	const raw = adfData(data);
 	const value = raw && clipboardAdf(raw);
 	if (!value) return false;
 	try {

@@ -28,6 +28,21 @@ test('Atlassian sign-in opens accessible team views and keeps the Jira favorite 
 	await expect(visible).toHaveCount(1);
 	await visible.click();
 	await expect(page.getByRole('heading', { name: 'Planning' })).toBeVisible();
+	// Jira allows this editor to update the query, independently of team ownership.
+	await page.route('**/api/2/filter/82', (route) => {
+		expect(route.request().method()).toBe('PUT');
+		included.jql = route.request().postDataJSON().jql;
+		return route.fulfill({ json: { id: '82', jql: included.jql } });
+	});
+	await page.getByRole('button', { name: 'Edit view query' }).click();
+	const query = page.getByRole('searchbox', { name: 'View query' });
+	const edited = 'project = DEMO AND priority = High';
+	await query.fill(edited);
+	await query.press('Enter');
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0);
+	await expect(query).toHaveValue(edited);
+	expect(included.jql).toBe(edited);
 	await visible.click({ button: 'right' });
 	await expect(page.getByRole('option', { name: 'Add to Favorites' })).toBeVisible();
 	await expect(page.getByRole('option', { name: 'Team view…' })).toHaveCount(0);

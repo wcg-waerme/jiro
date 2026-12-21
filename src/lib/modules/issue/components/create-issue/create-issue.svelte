@@ -22,6 +22,7 @@
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
+	import { clipboardFiles } from '#lib/shared/components/editor/clipboard.ts';
 	import { change, type Opt } from '#lib/shared/jira/fields.ts';
 	import { attach, create, createFields, findPeople, issues, issueTypes, people, projectKind, sameSession, searchPeople, seen, type ScreenField } from '#lib/modules/issue/model/index.ts';
 	import { FieldForm } from '#lib/modules/issue/components/field-form/index.ts';
@@ -298,7 +299,7 @@
 	oncancel={(e) => { if (busy || target) e.preventDefault(); }}
 >
 	<form bind:this={form} aria-busy={busy} class="flex min-h-0 flex-1 flex-col" onsubmit={submit}
-		onpastecapture={(e) => stage(e.clipboardData?.files, e)}
+		onpastecapture={(e) => stage(clipboardFiles(e.clipboardData), e)}
 		ondragover={(e) => { if (rich && e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
 		ondropcapture={(e) => stage(e.dataTransfer?.files, e)}>
 		<div inert={busy || !!target} class="flex shrink-0 items-center gap-2 px-4 pt-3 max-md:flex-wrap">

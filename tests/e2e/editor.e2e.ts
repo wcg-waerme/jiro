@@ -17,6 +17,7 @@ test('Jira clipboard HTML preserves formatting and links in lists without loadin
 	await page.route('https://untrusted.invalid/**', (route) => { requested = true; return route.abort(); });
 	await editor.evaluate((el) => {
 		const clipboardData = new DataTransfer();
+		clipboardData.items.add(new File(['preview'], 'page.png', { type: 'image/png' }));
 		clipboardData.setData('text/plain', 'fallback');
 		clipboardData.setData('text/html', `<div data-pm-slice='1 1 ["expand",{"title":"fake"}]'>
 			<p><span style="font-weight:700">Check</span> <a href="javascript:alert(1)">this</a></p>
@@ -49,6 +50,7 @@ test('Jira clipboard ADF wins over text when supported and falls back on malform
 			['{', ' tomorrow']
 		]) {
 			const clipboardData = new DataTransfer();
+			if (text === 'ignored') clipboardData.items.add(new File(['preview'], 'render.png', { type: 'image/png' }));
 			clipboardData.setData('application/vnd.atlaskit.adf+json', adf);
 			clipboardData.setData('text/plain', text);
 			el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));

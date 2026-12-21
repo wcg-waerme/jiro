@@ -21,6 +21,16 @@ test('New issue stages files locally, retries only a refused upload and starts C
 	const form = page.getByRole('dialog', { name: 'New issue' });
 	await form.getByLabel('Title').fill('Review the files');
 	await form.getByLabel('Create more').check();
+	const editor = form.locator('.tiptap');
+	await editor.click();
+	await editor.evaluate((el) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.items.add(new File(['preview'], 'table.png', { type: 'image/png' }));
+		clipboardData.setData('text/html', '<table><tr><td><strong>Figures</strong></td></tr></table>');
+		el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	});
+	await expect(editor.locator('td strong')).toHaveText('Figures');
+	await expect(form.getByRole('button', { name: 'Remove table.png' })).toHaveCount(0);
 	const chooser = page.waitForEvent('filechooser');
 	await form.getByRole('button', { name: 'Attach files' }).click();
 	await (await chooser).setFiles(['one.txt', 'remove.txt'].map((name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('abcde') })));
