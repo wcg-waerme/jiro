@@ -153,6 +153,13 @@ test('large favorites publish only complete sets and work in another browser', a
 	await expect(page.getByText(/Jira refused the favorites preference/).first()).toBeVisible();
 	expect([...jira.favoritePreferences.values()]).toEqual([legacy]);
 	await page.unroute(block);
+	// A gateway returning 200 instead of 204 is OK only if the part really made it to Jira.
+	await page.route(block, async (route) => {
+		if (route.request().method() !== 'PUT') return route.fallback();
+		const key = new URL(route.request().url()).searchParams.get('key')!;
+		jira.favoritePreferences.set(`${host}:${key}`, route.request().postData()!);
+		await route.fulfill({ status: 200 });
+	});
 	await pin.click();
 	await expect(page.getByRole('button', { name: 'Remove issue from Favorites' })).toBeVisible();
 	expect(jira.favoritePreferences.size).toBe(3);
@@ -170,6 +177,14 @@ test('large favorites publish only complete sets and work in another browser', a
 		await expect(other.getByText(/Could not load all favorites/).first()).toBeVisible();
 		expect(jira.favoritePreferences).toEqual(parts);
 		await other.unroute(block);
+		const root = '**/api/3/mypreferences?key=jiro.favorites.v1';
+		await other.route(root, (route) => route.request().method() === 'PUT'
+			? route.fulfill({ contentType: 'text/html', body: '<html>Sign in</html>' })
+			: route.fallback());
+		await remove.click();
+		await expect(other.getByText(/Could not confirm/).first()).toBeVisible();
+		expect(jira.favoritePreferences).toEqual(parts);
+		await other.unroute(root);
 		await remove.click();
 		await expect.poll(() => [...jira.favoritePreferences.values()]).toEqual([legacy]);
 	} finally {

@@ -154,7 +154,10 @@ test('a Cloud image without a filename in ADF remains openable when the thumbnai
 	await page.route('**/attachment/**', (route) => {
 		const req = route.request();
 		if (req.headers()['x-jiro-media-id'] === '1') return route.fulfill({ status: 204, headers: { 'X-Jiro-Media-Id': id } });
-		if (req.url().includes('/thumbnail/')) return route.fulfill({ status: 404 });
+		if (req.url().includes('/thumbnail/')) {
+			expect(new URL(req.url()).searchParams.get('fallbackToDefault')).toBe('false');
+			return route.fulfill({ status: 404 });
+		}
 		return route.fulfill({
 			contentType: 'image/png',
 			body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')

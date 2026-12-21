@@ -52,7 +52,15 @@
 	// made at once cost a switch to the board a few hundred ms
 	const CARDS = 30;
 	let grown = $state<Record<string, number>>({});
-	const room = (c: Column) => Math.max(grown[c.id] ?? CARDS, rowsOf(c).findIndex((i) => i.key === selected) + CARDS);
+	const room = (c: Column) => grown[c.id] ?? CARDS;
+	// Clearing the selection must not unmount the restored card or reset its column's scroll.
+	$effect.pre(() => {
+		if (!selected) return;
+		for (const c of cols) {
+			const index = rowsOf(c).findIndex((i) => i.key === selected);
+			if (index + CARDS > room(c)) grown[c.id] = index + CARDS;
+		}
+	});
 
 	function dragstart(e: DragEvent, i: Issue) {
 		e.dataTransfer!.effectAllowed = 'move';

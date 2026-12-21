@@ -91,14 +91,22 @@
 	// the first rows render, more as the end nears, and always down to the selected one: a thousand rows made at once
 	// cost a switch to the view a few hundred ms. A group heading counts as a row; groups past the budget wait whole
 	const ROWS = 80;
-	let grown = $state(ROWS);
-	const limit = $derived.by(() => {
+	let limit = $state(ROWS);
+	// Returning from detail can restore a row beyond the initial page. Keep those
+	// rows mounted when the cursor clears, otherwise the browser clamps scrollTop.
+	$effect.pre(() => {
+		if (!selected) return;
 		let n = 0;
 		for (const g of groups) {
 			if (folded(g) || !g.issues.length) n++;
-			else for (const i of rowsOf(g)) if (n++, i.key === selected) return Math.max(grown, n + ROWS);
+			else for (const i of rowsOf(g)) {
+				n++;
+				if (i.key === selected) {
+					if (n + ROWS > limit) limit = n + ROWS;
+					return;
+				}
+			}
 		}
-		return grown;
 	});
 	/** How many rows of each group render; -1: not the group yet. */
 	const room = $derived.by(() => {
@@ -225,7 +233,7 @@
 			</section>
 			{/if}
 		{/each}
-		{#if rest}<div class="h-px shrink-0" {@attach nearEnd(() => (grown = limit + ROWS * 2))}></div>
+		{#if rest}<div class="h-px shrink-0" {@attach nearEnd(() => (limit += ROWS * 2))}></div>
 		{:else if more}<p bind:this={end} class="flex h-9 shrink-0 items-center px-4 text-small text-text-faint" role="status">Loading more issues…</p>{/if}
 	</div>
 </div>

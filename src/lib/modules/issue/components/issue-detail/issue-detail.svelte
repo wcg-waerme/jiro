@@ -818,7 +818,7 @@
 							<div class="group/file flex h-12 min-w-0 snap-start items-center rounded-md border bg-card">
 								<a class="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-md hover:bg-hover" href={url(a)} target="_blank" rel="noreferrer" title={a.name} data-image={image ? a.name : undefined}>
 									{#if image && !failedThumbnails[a.id]}
-										<img class="h-full w-12 shrink-0 rounded-l-md border-r object-cover" src={rest(`api/3/attachment/thumbnail/${encodeURIComponent(a.id)}`)} alt="" loading="lazy"
+										<img class="h-full w-12 shrink-0 rounded-l-md border-r object-cover" src={rest(`api/3/attachment/thumbnail/${encodeURIComponent(a.id)}${rich ? '?fallbackToDefault=false' : ''}`)} alt="" loading="lazy"
 											onerror={(e) => {
 												const el = e.currentTarget as HTMLImageElement;
 												if (el.getAttribute('src') !== url(a)) el.setAttribute('src', url(a));

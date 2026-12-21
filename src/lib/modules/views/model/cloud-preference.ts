@@ -16,7 +16,7 @@ function checkAccount(account: Me) {
 export function cloudPreference<T>(name: 'favorites' | 'inbox', empty: () => T, decode: (text: string) => T, encode: (data: T) => string) {
 	const path = `api/3/mypreferences?key=jiro.${name}.v1`;
 
-	async function request(account: Me, value?: string | null, part = '') {
+	async function request(account: Me, value?: string | null, part = ''): Promise<string | null> {
 		checkAccount(account);
 		const response = await fetch(rest(path + part), {
 			method: value === undefined ? 'GET' : value === null ? 'DELETE' : 'PUT',
@@ -33,6 +33,11 @@ export function cloudPreference<T>(name: 'favorites' | 'inbox', empty: () => T, 
 			const err = new JiraError(`Jira refused the ${name} preference (${response.status}).`, response.status);
 			if (response.status === 401) fail(err);
 			throw err;
+		}
+		// Jira confirms a write with 204. A proxy may return e.g. a 200 sign-in
+		// page instead. Verify an ambiguous write before replacing any old data.
+		if (typeof value === 'string' && response.status !== 204 && await request(account, undefined, part) !== value) {
+			throw new Error(`Could not confirm the ${name} change in Jira. Refresh and try again.`);
 		}
 		return text;
 	}

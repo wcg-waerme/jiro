@@ -159,23 +159,35 @@ test('detail navigation includes unrendered list rows but skips folded groups', 
 	await expect(page.getByText('1 / 250', { exact: true })).toBeVisible();
 });
 
-test('back to a long list restores scroll, focus and marks', async ({ page }) => {
-	const jira = await fakeJira(page);
-	for (let n = 6; n <= 60; n++) jira.issues.push({ ...structuredClone(jira.issues[0]), key: `DEMO-${n}`, id: String(1000 + n) });
-	await signIn(page);
-	const list = page.locator('[data-issue-scroll=list]');
-	await row(page, 32).hover();
-	await page.keyboard.press('x');
-	await page.keyboard.press('ArrowDown');
-	const y = await list.evaluate((s) => s.scrollTop);
-	expect(y).toBeGreaterThan(0);
-	await page.keyboard.press('Enter');
-	await expect(page).toHaveURL(/DEMO-33$/);
-	await page.keyboard.press('Escape');
-	await expect(row(page, 33)).toBeFocused();
-	await expect(row(page, 32)).toHaveAttribute('aria-pressed', 'true');
-	await expect.poll(() => list.evaluate((s) => s.scrollTop)).toBe(y);
-});
+for (const layout of ['list', 'board']) {
+	test(`back to a long ${layout} restores scroll and keeps it when clearing marks`, async ({ page }) => {
+		const jira = await fakeJira(page);
+		for (let n = 6; n <= 200; n++) jira.issues.push({ ...structuredClone(jira.issues[0]), key: `DEMO-${n}`, id: String(1000 + n) });
+		await signIn(page);
+		await row(page, 1).waitFor();
+		if (layout === 'board') await page.keyboard.press('2');
+		const list = page.locator(layout === 'list' ? '[data-issue-scroll=list]' : '[data-issue-scroll^="column-"]').filter({ has: page.locator('[data-key="DEMO-1"]') });
+		await list.evaluate((s) => s.scrollTop = s.scrollHeight);
+		const n = layout === 'list' ? 130 : 45;
+		await row(page, n).hover();
+		await page.keyboard.press('x');
+		await page.keyboard.press('ArrowDown');
+		const y = await list.evaluate((s) => s.scrollTop);
+		expect(y).toBeGreaterThan(0);
+		await page.keyboard.press('Enter');
+		await expect(page).toHaveURL(new RegExp(`DEMO-${n + 1}$`));
+		await page.keyboard.press('Escape');
+		await expect(row(page, n + 1)).toBeFocused();
+		await expect(row(page, n)).toHaveAttribute('aria-pressed', 'true');
+		await expect.poll(() => list.evaluate((s) => s.scrollTop)).toBe(y);
+		await page.keyboard.press('Escape');
+		await expect(marked(page)).toHaveCount(0);
+		await expect(row(page, n + 1)).toBeInViewport();
+		expect(await list.evaluate((s) => s.scrollTop)).toBe(y);
+		await row(page, n + 2).click();
+		await expect(page).toHaveURL(new RegExp(`DEMO-${n + 2}$`));
+	});
+}
 
 test('bulk label changes close the picker if a target drops out of the filter', async ({ page }) => {
 	const jira = await fakeJira(page);
