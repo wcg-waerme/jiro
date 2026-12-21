@@ -35,6 +35,21 @@ test('editing one caption keeps media, unknown siblings, marks, and inline atoms
 	expect(source.content[1]).toEqual(caption);
 });
 
+test('ADF paste keeps merged cells aligned and falls back on invalid spans', () => {
+	const cell = (text: string, attrs?: Adf['attrs'], type = 'tableCell'): Adf =>
+		({ type, ...(attrs && { attrs }), content: [p(t(text))] });
+	const row = (...content: Adf[]) => ({ type: 'tableRow', content });
+	const table = (colspan: number) => doc({ type: 'table', content: [
+		row(cell('Heading', { colspan }, 'tableHeader')),
+		row(cell('Section', { rowspan: 2 }), cell('First')),
+		row(cell('Second'))
+	] });
+	const parsed = schema.nodeFromJSON(clipboardAdf(JSON.stringify(table(2))));
+	parsed.check();
+	expect(toAdf(parsed.toJSON())).toEqual(table(2));
+	for (const bad of [0, -1, 1.5, 100000]) expect(clipboardAdf(JSON.stringify(table(bad)))).toBeUndefined();
+});
+
 test('ADF clipboard data retains portable text and lists, discards untrusted metadata and rejects foreign media', () => {
 	const link = { type: 'text', text: 'Docs', marks: [{ type: 'link', attrs: { href: 'https://example.org/docs' } }] };
 	const list = { type: 'orderedList', attrs: { order: 4 }, content: [{ type: 'listItem', content: [p(t('test', 'strong'), link)] }] };

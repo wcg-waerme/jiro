@@ -94,6 +94,11 @@ export function clipboardAdf(raw: string) {
 			case 'tableHeader':
 			case 'tableCell': {
 				const out: Adf = { type, content: (n.content ?? []).map((c) => read(c, depth + 1)) };
+				if (type === 'tableHeader' || type === 'tableCell') {
+					const { colspan = 1, rowspan = 1 } = attrs ?? {};
+					if (![colspan, rowspan].every((span) => Number.isInteger(span) && span >= 1 && span <= 99)) throw new Error();
+					out.attrs = { colspan, rowspan };
+				}
 				if (type === 'heading' && Number.isInteger(attrs?.level)) out.attrs = { level: attrs!.level };
 				if (type === 'orderedList' && Number.isSafeInteger(attrs?.order)) out.attrs = { order: attrs!.order };
 				if (type === 'taskItem') out.attrs = { state: attrs?.state === 'DONE' ? 'DONE' : 'TODO' };

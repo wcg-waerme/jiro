@@ -12,6 +12,7 @@
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import Settings from '@lucide/svelte/icons/settings';
 	import GripVertical from '@lucide/svelte/icons/grip-vertical';
 	import Folder from '@lucide/svelte/icons/folder';
@@ -43,7 +44,7 @@
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
-	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, placedIds, pinTitles, jiraStars, favoriteAction, restoreJiraStars, reorderFavorites, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
+	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, placedIds, pinTitles, jiraStars, favoriteAction, restoreJiraStars, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
 	import { SECTIONS, sidebarSettings, sortOf, type Section } from '#lib/modules/views/model/index.ts';
 	import { byActivity, lastChanges } from '#lib/modules/views/model/sidebar.ts';
 	import PersonalSettings from './personal-settings.svelte';
@@ -288,6 +289,11 @@
 			out.push({ label: 'New folder', Icon: FolderPlus, run: () => nameFolder(anchor) });
 			if (root?.ids.some((id) => id.startsWith('!')))
 				out.push({ label: 'Restore Jira favorites', Icon: Star, run: () => action(restoreJiraStars()) });
+			if ($favoriteGroups?.some((g) => g.manual || g.manualFolders))
+				out.push({ label: 'Reset personal order…', Icon: RotateCcw, run: () => {
+					if (confirm('Reset the custom order of favorites and folders on all devices? Your favorites and folders will stay in place.'))
+						action(resetFavoriteOrder());
+				} });
 		}
 		if ($me?.kind === 'cloud') out.push({ label: 'Sort sidebar…', Icon: ArrowDownUp, run: openSettings });
 		if (name === 'Views') {

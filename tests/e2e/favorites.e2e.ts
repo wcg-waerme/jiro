@@ -79,6 +79,11 @@ test('Favorites: alphabetical views, drag, keyboard actions and a single selecte
 	await favorites.getByRole('button', { name: 'Reorder Alpha' }).press('Enter');
 	await page.getByRole('option', { name: 'Move up' }).click();
 	await expect(pins).toHaveText(['Alpha', 'Zulu']);
+	await favorites.getByRole('button', { name: 'Favorites', exact: true }).click({ button: 'right' });
+	page.once('dialog', (dialog) => dialog.accept());
+	await page.getByRole('option', { name: 'Reset personal order…' }).click();
+	await expect.poll(() => jira.favoritePreferences.get('demo.atlassian.net')).toBe('[[""]]');
+	await expect(pins).toHaveText(['Alpha', 'Zulu']);
 	expect(jira.favoriteFilters.size).toBe(2);
 });
 
