@@ -1,0 +1,142 @@
+import { env, getBuiltinModule } from 'node:process';
+import { join, isAbsolute } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { JIRO_HOSTS, JIRO_SECRET } from '$app/env/private';
+import { listed } from './guard.ts';
+import { seal, unseal } from './seal.ts';
+import type { Session } from './session.ts';
+
+const SCOPES = [
+	'offline_access', 'read:jira-user', 'read:jira-work', 'write:jira-work',
+	'read:user-configuration:jira', 'write:user-configuration:jira', 'delete:user-configuration:jira',
+	'read:servicedesk-request', 'write:servicedesk-request',
+	'read:project:jira', 'read:issue-details:jira', 'read:board-scope:jira-software', 'read:board-scope.admin:jira-software',
+	'write:board-scope:jira-software', 'read:sprint:jira-software', 'write:sprint:jira-software', 'write:issue:jira-software'
+].join(' ');
+
+/** Explicitly opt into one site. Neither the redirect URI nor the site comes from request headers. */
+export function config() {
+	const { ORIGIN: origin, JIRO_OAUTH_SITE: site, JIRO_OAUTH_CLIENT_ID: id, JIRO_OAUTH_CLIENT_SECRET: secret, JIRO_DATA_DIR: dir } = env;
+	if (!origin || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin) || !id || !secret || !dir || !isAbsolute(dir) ||
+		!JIRO_SECRET || JIRO_SECRET.length < 32 || !JIRO_HOSTS || !site || !/^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(site) ||
+		!listed(new URL(site).host, JIRO_HOSTS)) return null;
+	return { origin, site, id, secret, dir, redirect: origin + '/api/oauth/callback', key: JIRO_SECRET };
+}
+type Config = NonNullable<ReturnType<typeof config>>;
+
+let database: DatabaseSync | undefined;
+function grants(c: Config) {
+	if (database) return database;
+	// Lazy so the token-only path needs neither SQLite nor a writable filesystem.
+	const db = new (getBuiltinModule('node:sqlite')!.DatabaseSync)(join(c.dir, 'grants.sqlite'));
+	db.exec('CREATE TABLE IF NOT EXISTS grants (handle TEXT PRIMARY KEY, expires INTEGER NOT NULL, data TEXT NOT NULL) STRICT');
+	database = db;
+	return db;
+}
+
+type Tokens = { access: string; refresh: string; expires: number };
+type Grant = Tokens & { cloud: string; site: string; account: string; session: string };
+const gateway = (cloud: string) => 'https://api.atlassian.com/ex/jira/' + cloud;
+const auth = 'https://auth.atlassian.com';
+const flowTTL = 600_000;
+
+export async function begin(c: Config) {
+	const state = crypto.randomUUID();
+	const challenge = await seal(JSON.stringify({ state, site: c.site, until: Date.now() + flowTTL }), c.key);
+	const query = new URLSearchParams({
+		audience: 'api.atlassian.com', client_id: c.id, scope: SCOPES, redirect_uri: c.redirect,
+		state, response_type: 'code', prompt: 'consent'
+	});
+	return { challenge, url: auth + '/authorize?' + query };
+}
+
+async function exchange(c: Config, flow: Record<string, string>): Promise<Tokens | null> {
+	const res = await fetch(auth + '/oauth/token', {
+		method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ client_id: c.id, client_secret: c.secret, ...flow })
+	});
+	const data = await res.json();
+	if (!res.ok && data.error === 'invalid_grant') return null;
+	if (!res.ok || !data.access_token || !data.refresh_token || !(data.expires_in > 0)) throw new Error('Token exchange failed');
+	return { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000 };
+}
+
+async function get(url: string, access: string) {
+	const res = await fetch(url, {
+		redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { Authorization: 'Bearer ' + access, Accept: 'application/json' }
+	});
+	if (!res.ok) throw new Error('Jira authorization failed');
+	return res.json();
+}
+
+export async function callback(c: Config, query: URLSearchParams, cookie: string) {
+	const flow = cookie.startsWith('v1.') && JSON.parse(await unseal(cookie, c.key) || 'null');
+	const code = query.get('code');
+	if (!code || !flow?.state || flow.state !== query.get('state') || !(flow.until > Date.now()) || flow.site !== c.site) return null;
+	const tokens = await exchange(c, { grant_type: 'authorization_code', code, redirect_uri: c.redirect });
+	if (!tokens) return null;
+	const sites = await get('https://api.atlassian.com/oauth/token/accessible-resources', tokens.access);
+	const cloud = sites.find((item: { url: string; scopes: string[] }) => item.url === c.site && item.scopes?.includes('read:jira-work'))?.id;
+	if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(cloud)) return null;
+	const me = await get(gateway(cloud) + '/rest/api/3/myself', tokens.access);
+	if (!me.accountId || !me.displayName || me.active === false) return null;
+	const user = { id: me.accountId, name: me.displayName, avatar: me.avatarUrls?.['48x48'] };
+	const grant: Grant = { ...tokens, site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
+	const pending = crypto.randomUUID();
+	const db = grants(c);
+	db.prepare('DELETE FROM grants WHERE expires <= ?').run(Date.now());
+	const data = await seal(JSON.stringify({ grant, user }), c.key);
+	db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(pending, Date.now() + flowTTL, data);
+	return pending;
+}
+
+// Finish on a same-origin POST. The existing Strict multi-site cookie isn't available on Atlassian's redirect.
+export async function finish(c: Config, pending: string) {
+	const db = grants(c);
+	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data').get(pending, Date.now());
+	if (!row) return null;
+	const { grant, user } = JSON.parse(await unseal(String(row.data), c.key) || '{}');
+	if (!grant || grant.site !== c.site) return null;
+	const token = crypto.randomUUID();
+	const session: Session = { site: c.site, kind: 'cloud', oauth: true, sessionId: grant.session, token };
+	const data = await seal(JSON.stringify(grant), c.key);
+	db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, Date.now() + 30 * 86_400_000, data);
+	return { session, user };
+}
+
+export function forget(s: Session) {
+	const c = config();
+	if (s.oauth && c && c.site === s.site) grants(c).prepare('DELETE FROM grants WHERE handle = ?').run(s.token);
+}
+
+async function resolve(s: Session, c: Config): Promise<Grant | null> {
+	const db = grants(c);
+	const row = db.prepare('SELECT data FROM grants WHERE handle = ? AND expires > ?').get(s.token, Date.now());
+	if (!row || typeof row.data !== 'string' || !row.data.startsWith('v1.')) return null;
+	const grant = JSON.parse(await unseal(row.data, c.key) || 'null') as Grant | null;
+	if (!grant || grant.session !== s.sessionId || grant.site !== c.site || !grant.account) return null;
+	if (grant.expires > Date.now() + 60_000) return grant;
+	const tokens = await exchange(c, { grant_type: 'refresh_token', refresh_token: grant.refresh });
+	if (!tokens) {
+		forget(s);
+		return null;
+	}
+	const renewed = { ...grant, ...tokens };
+	const sealed = await seal(JSON.stringify(renewed), c.key);
+	// A logout during renewal must never resurrect the session.
+	const result = db.prepare('UPDATE grants SET data = ? WHERE handle = ? AND data = ?').run(sealed, s.token, row.data);
+	return result.changes ? renewed : null;
+}
+
+// One process owns the volume. Concurrent reads share a single rotating refresh token exchange.
+const pending = new Map<string, Promise<Grant | null>>();
+export async function credentials(s: Session) {
+	const c = config();
+	if (!s.oauth || !s.sessionId || !c || s.site !== c.site) return null;
+	const current = pending.get(s.token) ?? resolve(s, c).finally(() => pending.delete(s.token));
+	pending.set(s.token, current);
+	const grant = await current;
+	if (!grant || grant.session !== s.sessionId) return null;
+	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account };
+}

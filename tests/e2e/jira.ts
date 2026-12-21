@@ -22,6 +22,11 @@ const TEAMS = [
 	{ id: '11', value: 'Orion' }
 ];
 const doc = (text: string) => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+type Comment = {
+	id: string; author: typeof ME; body: ReturnType<typeof doc>; created: string;
+	parentId?: string; visibility?: { type: string; value: string }; jsdPublic?: boolean;
+	properties?: Array<{ key: string; value: { id: string } }>;
+};
 
 const issue = (n: number, summary: string, status: keyof typeof STATUS, assignee: typeof ME | null, extra: Record<string, unknown> = {}) => ({
 	id: String(1000 + n),
@@ -43,7 +48,7 @@ const issue = (n: number, summary: string, status: keyof typeof STATUS, assignee
 		customfield_3: n === 2 ? '2026-11-25' : null,
 		resolutiondate: status === 'done' ? `2026-12-0${n}T10:00:00.000+0000` : null,
 		description: doc(`Steps to reproduce ${summary}`),
-		comment: { comments: n === 1 ? [{ id: 'c1', author: ANN, body: doc('Looks good to me'), created: '2026-12-01T09:00:00.000+0000' }] : [] },
+		comment: { comments: (n === 1 ? [{ id: 'c1', author: ANN, body: doc('Looks good to me'), created: '2026-12-01T09:00:00.000+0000' }] : []) as Comment[] },
 		attachment: [],
 		subtasks: [],
 		issuelinks: [] as any[],
@@ -98,6 +103,8 @@ export async function fakeJira(page: Page) {
 		/** Accept the next comment but disconnect before the browser gets the acknowledgement. */
 		dropCommentResponse: false,
 		holdCommentResponse: null as Promise<void> | null,
+		ignoreCommentParent: false,
+		commentPageSize: 100,
 		/** The GitLab token is given: its MRs answer, their pipeline `pipeline`; a failed one's job is "unit tests". */
 		gitlab: false,
 		pipeline: 'failed',
@@ -108,6 +115,8 @@ export async function fakeJira(page: Page) {
 		sessionId: 'demo-login' as string | undefined,
 		favoritePreferences: new Map<string, string>(),
 		inboxPreferences: new Map<string, string>(),
+		settings: new Map<string, string>(),
+		settingsWrites: [] as Write[],
 		filters: [] as Array<{ id: string; name: string; jql: string }>,
 		/** A Scrum board on DEMO, when a test gives it one: its sprints, any state. */
 		scrum: false,
@@ -157,19 +166,24 @@ export async function fakeJira(page: Page) {
 
 		if (path === 'api/3/mypreferences') {
 			const key = url.searchParams.get('key');
-			if (key && (key === 'jiro.favorites.v1' || key.startsWith('jiro.favorites.v1.') || key === 'jiro.inbox.v1')) {
-				const slot = key.startsWith('jiro.favorites.v1.') ? `${host}:${key}` : host;
-				const preferences = key === 'jiro.inbox.v1' ? jira.inboxPreferences : jira.favoritePreferences;
+			const settings = key === 'jiro.settings.v1' || key?.startsWith('jiro.settings.v1.');
+			const inbox = key === 'jiro.inbox.v1' || key?.startsWith('jiro.inbox.v1.');
+			if (key && (settings || key === 'jiro.favorites.v1' || key.startsWith('jiro.favorites.v1.') || inbox)) {
+				const slot = settings || key.startsWith('jiro.favorites.v1.') || key.startsWith('jiro.inbox.v1.') ? `${host}:${key}` : host;
+				const preferences = settings ? jira.settings : inbox ? jira.inboxPreferences : jira.favoritePreferences;
 				if (req.headers()['x-jiro-session'] !== jira.sessionId) return json(route, {}, 401);
 				if (method === 'PUT') {
 					if (jira.refuse) return json(route, jira.refuse.body, jira.refuse.status);
 					const value = body;
 					if (!req.headers()['content-type']?.startsWith('text/plain') || value.length > 255) return json(route, {}, 400);
-					jira.writes.push({ method, path, body: value });
+					if (settings) jira.settingsWrites.push({ method, path: path + url.search, body: value });
+					else jira.writes.push({ method, path, body: value });
 					preferences.set(slot, value);
 					return route.fulfill({ status: 204 });
 				}
 				if (method === 'DELETE') {
+					if (settings && jira.refuse) return json(route, jira.refuse.body, jira.refuse.status);
+					if (settings) jira.settingsWrites.push({ method, path: path + url.search, body });
 					preferences.delete(slot);
 					return route.fulfill({ status: 204 });
 				}
@@ -242,12 +256,17 @@ export async function fakeJira(page: Page) {
 			}
 			else if (path.endsWith('/transitions') && i) i.fields.status = Object.values(STATUS).find((s) => s.id === body.transition.id)!;
 			else if (path.endsWith('/comment') && i) {
-				i.fields.comment.comments.push({ id: `c${Date.now()}`, author: ME, body: body.body, properties: body.properties, created: new Date().toISOString() } as any);
+				const created: Comment = {
+					id: `c${Date.now()}`, author: ME, body: body.body, properties: body.properties, created: new Date().toISOString(),
+					...(body.parentId && !jira.ignoreCommentParent && { parentId: body.parentId })
+				};
+				i.fields.comment.comments.push(created);
 				if (jira.holdCommentResponse) await jira.holdCommentResponse;
 				if (jira.dropCommentResponse) {
 					jira.dropCommentResponse = false;
 					return route.abort('connectionreset');
 				}
+				return json(route, created, 201);
 			}
 			else if (path.endsWith('/worklog') && i) {
 				const t = i.fields.timetracking;
@@ -287,12 +306,24 @@ export async function fakeJira(page: Page) {
 			return json(route, {}, 200);
 		}
 
-		const comments = path.match(/^api\/3\/issue\/([A-Z]+-\d+)\/comment$/);
-		if (comments) return json(route, { comments: find(comments[1])!.fields.comment.comments.map(({ id, author }) => ({ id, author })) });
+		const comments = path.match(/^api\/3\/issue\/([A-Z]+-\d+)\/comment(?:\/([^/]+))?$/);
+		if (comments) {
+			const rows = find(comments[1])?.fields.comment.comments;
+			if (!rows) return json(route, {}, 404);
+			if (comments[2]) {
+				const row = rows.find((c) => c.id === comments[2]);
+				return json(route, row ?? {}, row ? 200 : 404);
+			}
+			const startAt = Number(url.searchParams.get('startAt') ?? 0);
+			const maxResults = Math.min(Number(url.searchParams.get('maxResults') ?? 50), jira.commentPageSize);
+			const sorted = rows.slice().sort((a, b) => Date.parse(a.created) - Date.parse(b.created));
+			if (url.searchParams.get('orderBy') === '-created') sorted.reverse();
+			return json(route, { startAt, maxResults, total: rows.length, comments: sorted.slice(startAt, startAt + maxResults) });
+		}
 		const marker = path.match(/^api\/3\/comment\/([^/]+)\/properties\/jiro\.submission$/);
 		if (marker) {
 			const c = jira.issues.flatMap((i) => i.fields.comment.comments).find((c) => c.id === marker[1]);
-			const prop = (c as any)?.properties?.find((p: any) => p.key === 'jiro.submission');
+			const prop = c?.properties?.find((p) => p.key === 'jiro.submission');
 			return json(route, prop ?? {}, prop ? 200 : 404);
 		}
 		const m = path.match(/^api\/[23]\/issue\/([A-Z]+-\d+)(\/editmeta)?$/);

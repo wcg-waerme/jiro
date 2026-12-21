@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { canRank, columns, group } from '#lib/modules/issue/model/grouping.ts';
 import { displays, setDisplay } from '#lib/modules/views/model/display.model.ts';
+import { me } from '#lib/modules/session/model/session.model.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import type { Issue, Ref, Status } from '#lib/shared/jira/api.ts';
 
@@ -91,15 +92,21 @@ test('configured columns retain unique identity, mapped issues once and no off-b
 	expect(canRank({ hierarchy: true })).toBe(false);
 });
 
-test('switching a mode preserves its browser preference without saving the session layout', () => {
-	const id = 'transient-test';
-	setDisplay(id, { order: 'due', direction: 'desc', group: 'reporter', subgroup: 'team', hierarchy: true });
-	setDisplay(id, { mode: 'board', show: ['key'] });
-	expect(displays.get()[id]).toMatchObject({ mode: 'board', show: ['key'], subgroup: 'team', order: 'due', hierarchy: true });
-	const persisted = () => kept<Record<string, unknown>>('display', {}).get()[id];
-	expect(persisted()).toEqual({ mode: 'board', show: ['key'] });
-	setDisplay(id, { order: 'priority', group: 'status' });
-	expect(persisted()).toEqual({ mode: 'board', show: ['key'], order: 'priority', group: 'status' });
-	expect(displays.get()[id]).toMatchObject({ order: 'priority', group: 'status', subgroup: 'team', hierarchy: true });
-	expect(displays.get()[id].direction).toBeUndefined();
+test('Server/DC keeps the browser mode without saving the session layout', () => {
+	const previous = me.get();
+	me.set({ site: 'https://demo.invalid', user: { id: '1', name: 'User' }, kind: 'server' });
+	try {
+		const id = 'transient-test';
+		setDisplay(id, { order: 'due', direction: 'desc', group: 'reporter', subgroup: 'team', hierarchy: true });
+		setDisplay(id, { mode: 'board', show: ['key'] });
+		expect(displays.get()[id]).toMatchObject({ mode: 'board', show: ['key'], subgroup: 'team', order: 'due', hierarchy: true });
+		const persisted = () => kept<Record<string, unknown>>('display', {}).get()[id];
+		expect(persisted()).toEqual({ mode: 'board', show: ['key'] });
+		setDisplay(id, { order: 'priority', group: 'status' });
+		expect(persisted()).toEqual({ mode: 'board', show: ['key'], order: 'priority', group: 'status' });
+		expect(displays.get()[id]).toMatchObject({ order: 'priority', group: 'status', subgroup: 'team', hierarchy: true });
+		expect(displays.get()[id].direction).toBeUndefined();
+	} finally {
+		me.set(previous);
+	}
 });

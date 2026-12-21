@@ -1,8 +1,9 @@
 // bun test: Jira Cloud's ADF through Tiptap and back
 import { expect, test } from 'bun:test';
 import { getSchema } from '@tiptap/core';
-import { mediaNode, toAdf, toPm, type Adf, type File } from '#lib/shared/jira/adf.ts';
-import { extensions } from '#lib/shared/components/editor/schema.ts';
+import { captionDoc, mediaNode, toAdf, toPm, withCaption, type Adf, type File } from '#lib/shared/jira/adf.ts';
+import { captionExtensions, extensions } from '#lib/shared/components/editor/schema.ts';
+import { clipboardAdf } from '#lib/shared/components/editor/clipboard.ts';
 
 const doc = (...content: Adf[]): Adf => ({ type: 'doc', version: 1, content });
 const p = (...content: Adf[]): Adf => ({ type: 'paragraph', content });
@@ -11,6 +12,56 @@ const t = (text: string, ...marks: string[]): Adf => ({ type: 'text', text, ...(
 // through Tiptap's own schema, as the editor holds it: an attribute the schema doesn't declare would be dropped here
 const schema = getSchema(extensions());
 const roundTrip = (adf: Adf, files: File[] = []) => toAdf(schema.nodeFromJSON(toPm(adf, files)).toJSON());
+
+test('editing one caption keeps media, unknown siblings, marks, and inline atoms', () => {
+	const media = { type: 'media', attrs: { id: 'm', collection: 'original', alt: 'shot.png' } };
+	const future = { type: 'customNode', attrs: { opaque: true } };
+	const caption = { type: 'caption', attrs: { localId: 'original' }, content: [
+		t('Before', 'strong'), { type: 'inlineExtension', attrs: { extensionKey: 'opaque' } },
+		{ type: 'text', text: ' link', marks: [{ type: 'link', attrs: { href: 'https://example.org/', title: 'Docs' } }] },
+		{ type: 'text', text: ' colour', marks: [{ type: 'textColor', attrs: { color: '#004477' } }] }
+	] };
+	const source = { type: 'mediaSingle', content: [media, caption, future] };
+	const captions = getSchema(captionExtensions());
+	const value = captions.nodeFromJSON(captionDoc(source));
+	value.check();
+	expect(() => captions.nodeFromJSON(toPm(doc(p(t('one')), p(t('two'))))).check()).toThrow();
+	const edited = value.toJSON();
+	edited.content[0].content[0].text = 'After';
+	expect(withCaption(source, edited).content).toEqual([
+		media, { ...caption, content: [t('After', 'strong'), ...caption.content.slice(1)] }, future
+	]);
+	expect(withCaption(source, toPm(null)).content).toEqual([media, future]);
+	expect(source.content[1]).toEqual(caption);
+});
+
+test('ADF paste keeps merged cells aligned and falls back on invalid spans', () => {
+	const cell = (text: string, attrs?: Adf['attrs'], type = 'tableCell'): Adf =>
+		({ type, ...(attrs && { attrs }), content: [p(t(text))] });
+	const row = (...content: Adf[]) => ({ type: 'tableRow', content });
+	const table = (colspan: number) => doc({ type: 'table', content: [
+		row(cell('Heading', { colspan }, 'tableHeader')),
+		row(cell('Section', { rowspan: 2 }), cell('First')),
+		row(cell('Second'))
+	] });
+	const parsed = schema.nodeFromJSON(clipboardAdf(JSON.stringify(table(2))));
+	parsed.check();
+	expect(toAdf(parsed.toJSON())).toEqual(table(2));
+	for (const bad of [0, -1, 1.5, 100000]) expect(clipboardAdf(JSON.stringify(table(bad)))).toBeUndefined();
+});
+
+test('ADF clipboard data retains portable text and lists, discards untrusted metadata and rejects foreign media', () => {
+	const link = { type: 'text', text: 'Docs', marks: [{ type: 'link', attrs: { href: 'https://example.org/docs' } }] };
+	const list = { type: 'orderedList', attrs: { order: 4 }, content: [{ type: 'listItem', content: [p(t('test', 'strong'), link)] }] };
+	const data = doc(list, p({ type: 'text', text: 'unsafe', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }));
+	const value = schema.nodeFromJSON(clipboardAdf(JSON.stringify(data)));
+	value.check();
+	expect(toAdf(value.toJSON())).toEqual(doc(list, p(t('unsafe'))));
+	for (const source of [
+		'{', JSON.stringify(doc({ type: 'mediaSingle' })), JSON.stringify(doc(p({ type: 'inlineCard', attrs: { url: 'javascript:bad' } }))),
+		JSON.stringify(doc(p({ type: 'mention', attrs: { id: 'x', text: ['script'] } })))
+	]) expect(clipboardAdf(source)).toBeUndefined();
+});
 
 test('what Tiptap has a node for goes there and back unchanged', () => {
 	const adf = doc(

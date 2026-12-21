@@ -1,6 +1,6 @@
 import { atom, onMount } from 'nanostores';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { cloudPreference, currentCloud } from './cloud-preference.ts';
+import { cloudPreference, currentCloud, PARTS_LIMIT } from './cloud-preference.ts';
 
 export type InboxEntry = { dismissedAt?: string; snoozedUntil?: string };
 type Triage = Record<string, InboxEntry>;
@@ -27,7 +27,7 @@ function encode(entries: Triage) {
 	const text = Object.entries(entries).map(([key, { dismissedAt, snoozedUntil }]) =>
 		key + (dismissedAt ? ':' + Date.parse(dismissedAt).toString(36) : '') +
 		(snoozedUntil ? '~' + Date.parse(snoozedUntil).toString(36) : '')).join(',') || '-';
-	if (text.length > 255) throw new Error('Jira allows 255 characters for Inbox. Restore an item to make room.');
+	if (text.length > PARTS_LIMIT) throw new Error(`Inbox is full (${PARTS_LIMIT} characters). Restore an item to make room.`);
 	return text;
 }
 
@@ -56,7 +56,7 @@ function milliseconds(value: string) {
 function decode(text: string): Triage {
 	const entries: Triage = {};
 	if (text === '-') return entries;
-	if (text.length > 255) throw invalid();
+	if (text.length > PARTS_LIMIT) throw invalid();
 	const seen = new Set<string>();
 	const now = Date.now();
 	for (const row of text.split(',')) {

@@ -11,7 +11,9 @@
 	import Command from '@lucide/svelte/icons/command';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
-	import ArrowDownAZ from '@lucide/svelte/icons/arrow-down-a-z';
+	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import Settings from '@lucide/svelte/icons/settings';
 	import GripVertical from '@lucide/svelte/icons/grip-vertical';
 	import Folder from '@lucide/svelte/icons/folder';
 	import FolderPlus from '@lucide/svelte/icons/folder-plus';
@@ -43,7 +45,13 @@
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, placedIds, pinTitles, jiraStars, favoriteAction, restoreJiraStars, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
-	import { boards, BUILTIN, filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, unreadInbox } from '#lib/modules/views/model/index.ts';
+	import { SECTIONS, sidebarSettings, sortOf, type Section } from '#lib/modules/views/model/index.ts';
+	import { byActivity, lastChanges } from '#lib/modules/views/model/sidebar.ts';
+	import PersonalSettings from './personal-settings.svelte';
+	import { boards, BUILTIN, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, unreadInbox, teamError, teamViews } from '#lib/modules/views/model/index.ts';
+	import { teamIcons } from './team-icons.ts';
+	import TeamViewMenu from './team-view.svelte';
+	import type { TeamView } from '#lib/shared/jira/team-view.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { accounts, error, fail, me, offline } from '#lib/modules/session/model/index.ts';
 	import { switchTo } from '#lib/modules/app/model/index.ts';
@@ -68,20 +76,23 @@
 
 	const ICONS: Record<string, typeof Inbox> = { mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
 	const byId = $derived(new Map([...BUILTIN, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
-	const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-	const byName = (a: View, b: View) => collator.compare(a.name, b.name) || a.id.localeCompare(b.id);
-	const views = $derived([...$filters].sort(byName));
-	const spaces = $derived([...$projects].sort(byName));
-	const sortedBoards = $derived([...$boards].sort(byName));
+	const order = (section: Section) => sortOf(section, $sidebarSettings);
+	const changes = $derived(SECTIONS.some((s) => order(s) === 'changed') ? lastChanges($issues, $lists) : new Map<string, number>());
+	const compare = (section: Section) => byActivity(order(section), $sidebarSettings.recent ?? [], changes);
+	const views = $derived([...$filters].sort(compare('Views').view));
+	const spaces = $derived([...$projects].sort(compare('Spaces').view));
+	const sortedBoards = $derived([...$boards].sort(compare('Boards').view));
+	const personal = $derived(order('Favorites') === 'personal');
+	const favorites = $derived(compare('Favorites'));
 	const root = $derived($favoriteGroups?.[0]);
 	const folders = $derived.by(() => {
 		const list = $favoriteGroups?.slice(1) ?? [];
-		return root?.manualFolders ? list : list.sort((a, b) => collator.compare(a.name, b.name));
+		return personal && root?.manualFolders ? list : list.sort(favorites.folder);
 	});
 	const inFolder = $derived(new Set(folders.flatMap(placedIds)));
-	const sortedPins = (ids: string[]) => ids.map(favorite).sort(byName).map((v) => v.id);
-	const loose = $derived(orderedIds(root, sortedPins([...$favoriteIds].filter((id) => !inFolder.has(id)))));
-	const contents = $derived(new Map(folders.map((f) => [f.name, orderedIds(f, sortedPins(placedIds(f).filter((id) => $favoriteIds.has(id))))])));
+	const sortedPins = (ids: string[]) => ids.map(favorite).sort(favorites.view).map((v) => v.id);
+	const loose = $derived(orderedIds(personal ? root : undefined, sortedPins([...$favoriteIds].filter((id) => !inFolder.has(id)))));
+	const contents = $derived(new Map(folders.map((f) => [f.name, orderedIds(personal ? f : undefined, sortedPins(placedIds(f).filter((id) => $favoriteIds.has(id))))])));
 	let folded = $state<string[]>([]);
 	const visiblePin = (id: string) => !$closed.Favorites && $favoriteIds.has(id) && !folded.some((name) => contents.get(name)?.includes(id));
 	const selected = $derived(current.startsWith('r-') && !visiblePin(current) ? RELEASES.id : current);
@@ -125,10 +136,16 @@
 	type Target = { name: string; view?: View; group?: string | null };
 	type Menu = Target & { anchor: Box; owner: HTMLElement };
 	let menu = $state<Menu | null>(null);
+	let team = $state.raw<{ view: View; initial?: TeamView; anchor: Box }>();
 	let problem = $state('');
 	let naming = $state<{ anchor: Box; from: string | null; name: string } | null>(null);
 	let saving = $state(false);
-	const SECTIONS = ['Favorites', 'Views', 'Boards', 'Spaces'];
+	let workspaceButton = $state<HTMLButtonElement>();
+	let settings = $state(false);
+	function openSettings() {
+		document.getElementById('workspace')?.hidePopover();
+		settings = true;
+	}
 
 	function action(promise: Promise<void>) {
 		problem = '';
@@ -172,7 +189,7 @@
 	}
 
 	const keyOf = (t: Target) => t.view?.id ?? t.name;
-	const peers = (group: Target['group']) => group === undefined ? [] : group === null ? folders.map((f) => f.name) : group ? contents.get(group) ?? [] : loose;
+	const peers = (group: Target['group']) => !personal || group === undefined ? [] : group === null ? folders.map((f) => f.name) : group ? contents.get(group) ?? [] : loose;
 	function moveTo(target: Target, to: number) {
 		const ids = [...peers(target.group)];
 		const from = ids.indexOf(keyOf(target));
@@ -251,6 +268,9 @@
 				for (const f of folders) if (!placedIds(f).includes(view.id))
 					items.push({ label: `Move to ${f.name}`, Icon: Folder, run: () => action(moveFavorite(view.id, f.name)) });
 			}
+			if ($me?.oauth && view.id.startsWith('f-') && $teamViews[view.id]?.owner !== false)
+				items.push({ label: 'Team view…', Icon: teamIcons.People,
+					run: () => team = { view, initial: $teamViews[view.id], anchor } });
 			if (view.board) {
 				const off = hidden.includes(view.id);
 				items.push({ label: off ? 'Show board' : 'Hide board', Icon: off ? Eye : EyeOff, run: () => toggleBoard(view.id) });
@@ -269,9 +289,13 @@
 			out.push({ label: 'New folder', Icon: FolderPlus, run: () => nameFolder(anchor) });
 			if (root?.ids.some((id) => id.startsWith('!')))
 				out.push({ label: 'Restore Jira favorites', Icon: Star, run: () => action(restoreJiraStars()) });
-			if (root?.manualFolders || $favoriteGroups?.some((g) => g.manual))
-				out.push({ label: 'Sort alphabetically', Icon: ArrowDownAZ, run: () => action(resetFavoriteOrder()) });
+			if ($favoriteGroups?.some((g) => g.manual || g.manualFolders))
+				out.push({ label: 'Reset personal order…', Icon: RotateCcw, run: () => {
+					if (confirm('Reset the custom order of favorites and folders on all devices? Your favorites and folders will stay in place.'))
+						action(resetFavoriteOrder());
+				} });
 		}
+		if ($me?.kind === 'cloud') out.push({ label: 'Sort sidebar…', Icon: ArrowDownUp, run: openSettings });
 		if (name === 'Views') {
 			out.push({ label: 'New view', Icon: Plus, run: newView });
 			out.push({ label: 'Find a Jira view…', Icon: Search, run: onsearch });
@@ -314,7 +338,8 @@
 	{@const builtin = BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
 	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || v.id.startsWith('f-') || !!v.board)}
 	{@const issue = v.id.startsWith('i-')}
-	{@const Icon = ICONS[v.id] ?? (issue ? Ticket : v.id.startsWith('b-') ? Kanban : v.release ? Rocket : PanelsTopLeft)}
+	{@const shared = $teamViews[v.id]}
+	{@const Icon = shared ? teamIcons[shared.symbol] : ICONS[v.id] ?? (issue ? Ticket : v.id.startsWith('b-') ? Kanban : v.release ? Rocket : PanelsTopLeft)}
 	{@const count = fresh(v)}
 	<div role="group" aria-label={v.name} data-rank={group === undefined ? undefined : v.id} data-group={group}
 		class="{row} {indicator(target)} {active ? 'bg-selected text-text' : 'text-text-muted max-md:text-text hover:text-text'}"
@@ -325,6 +350,7 @@
 			{#if v.id.startsWith('p-')}<span class="grid size-icon shrink-0 place-items-center"><ProjectIcon name={v.name} avatar={v.avatar} /></span>
 			{:else}<Icon class="size-icon shrink-0 text-text-muted" />{/if}
 			<span class="flex-1 truncate">{v.name}</span>
+			{#if shared}<span class="sr-only">Team view</span>{/if}
 			{#if count}<span class="shrink-0 rounded-full bg-selected px-1.5 text-tiny font-medium text-accent tabular-nums" aria-label="{count} unread" title="{count} unread">{count > 99 ? '99+' : count}</span>{/if}
 		</button>
 		{#if hasMenu}{@render actions(target)}{/if}
@@ -359,7 +385,7 @@
 	onclickcapture={(e) => { if (held) { e.preventDefault(); e.stopPropagation(); held = false; } }}>
 	<!-- the head stays while the views scroll under it -->
 	<div class="rail-head sticky top-0 z-10 flex h-12 shrink-0 items-center gap-1 bg-sidebar [anchor-name:--sidebar-head]">
-		<button class="flex h-control min-w-0 items-center gap-2 rounded-md px-2 hover:bg-hover [anchor-name:--workspace]" popovertarget="workspace" aria-label={workspace} title={$offline ? `Offline, showing the cache: ${$error}` : $error ? `Jira refused: ${$error}` : $me?.site}>
+		<button bind:this={workspaceButton} onclick={() => (settings = false)} class="flex h-control min-w-0 items-center gap-2 rounded-md px-2 hover:bg-hover [anchor-name:--workspace]" popovertarget="workspace" aria-label={workspace} title={$offline ? `Offline, showing the cache: ${$error}` : $error ? `Jira refused: ${$error}` : $me?.site}>
 			<span class="relative grid size-5 shrink-0 place-items-center rounded-md bg-accent max-md:rounded-sm text-tiny font-semibold text-on-accent uppercase">
 				{workspace[0]}
 				<!-- red: no Jira, the cache only; amber: Jira answered with an error -->
@@ -387,6 +413,9 @@
 				<Avatar user={$me.user} />
 				<span class="min-w-0 flex-1 truncate">{$me.user.name}</span>
 			</div>
+			{#if $me.kind === 'cloud'}
+				<button class="flex h-control w-full items-center gap-2 rounded-inner px-2 text-left hover:bg-hover pointer-coarse:min-h-11" aria-haspopup="dialog" onclick={openSettings}><Settings class="size-icon-sm text-text-muted" />Personal settings</button>
+			{/if}
 			<div class="my-1 border-t"></div>
 			{#each $accounts as a (a.site)}
 				<button class="flex h-control w-full items-center gap-2 rounded-inner px-2 text-left hover:bg-hover" aria-pressed={a.site === $me.site} title={a.site} onclick={() => a.site !== $me.site && switchTo(a.site)}>
@@ -433,6 +462,7 @@
 	<section aria-label="Views">
 		{@render heading('Views')}
 		{#if !isClosed('Views')}
+			{#if $teamError}<p class="px-2 py-1 text-small text-danger">{$teamError}</p>{/if}
 			{#each views as v (v.id)}{@render entry(v)}
 			{:else}<p class="px-2 py-1 text-small text-text-faint max-md:px-3">No saved views</p>{/each}
 		{/if}
@@ -459,10 +489,18 @@
 	{#if $releases.length}<div class="mt-4">{@render entry(RELEASES)}</div>{/if}
 </nav>
 
+{#if settings && workspaceButton}
+	<PersonalSettings owner={workspaceButton} onclose={() => (settings = false)} />
+{/if}
+
 {#if menu}
 	<Picker anchor={menu.anchor} owner={menu.owner} options={menuItems.map((a) => ({ id: a.label, label: a.label, value: a }))} placeholder="{menu.name}…" onpick={(a: Item) => ((menu = null), a.run())} onclose={() => (menu = null)}>
 		{#snippet icon(a: Item)}<a.Icon class="size-icon-sm shrink-0 text-text-muted" />{/snippet}
 	</Picker>
+{/if}
+
+{#if team}
+	<TeamViewMenu {...team} onclose={() => team = undefined} />
 {/if}
 
 {#if naming}

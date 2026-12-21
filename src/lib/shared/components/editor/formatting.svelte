@@ -4,11 +4,7 @@
 	import ListChecks from '@lucide/svelte/icons/list-checks';
 	import List from '@lucide/svelte/icons/list';
 	import ListOrdered from '@lucide/svelte/icons/list-ordered';
-	import Bold from '@lucide/svelte/icons/bold';
-	import Italic from '@lucide/svelte/icons/italic';
-	import Strikethrough from '@lucide/svelte/icons/strikethrough';
-	import Underline from '@lucide/svelte/icons/underline';
-	import Code from '@lucide/svelte/icons/code';
+	import { inline } from './inline-tools.ts';
 	import Heading from '@lucide/svelte/icons/heading';
 	import Quote from '@lucide/svelte/icons/quote';
 	import SquareCode from '@lucide/svelte/icons/square-code';
@@ -27,13 +23,6 @@
 	const { editor, attach, choosing }: { editor: Editor; attach?: () => void; choosing: boolean } = $props();
 	const touch = matchMedia('(pointer: coarse)').matches;
 
-	const inline = [
-		{ icon: Bold, label: 'Bold', type: 'bold', run: (e: Editor) => e.commands.toggleBold() },
-		{ icon: Italic, label: 'Italic', type: 'italic', run: (e: Editor) => e.commands.toggleItalic() },
-		{ icon: Underline, label: 'Underline', type: 'underline', run: (e: Editor) => e.commands.toggleUnderline() },
-		{ icon: Strikethrough, label: 'Strikethrough', type: 'strike', run: (e: Editor) => e.commands.toggleStrike() },
-		{ icon: Code, label: 'Inline code', type: 'code', run: (e: Editor) => e.commands.toggleCode() }
-	];
 	const blocks = [
 		{ icon: List, label: 'Bullet list', type: 'bulletList', run: (e: Editor) => e.commands.toggleBulletList() },
 		{ icon: ListOrdered, label: 'Numbered list', type: 'orderedList', run: (e: Editor) => e.commands.toggleOrderedList() },

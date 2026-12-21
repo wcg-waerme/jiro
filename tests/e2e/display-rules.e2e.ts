@@ -174,7 +174,7 @@ test('hierarchy uses matched parents across types and keeps undated timeline chi
 	expect(jira.writes).toEqual([]);
 });
 
-test('each list group and board column has its own subgroups, with no duplicated issues or stored layout', async ({ page }) => {
+test('list and board keep distinct subgroups and a shared order in the personal layout', async ({ page }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);
 	await row(page, 1).waitFor();
@@ -190,10 +190,16 @@ test('each list group and board column has its own subgroups, with no duplicated
 	await menu.getByLabel('Ordering').selectOption('due');
 	await menu.getByLabel('Direction').selectOption('desc');
 	await expect.poll(() => keys(page)).toEqual(['DEMO-2', 'DEMO-1', 'DEMO-3', 'DEMO-4', 'DEMO-5']);
+	await expect(menu.getByRole('status')).toContainText('Display options sync');
 	await page.keyboard.press('Escape');
 	await page.reload();
 	await expect(page.locator('[data-issue-scroll=board]')).toBeVisible();
-	await expect(page.locator('[data-subgroup]')).toHaveCount(0);
-	await expect.poll(() => keys(page)).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-3', 'DEMO-4', 'DEMO-5']);
+	await expect(page.locator('section[aria-label="Open"] [data-subgroup]')).toHaveText(/Egor Tester\s*2/);
+	await expect.poll(() => keys(page)).toEqual(['DEMO-2', 'DEMO-1', 'DEMO-3', 'DEMO-4', 'DEMO-5']);
+	await display(page).click();
+	await menu.getByRole('button', { name: 'List', exact: true }).click();
+	await expect(menu.getByLabel('Subgroup')).toHaveValue('type');
+	await expect(list.locator('[data-subgroup]')).toHaveCount(4);
+	expect(jira.settingsWrites.length).toBeGreaterThan(0);
 	expect(jira.writes).toEqual([]);
 });

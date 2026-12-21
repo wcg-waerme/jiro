@@ -1,14 +1,14 @@
 // The editor's schema: what ADF has a node or mark for (src/lib/adf.ts), plus opaque atoms for the rest, so nothing in a
 // Jira document is lost by editing it here.
 import { Extension, Mark, Node } from '@tiptap/core';
-import type { DOMOutputSpec } from '@tiptap/pm/model';
+import { DOMSerializer, type DOMOutputSpec, type Node as PmNode } from '@tiptap/pm/model';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Mention from '@tiptap/extension-mention';
 import { TableKit } from '@tiptap/extension-table';
 import { Placeholder } from '@tiptap/extensions';
 import StarterKit from '@tiptap/starter-kit';
 import type { SuggestionOptions } from '@tiptap/suggestion';
-import type { File, View } from '#lib/shared/jira/adf.ts';
+import { captionDoc, type File, type View } from '#lib/shared/jira/adf.ts';
 import { rest } from '#lib/shared/jira/api.ts';
 
 /** An attachment's bytes, through the proxy (Jira serves them signed in). */
@@ -22,27 +22,36 @@ function file(f: File): DOMOutputSpec {
 }
 
 /** How an opaque atom shows (`view`, made by toPm). Its `adf` is what goes back to Jira. */
-function show(v: View | null, inline: boolean): DOMOutputSpec {
+function show(node: PmNode, inline: boolean): DOMOutputSpec {
+	const v: View | null = node.attrs.view;
 	const tag = inline ? 'span' : 'div';
 	if (v?.files?.length) {
 		const files = v.files.map(file);
 		if (v.href) files.push(['a', { href: v.href, target: '_blank', rel: 'noreferrer', class: 'adf-file' }, v.text ?? v.href]);
-		if (v.caption) files.push(['span', { class: 'adf-caption' }, v.caption]);
+		if (node.attrs.adf?.type === 'mediaSingle' && v.caption !== undefined) {
+			// Use the same safe mark and atom renderers in a comment and a live description.
+			const schema = node.type.schema;
+			const paragraph = schema.nodeFromJSON(captionDoc(node.attrs.adf)).firstChild!;
+			const caption = document.createElement('span');
+			caption.className = 'adf-caption';
+			caption.append(DOMSerializer.fromSchema(schema).serializeFragment(paragraph.content));
+			files.push(caption);
+		}
 		return [tag, { class: 'adf-files', contenteditable: 'false', ...(v.width && { style: 'width: ' + v.width + '%' }) }, ...files];
 	}
 	if (v?.href) return ['a', { href: v.href, target: '_blank', rel: 'noreferrer' }, v.text || v.href];
 	return [tag, { class: `adf-opaque adf-${v?.kind ?? 'text'}`, contenteditable: 'false', title: inline ? null : 'Edit this in Jira' }, v?.text || (v?.kind ?? '')];
 }
 
-const opaque = (name: string, inline: boolean) =>
+const opaque = (name: string, inline: boolean, selectable = true) =>
 	Node.create({
 		name,
 		group: inline ? 'inline' : 'block',
 		inline,
 		atom: true,
-		selectable: true,
+		selectable,
 		addAttributes: () => ({ adf: { default: null, rendered: false }, view: { default: null, rendered: false } }),
-		renderHTML: ({ node }) => show(node.attrs.view, inline)
+		renderHTML: ({ node }) => show(node, inline)
 	});
 
 /** Text marks Tiptap has no mark for (colour, sub/superscript…), carried as they are; a text colour shows. */
@@ -114,20 +123,33 @@ const Expand = Node.create({
 
 export type Person = { id: string; label: string };
 
+const link = { autolink: true, openOnClick: false, defaultProtocol: 'https' };
+const inline = (people?: Partial<SuggestionOptions<Person>>, selectable = true) => [
+	Mention.configure({ HTMLAttributes: { class: 'mention' }, ...(people && { suggestion: people }) }),
+	opaque('adfInline', true, selectable),
+	AdfMarks,
+	AdfAttrs
+];
+
+export const captionExtensions = () => [
+	StarterKit.configure({ link, trailingNode: false, document: false }),
+	Node.create({ name: 'doc', topNode: true, content: 'paragraph' }),
+	// Clicking into a short caption should place a caret rather than select and replace an opaque atom.
+	...inline(undefined, false),
+	Placeholder.configure({ placeholder: 'Caption' })
+];
+
 /** `people`: the `@` suggestion's search and menu; without it mentions show but can't be typed. */
 export const extensions = (placeholder = '', people?: Partial<SuggestionOptions<Person>>) => [
-	StarterKit.configure({ link: { autolink: true, openOnClick: false, defaultProtocol: 'https' }, trailingNode: false }),
+	StarterKit.configure({ link, trailingNode: false }),
 	TableKit.configure({ table: { renderWrapper: true } }),
 	TaskList,
 	// the editor's own view of an item names its type too, as the static HTML of a comment does: the CSS finds both
 	// Jira's task items hold inline text and subtasks. Don't offer block transforms we cannot serialize.
 	TaskItem.extend({ content: () => 'paragraph+ taskList*' }).configure({ nested: true, HTMLAttributes: { 'data-type': 'taskItem' } }),
-	Mention.configure({ HTMLAttributes: { class: 'mention' }, ...(people && { suggestion: people }) }),
 	Panel,
 	Expand,
 	opaque('adfBlock', false),
-	opaque('adfInline', true),
-	AdfMarks,
-	AdfAttrs,
+	...inline(people),
 	Placeholder.configure({ placeholder })
 ];

@@ -1,0 +1,14 @@
+# Optional overlay. Supply it after compose.production.yaml on one instance.
+services:
+  app:
+    environment:
+      JIRO_OAUTH_SITE: ${JIRO_OAUTH_SITE:?set exact HTTPS Jira Cloud site}
+      JIRO_OAUTH_CLIENT_ID: ${JIRO_OAUTH_CLIENT_ID:?set Atlassian app id}
+      JIRO_OAUTH_CLIENT_SECRET: ${JIRO_OAUTH_CLIENT_SECRET:?set Atlassian app secret}
+      JIRO_DATA_DIR: /var/lib/jiro
+    volumes:
+      - type: bind
+        source: ${JIRO_DATA_PATH:?set absolute host data directory}
+        target: /var/lib/jiro
+        bind:
+          create_host_path: false

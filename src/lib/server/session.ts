@@ -4,7 +4,7 @@ import { listed } from './guard.ts';
 import { seal, unseal } from './seal.ts';
 
 /** Where Jira is and how to sign in to it: Cloud takes an email and an API token, Server/DC a personal access token. */
-export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string };
+export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string; oauth?: true };
 
 // httpOnly, same site, and sealed with JIRO_SECRET when it is set (seal.ts). A cookie holds 4 KB: about eight sites.
 const COOKIE = 'jiro';
@@ -22,9 +22,10 @@ export function reachable(site: unknown): boolean {
 /** Every site signed in to. The cookie is the browser's to write: a site in it the proxy may not call is not one. */
 export async function all(cookies: Cookies): Promise<Session[]> {
 	try {
-		const s = JSON.parse(await unseal(cookies.get(COOKIE) ?? '', JIRO_SECRET) || '[]');
+		const raw = cookies.get(COOKIE) ?? '';
+		const s = JSON.parse(await unseal(raw, JIRO_SECRET) || '[]');
 		// the cookie of one site, before there were several
-		return (Array.isArray(s) ? s : [s]).filter((x) => reachable(x?.site));
+		return (Array.isArray(s) ? s : [s]).filter((x) => reachable(x?.site) && (!x.oauth || raw.startsWith('v1.')));
 	} catch {
 		return [];
 	}
@@ -43,9 +44,15 @@ const write = async (cookies: Cookies, list: Session[]) =>
 		: cookies.delete(COOKIE, { path: '/' });
 
 /** Adds the site, or replaces its credentials. */
-export const save = async (cookies: Cookies, s: Session) => write(cookies, [...(await all(cookies)).filter((x) => x.site !== s.site), s]);
+async function replace(cookies: Cookies, site: string, next?: Session) {
+	const old = await all(cookies);
+	const keep = old.filter((x) => x.site !== site);
+	await write(cookies, next ? [...keep, next] : keep);
+	for (const x of old) if (!keep.includes(x) && x.oauth) (await import('./oauth.ts')).forget(x);
+}
 
-export const drop = async (cookies: Cookies, site: string) => write(cookies, (await all(cookies)).filter((x) => x.site !== site));
+export const save = (cookies: Cookies, s: Session) => replace(cookies, s.site, s);
+export const drop = (cookies: Cookies, site: string) => replace(cookies, site);
 
 const base64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 

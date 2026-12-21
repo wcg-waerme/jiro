@@ -46,7 +46,8 @@
 	import { fileUrl } from '#lib/shared/components/editor/schema.ts';
 	import { arrange, change, editor, quiet, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { wiki } from '#lib/shared/jira/wiki.ts';
-	import { dur, rest, secs, type Attachment, type Change, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
+	import { dur, rest, secs, type Attachment, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
+	import { commentFeed, type CommentDraft } from '#lib/modules/issue/model/index.ts';
 	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, beginDraft, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, day, rem, type Box } from '#lib/shared/helpers/ui.ts';
@@ -95,7 +96,6 @@
 	const starred = $derived($favoriteIds.has('i-' + issue.key));
 	let scroller: HTMLDivElement;
 	let reply = $state<HTMLFormElement>();
-	let composerEditor = $state<Editor>();
 	let requestComposer = $state<RequestComposer>();
 	let showReplyLink = $state(false);
 
@@ -216,12 +216,7 @@
 		viewing = { images, index: images.findIndex((i) => i.src === a.href), from: (a.querySelector('img') ?? a).getBoundingClientRect() };
 	}
 
-	type Entry = { at: string; comment?: Comment; change?: Change };
-	const activity = $derived(
-		[...(issue.comments ?? []).map((c) => ({ at: c.created, comment: c })), ...($feed === 'activity' ? (issue.history ?? []) : []).map((h) => ({ at: h.created, change: h }))].sort(
-			(a: Entry, b: Entry) => ($newest ? b.at.localeCompare(a.at) : a.at.localeCompare(b.at))
-		) as Entry[]
-	);
+	const activity = $derived(commentFeed(issue.comments ?? [], $newest, $feed === 'activity' ? issue.history ?? [] : undefined));
 	const done = $derived(issue.subtasks?.filter((s) => s.status.cat === 'done').length ?? 0);
 	// links by how they relate: "blocks", "is blocked by", "relates to"
 	const links = $derived(Object.entries(Object.groupBy(issue.links ?? [], (l) => l.label)));
@@ -259,12 +254,23 @@
 		return () => (active = false);
 	});
 	const audienceOf = (c: Comment) => c.jsdPublic == null ? audiences[c.id] : c.jsdPublic ? 'public' : 'internal';
-	const commentUrl = (c: Comment) => `${site}/browse/${encodeURIComponent(issue.key)}?focusedCommentId=${encodeURIComponent(c.id)}`;
+	const commentUrl = (c: Pick<Comment, 'id'>) => `${site}/browse/${encodeURIComponent(issue.key)}?focusedCommentId=${encodeURIComponent(c.id)}`;
 
 	// An older queued comment can return to this issue without an audience.
 	// Keep it separate for manual review, never seed a customer reply with it.
 	const drafts = draftsFor(account?.site, account?.user.id);
 	const left = untrack(() => drafts?.get()[issue.key]);
+	let parentId = $state(typeof left === 'object' ? left.replyTo : undefined);
+	const parent = $derived(parentId && issue.comments?.find((c) => c.id === parentId));
+	const allowed = (c?: Comment) => !!c && !c.pending && !c.restricted && c.jsdPublic !== false;
+	const blocked = $derived(!!parentId && (!rich || !parent || !allowed(parent) || !!parent.parentId));
+	const review = $derived(Object.entries($drafts ?? {}).filter(([slot, value]) => slot.startsWith(issue.key + ':review:') && value));
+	function snapshot(value: Pm): CommentDraft {
+		const result: CommentDraft = $state.snapshot(value);
+		if (parentId) result.replyTo = parentId;
+		else delete result.replyTo;
+		return result;
+	}
 	let draft = $state(typeof left === 'string' ? left : '');
 	let doc = $state<Pm>();
 	// a refused comment's document, put back into the composer
@@ -272,40 +278,51 @@
 	$effect(() => {
 		// the editor hands its document over once mounted
 		if (!ordinary || !drafts || $me?.site !== account?.site || $me?.user.id !== account?.user.id || (rich && !doc)) return;
-		const now = rich ? doc && toAdf(doc) && doc : draft.trim() && draft;
+		const now = rich ? doc && toAdf(doc) && snapshot(doc) : draft.trim() && draft;
 		const key = untrack(() => issue.key);
-		drafts.setKey(key, now ? $state.snapshot(now) : undefined);
+		drafts.setKey(key, now || undefined);
 	});
 	// Remount empty as soon as the optimistic pending comment appears.
 	let sent = $state(0);
 	let replyUploads = $state(0);
+	function replaceDraft(value?: string | CommentDraft) {
+		if (!rich || typeof value === 'string') {
+			draft = typeof value === 'string' ? value : '';
+			return;
+		}
+		const focused = reply?.contains(document.activeElement);
+		parentId = value?.replyTo;
+		back = value ?? { type: 'doc', content: [{ type: 'paragraph' }] };
+		doc = value;
+		sent++;
+		if (focused) tick().then(focusReply);
+	}
 	if (account) {
 		const key = untrack(() => issue.key);
 		onDestroy(registerComposer(account.site, account.user.id, key, {
 			read() {
 				if (!rich) return draft;
 				const current = doc ?? back;
-				return toAdf(current) ? $state.snapshot(current) : undefined;
+				return toAdf(current) ? snapshot(current) : undefined;
 			},
-			replace(value) {
-				if (!rich || typeof value === 'string') {
-					draft = typeof value === 'string' ? value : '';
-					return;
-				}
-				const focused = reply?.contains(document.activeElement);
-				back = value ?? { type: 'doc', content: [{ type: 'paragraph' }] };
-				doc = value;
-				sent++;
-				if (focused) tick().then(focusReply);
-			}
+			replace: replaceDraft,
+			review: (slot, value) => drafts?.setKey(slot, value)
 		}));
 	}
 	let preparing = $state(false);
 	const hasComment = $derived(!!(rich ? doc && toAdf(doc) : draft.trim()));
 
-	// Jira's comment API accepts a regular comment with a permalink. Never copy
-	// the original author's name or text into a potentially wider audience.
-	function replyTo(c: Comment) {
+	function resume(slot: string, value: string | CommentDraft) {
+		if (preparing || replyUploads || hasComment || !ordinary || !sameSession(account)) return;
+		drafts?.setKey(issue.key, value);
+		replaceDraft(value);
+		drafts?.setKey(slot, undefined);
+		tick().then(focusReply);
+	}
+
+	// Cloud threads use the root comment. Never copy another author's name or
+	// text into the document, even on Server/DC where only links are available.
+	function replyTo(c: Comment, root?: Comment) {
 		if (!c.id || c.pending || preparing || !sameSession(account)) return;
 		const href = commentUrl(c);
 		if (!ordinary) {
@@ -313,22 +330,23 @@
 			if (target && access === 'agent') requestComposer?.replyTo(target, href);
 			return;
 		}
-		if (c.jsdPublic === false) return;
-		const label = 'In reply to this comment';
-		if (rich) composerEditor?.prependLink(label, href);
-		else {
-			const prefix = `[${label}|${href}]\n`;
+		if (!allowed(c)) return;
+		if (rich) {
+			if (!root || !allowed(root)) return;
+			parentId = root.id;
+		} else {
+			const prefix = `[In reply to this comment|${href}]\n`;
 			if (!draft.startsWith(prefix)) draft = prefix + draft;
 		}
 		focusReply();
 	}
 
 	function send() {
-		if (!ordinary || replyUploads || preparing) return;
+		if (!ordinary || replyUploads || preparing || blocked || !sameSession(account)) return;
 		const body: Rich = rich ? (doc ? toAdf(doc) : null) : draft.trim();
 		if (!body) return;
 		const key = issue.key;
-		const lost = rich && doc ? $state.snapshot(doc) : draft;
+		const lost = rich && doc ? snapshot(doc) : draft;
 		// A second submission can be waiting for another tab. Keep its draft until the queue has it.
 		const finish = account && beginDraft(account.site, account.user.id, key, lost);
 		if (!finish) return;
@@ -338,7 +356,7 @@
 			handedOff = true;
 			preparing = false;
 			finish(true);
-		}).catch((e) => {
+		}, parentId).catch((e) => {
 			preparing = false;
 			finish(false);
 			if (handedOff && account && me.get()?.user.id === account.user.id && me.get()?.site === account.site)
@@ -950,6 +968,23 @@
 						<ArrowDownUp class="size-icon-sm" />{$newest ? 'Newest first' : 'Oldest first'}
 					</button>
 				</h2>
+				{#each review as [slot, value] (slot)}
+					{#if value}
+						<details class="rounded-md border p-2 text-small">
+							<summary>Saved draft · check Jira before resending</summary>
+							{#if typeof value === 'string'}<p class="whitespace-pre-wrap">{value}</p>
+							{:else}<fieldset disabled class="tiptap min-w-0">{@html html(toAdf(value), issue.attachments)}</fieldset>{/if}
+							<div class="flex flex-wrap gap-2">
+								{#if ordinary && rich === (typeof value === 'object')}
+									<button class="min-h-control rounded-md px-2 text-link hover:bg-hover disabled:opacity-50 pointer-coarse:min-h-11"
+										disabled={preparing || !!replyUploads || hasComment} onclick={() => resume(slot, value)}>Resume draft</button>
+								{/if}
+								<button class="min-h-control rounded-md px-2 text-text-muted hover:bg-hover pointer-coarse:min-h-11"
+									onclick={() => confirm('Discard this saved draft?') && drafts?.setKey(slot, undefined)}>Discard draft</button>
+							</div>
+						</details>
+					{/if}
+				{/each}
 				{#if ordinary}
 					{@render composer()}
 				{:else}
@@ -978,7 +1013,9 @@
 				{#each activity as e (e.comment?.id ?? `h${e.change?.id}`)}
 					{#if e.comment}
 						{@const c = e.comment}
-						<article class="group/comment flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 {c.pending ? 'opacity-60' : ''}">
+						{@const nested = $feed === 'comments' && c.parentId && e.root}
+						<article data-comment-id={c.id} data-parent-id={c.parentId}
+							class="group/comment flex min-w-0 flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 {nested ? 'ml-4 border-l-2 border-l-accent/50 @min-[38rem]:ml-8' : ''} {c.pending ? 'opacity-60' : ''}">
 							<div class="flex items-center gap-2">
 								<Avatar user={c.author} class="size-5 text-[0.5625rem]" />
 								<span class="min-w-0 truncate font-medium text-text">{c.author?.name ?? 'Someone'}</span>
@@ -990,6 +1027,14 @@
 									</span>
 								{/if}
 							</div>
+							{#if c.parentId && !nested}
+								<a class="flex min-w-0 items-center gap-1.5 self-start text-small text-link hover:underline" href={commentUrl({ id: c.parentId })} target="_blank" rel="noreferrer">
+									<Reply class="size-icon-sm shrink-0" /><span class="truncate">{e.root?.author ? 'Reply to ' + e.root.author.name : 'View parent comment in Jira'}</span>
+								</a>
+							{/if}
+							{#if ordinary && (c.restricted || e.root?.restricted)}
+								<a class="self-start text-small text-link hover:underline" href={commentUrl(c)} target="_blank" rel="noreferrer">Restricted comment · open in Jira</a>
+							{/if}
 							{#if !ordinary}
 								{@const audience = audienceOf(c)}
 								<span class="self-start rounded-md bg-accent-tint px-1.5 py-0.5 text-small text-text-muted">
@@ -1023,12 +1068,12 @@
 										<fieldset disabled class="tiptap min-w-0 [&_label]:cursor-default" bind:clientHeight={heights[c.id]}>{@html html(c.body, issue.attachments, commentUrl(c))}</fieldset>
 									{/if}
 								</div>
-								{@const canReply = c.id && !c.pending && (ordinary ? c.jsdPublic !== false : access === 'agent' && audienceOf(c))}
+								{@const canReply = c.id && !c.pending && (ordinary ? allowed(c) && (!rich || allowed(e.root)) : access === 'agent' && audienceOf(c))}
 								{#if long(c.id) || canReply}
 									<div class="-my-1 flex items-center justify-between gap-2 text-small text-text-muted">
 										{#if canReply}
 											<button class="-ml-1.5 flex min-h-control items-center gap-1.5 rounded-md px-1.5 hover:bg-hover hover:text-text pointer-coarse:min-h-11"
-												title={ordinary ? 'Reply with a link to this comment' : undefined} disabled={preparing} onclick={() => replyTo(c)}>
+												title={ordinary ? rich ? 'Reply in this thread' : 'Reply with a link to this comment' : undefined} disabled={preparing} onclick={() => replyTo(c, e.root)}>
 												<Reply class="size-icon-sm" />{ordinary ? 'Reply' : audienceOf(c) === 'public' ? 'Write customer reply' : 'Add internal note'}
 											</button>
 										{/if}
@@ -1082,13 +1127,23 @@
 
 {#snippet composer()}
 	<form bind:this={reply} inert={preparing} aria-busy={preparing} class:order-last={!$newest} class="group/composer flex min-w-0 flex-col rounded-lg border bg-card px-1.5 py-1 ring-within" onsubmit={(e) => (e.preventDefault(), send())}>
+		{#if parentId}
+			<div class="flex min-w-0 items-center gap-1.5 border-b pl-1 text-small text-text-muted">
+				<Reply class="size-icon-sm shrink-0" />
+				<a href={commentUrl({ id: parentId })} target="_blank" rel="noreferrer" class="min-w-0 flex-1 truncate hover:text-link hover:underline">
+					{blocked ? 'Thread unavailable · check Jira' : 'Replying to ' + (parent && parent.author?.name || 'this thread')}
+				</a>
+				<button type="button" class="grid size-control shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11"
+					aria-label="Cancel reply" title="Cancel reply and keep the text" onclick={() => { parentId = undefined; focusReply(); }}><X class="size-icon-sm" /></button>
+			</div>
+		{/if}
 		{#snippet submit()}
 			<button type="submit" class="size-control shrink-0 self-end place-items-center rounded-md bg-accent text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:size-11 {hasComment || replyUploads ? 'grid' : 'hidden group-focus-within/composer:grid'}"
-				aria-label="Comment" title="Comment (⌘↵)" disabled={preparing || !!replyUploads || !hasComment}><Send class="size-icon" /></button>
+				aria-label={parentId ? 'Send reply' : 'Comment'} title={parentId ? 'Send reply (⌘↵)' : 'Comment (⌘↵)'} disabled={preparing || !!replyUploads || !hasComment || blocked}><Send class="size-icon" /></button>
 		{/snippet}
 		{#if rich}
 			{#key sent}
-				<Editor bind:this={composerEditor} class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} {submit} />
+				<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} {submit} />
 			{/key}
 		{:else}
 			<textarea rows="1"

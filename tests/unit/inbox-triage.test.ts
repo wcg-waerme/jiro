@@ -20,12 +20,23 @@ beforeEach(() => {
 	remote = null;
 	refused = 0;
 	calls = [];
+	const parts = new Map<string, string>();
 	globalThis.fetch = (async (url: string, init: RequestInit) => {
 		calls.push(init);
-		expect(url.endsWith('/api/3/mypreferences?key=jiro.inbox.v1')).toBe(true);
+		expect(url).toMatch(/\/api\/3\/mypreferences\?key=jiro\.inbox\.v1(\.[a-f0-9-]{36}\.\d+)?$/);
 		expect(init.cache).toBe('no-store');
 		const headers = new Headers(init.headers);
 		expect(headers.get('X-Jiro-Session')).toBe(account.sessionId);
+		if (!url.endsWith('v1')) {
+			if (init.method === 'GET') return new Response(parts.get(url), { status: parts.has(url) ? 200 : 404 });
+			if (init.method === 'DELETE') parts.delete(url);
+			else {
+				expect(String(init.body).length).toBeLessThanOrEqual(255);
+				if (refused) return new Response(null, { status: refused });
+				parts.set(url, String(init.body));
+			}
+			return new Response(null, { status: 204 });
+		}
 		if (init.method === 'GET') return new Response(remote, { status: remote === null ? 404 : 200 });
 		expect(init.method).toBe('PUT');
 		expect(headers.get('Content-Type')).toBe('text/plain');
@@ -83,17 +94,24 @@ test('a refresh while an action menu is open cannot silently replace a newer sno
 	expect(inboxTriage.get()['A-1']).toEqual({ snoozedUntil });
 });
 
-test('overflow leaves all 255 characters intact until an item is restored', async () => {
+test('a full legacy Inbox rolls over into parts only after all writes succeed, and compacts after restore', async () => {
 	const full = Array.from({ length: 16 }, (_, i) => `ABC-${10 + i}:${dismissed}`).join(',');
 	expect(full).toHaveLength(255);
 	remote = full;
 	await loadTriage();
-	await expect(setInboxTriage('ABC-26', { dismissedAt })).rejects.toThrow('255');
-	expect(triageError.get()).toContain('255');
+	refused = 403;
+	await expect(setInboxTriage('ABC-26', { dismissedAt })).rejects.toThrow();
 	expect(remote).toBe(full);
 	expect(Object.keys(inboxTriage.get())).toHaveLength(16);
-	await setInboxTriage('ABC-10', null);
+	refused = 0;
 	await setInboxTriage('ABC-26', { dismissedAt });
+	expect(remote).toMatch(/^parts:/);
+	await loadTriage();
+	expect(Object.keys(inboxTriage.get())).toHaveLength(17);
+	const previous = remote;
+	await expect(setInboxTriage('A'.repeat(4000) + '-1', { dismissedAt })).rejects.toThrow('4000');
+	expect(remote).toBe(previous);
+	await setInboxTriage('ABC-10', null);
 	expect(remote).toHaveLength(255);
 	expect(triageError.get()).toBe('');
 });

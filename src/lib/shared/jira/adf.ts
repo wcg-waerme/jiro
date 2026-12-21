@@ -251,6 +251,25 @@ export function toAdf(doc: Pm): Adf | null {
 	return { type: 'doc', version: 1, content: blocks };
 }
 
+/** A caption holds inline content directly. Its editor holds exactly one paragraph. */
+export function captionDoc(media: Adf): Pm {
+	const caption = media.content?.find((n) => n.type === 'caption');
+	return toPm({ type: 'doc', content: [{ type: 'paragraph', content: caption?.content }] });
+}
+
+/** Replace just this caption, leaving Jira's original media and any extra children in place. */
+export function withCaption(media: Adf, doc: Pm): Adf {
+	const content = [...(media.content ?? [])];
+	const index = content.findIndex((n) => n.type === 'caption');
+	const inline = toAdf(doc)?.content?.[0]?.content;
+	if (inline?.length) {
+		const caption = { ...content[index], type: 'caption', content: inline };
+		if (index === -1) content.push(caption);
+		else content[index] = caption;
+	} else if (index >= 0) content.splice(index, 1);
+	return { ...media, content };
+}
+
 /**
  * A Tiptap node for a file just attached to the issue: Jira's media node by the file's media id (an image or video on
  * its own, another file as a card), shown from the file like any other media.

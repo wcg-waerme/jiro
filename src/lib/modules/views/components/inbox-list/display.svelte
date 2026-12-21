@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { canTriage, inboxDisplay, INBOX_PROPS, INBOX_TYPES, type InboxDisplay, type InboxType } from '#lib/modules/views/model/index.ts';
+	import { canTriage, inboxDisplay, INBOX_PROPS, INBOX_TYPES, setInboxDisplay as set, type InboxType, type InboxDisplay } from '#lib/modules/views/model/index.ts';
+	import { me } from '#lib/modules/session/model/index.ts';
+	import { SettingsStatus } from '#lib/modules/views/components/settings-status/index.ts';
 
 	const types = Object.keys(INBOX_TYPES) as InboxType[];
 	const props = Object.keys(INBOX_PROPS) as (keyof typeof INBOX_PROPS)[];
-	const set = (patch: Partial<InboxDisplay>) => inboxDisplay.set({ ...$inboxDisplay, ...patch });
 	const toggle = <T,>(values: T[], key: T) => values.includes(key) ? values.filter((x) => x !== key) : [...values, key];
 	const row = 'flex min-h-control items-center justify-between gap-2 pointer-coarse:min-h-11';
 	const select = 'h-control min-w-0 max-w-[55%] truncate rounded-md border pl-2 hover:bg-hover pointer-coarse:min-h-11';
@@ -15,7 +16,7 @@
 	const allow = () => Notification.requestPermission().finally(() => (asking = Notification.permission === 'default'));
 </script>
 
-<div class="flex flex-col gap-2 px-3 py-2 md:max-h-[calc(100dvh-7rem)] md:overflow-y-auto">
+<div class="flex flex-col gap-2 px-3 py-2 md:max-h-[calc(100dvh-12rem)] md:overflow-y-auto">
 	<label class={row}>Enable priority inbox
 		<input class={check} type="checkbox" checked={$inboxDisplay.priority} onchange={(e) => set({ priority: e.currentTarget.checked })} />
 	</label>
@@ -63,7 +64,11 @@
 			<button class={chip(on)} aria-pressed={on} onclick={() => set({ show: toggle($inboxDisplay.show, prop) })}>{INBOX_PROPS[prop]}</button>
 		{/each}
 	</fieldset>
-	<p class="text-small text-text-muted">Display options and manual unread marks last until reload.</p>
+	{#if $me?.kind === 'cloud'}
+		<SettingsStatus saved="Display options and manual unread marks sync with your Jira Cloud account." />
+	{:else}
+		<p class="text-small text-text-muted">Display options and manual unread marks last until reload.</p>
+	{/if}
 	{#if asking}
 		<div class="flex items-center gap-2 border-t pt-2">
 			<span class="flex-1 text-small text-text-muted">Background alerts for mentions and failed pipelines</span>

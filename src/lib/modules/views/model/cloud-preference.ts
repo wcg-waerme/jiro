@@ -1,8 +1,10 @@
 import { JiraError, rest, type Me } from '#lib/shared/jira/api.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
-import { FAVORITES_LIMIT } from './favorites.ts';
+import { FAVORITES_LIMIT as PARTS_LIMIT } from './favorites.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
+
+export { PARTS_LIMIT };
 
 // Refreshing the profile replaces Me even when the login hasn't changed.
 export const currentCloud = (account?: Me | null) =>
@@ -13,8 +15,9 @@ function checkAccount(account: Me) {
 }
 
 /** Jira scopes these plain-text preferences to a site and user. A missing preference starts empty. */
-export function cloudPreference<T>(name: 'favorites' | 'inbox', empty: () => T, decode: (text: string) => T, encode: (data: T) => string) {
-	const path = `api/3/mypreferences?key=jiro.${name}.v1`;
+export function cloudPreference<T>(name: 'favorites' | 'inbox' | 'settings', empty: () => T, decode: (text: string) => T, encode: (data: T) => string, scope = '') {
+	const key = `jiro.${name}.v1` + (scope ? '.' + scope : '');
+	const path = 'api/3/mypreferences?key=' + encodeURIComponent(key);
 
 	async function request(account: Me, value?: string | null, part = ''): Promise<string | null> {
 		checkAccount(account);
@@ -45,13 +48,13 @@ export function cloudPreference<T>(name: 'favorites' | 'inbox', empty: () => T, 
 	// A user's Jira preference holds 255 characters. Small lists keep the original format.
 	// Large lists publish one pointer last, so a failed part upload never replaces a usable list.
 	const partKeys = (id: string, count: number) => Array.from({ length: count }, (_, i) => `.${id}.${i}`);
-	const incomplete = () => new Error('Could not load all favorites from Jira. Refresh before editing them.');
+	const incomplete = () => new Error(`Could not load all ${name} from Jira. Refresh before editing them.`);
 	async function snapshot(account: Me) {
 		const text = await request(account);
-		const pointer = name === 'favorites' && text?.match(/^parts:([0-9a-f-]{36}):(\d{1,2}):(\d{1,4})$/);
+		const pointer = text?.match(/^parts:([0-9a-f-]{36}):(\d{1,2}):(\d{1,4})$/);
 		if (!pointer) return { data: text === null ? empty() : decode(text), parts: [] as string[] };
 		const [, id, count, size] = pointer;
-		if (+count < 2 || +count > 16 || +size > FAVORITES_LIMIT) throw incomplete();
+		if (+count < 2 || +count > 16 || +size > PARTS_LIMIT) throw incomplete();
 		const parts = partKeys(id, +count);
 		const values = await Promise.all(parts.map((part) => request(account, undefined, part)));
 		const joined = values.map((value) => {
@@ -65,7 +68,8 @@ export function cloudPreference<T>(name: 'favorites' | 'inbox', empty: () => T, 
 	const read = async (account: Me) => (await snapshot(account)).data;
 	const discard = (account: Me, parts: string[]) => Promise.allSettled(parts.map((part) => request(account, null, part)));
 	async function publish(account: Me, text: string) {
-		if (name !== 'favorites' || text.length <= 255) return request(account, text);
+		if (text.length <= 255) return request(account, text);
+		if (text.length > PARTS_LIMIT) throw new Error(`The ${name} preference is too large. Jira was left unchanged.`);
 		const chunks: string[] = [];
 		for (let start = 0; start < text.length;) {
 			let end = start + 250;
@@ -101,7 +105,8 @@ export function cloudPreference<T>(name: 'favorites' | 'inbox', empty: () => T, 
 		const release = holdUpdate();
 		try {
 			const locks = globalThis.navigator?.locks;
-			const saved = locks ? await locks.request(`jiro:${name}:${owner}`, save) : await save();
+			const lock = name === 'settings' ? key : name;
+			const saved = locks ? await locks.request(`jiro:${lock}:${owner}`, save) : await save();
 			checkAccount(account);
 			return saved;
 		} finally {

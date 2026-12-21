@@ -265,7 +265,7 @@
 					</span>
 				</button>
 				<div class="flex shrink-0 items-center max-md:flex-col">
-					<button class={icon} aria-keyshortcuts="U" aria-label="Mark {last.key} {unread ? 'read' : 'unread'}" title={unread ? unread + ' unread · Mark read (U)' : 'Mark unread until reload (U)'} onclick={() => toggle(row)}>
+					<button class={icon} aria-keyshortcuts="U" aria-label="Mark {last.key} {unread ? 'read' : 'unread'}" title={unread ? unread + ' unread · Mark read (U)' : 'Mark unread (U)'} onclick={() => toggle(row)}>
 						<span class="size-2 rounded-full {unread ? 'bg-accent' : 'border border-text-faint'}"></span>
 					</button>
 					{#if $canTriage}

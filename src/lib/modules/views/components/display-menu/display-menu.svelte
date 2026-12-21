@@ -19,6 +19,7 @@
 	import { displays, PROPS, setDisplay, shownProps, TIMELINE_PROPS, type Mode } from '#lib/modules/views/model/display.model.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
+	import { SettingsStatus } from '#lib/modules/views/components/settings-status/index.ts';
 
 	// Display: list or board, grouping, ordering, the properties a row shows; and saving the view as it is now
 	let {
@@ -130,7 +131,7 @@
 				<button
 					class={chip(show.includes(p))}
 					aria-pressed={show.includes(p)}
-					onclick={() => setDisplay(view, { show: show.includes(p) ? show.filter((x) => x !== p && x !== 'mrs') : [...show.filter((x) => x !== 'mrs'), p] })}><Icon class="size-3.5" />{label}</button
+					onclick={() => setDisplay(view, { show: show.includes(p) ? show.filter((x) => x !== p && x !== 'mrs') : [...show.filter((x) => x !== 'mrs'), p] }, show)}><Icon class="size-3.5" />{label}</button
 				>
 			{/each}
 			{#if mode !== 'timeline'}<button class={chip(show.includes('mrs'))} aria-pressed={show.includes('mrs')} onclick={() => setDisplay(view, { mrs: !show.includes('mrs') })}><GitPullRequest class="size-3.5" />Merge requests</button>{/if}
@@ -144,8 +145,9 @@
 	</div>
 	<!-- A regular Jira filter, without adding it to Favorites. -->
 	<form class="flex gap-1.5 border-t pt-3" onsubmit={(e) => (e.preventDefault(), onsave(name.trim()))}>
-		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" aria-label="Save as view" title="Save this view’s query in Jira. Display options stay on this device." placeholder="Save as view…" bind:value={name} />
+		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" aria-label="Save as view" title="Save this view’s query in Jira. Display options are personal." placeholder="Save as view…" bind:value={name} />
 		<button class="h-control rounded-md bg-accent px-3 text-control font-medium text-on-accent disabled:bg-hover disabled:text-text-faint" disabled={saving || !name.trim()}>Save</button>
 	</form>
+	<SettingsStatus saved="Display options sync with your Jira Cloud account for this view." />
 </div>
 </Popover>

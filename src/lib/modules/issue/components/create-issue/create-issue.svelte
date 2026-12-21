@@ -7,20 +7,24 @@
 </script>
 
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import Shapes from '@lucide/svelte/icons/shapes';
 	import UserPlus from '@lucide/svelte/icons/user-plus';
+	import X from '@lucide/svelte/icons/x';
 	import { toAdf, type Pm } from '#lib/shared/jira/adf.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
-	import type { User } from '#lib/shared/jira/api.ts';
+	import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
+	import { JiraError, type User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
+	import { clipboardFiles } from '#lib/shared/components/editor/clipboard.ts';
 	import { change, type Opt } from '#lib/shared/jira/fields.ts';
-	import { create, createFields, findPeople, issues, issueTypes, people, sameSession, searchPeople, seen, type ScreenField } from '#lib/modules/issue/model/index.ts';
+	import { attach, create, createFields, findPeople, issues, issueTypes, people, projectKind, sameSession, searchPeople, seen, type ScreenField } from '#lib/modules/issue/model/index.ts';
 	import { FieldForm } from '#lib/modules/issue/components/field-form/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { catalog, loadCatalog, projects } from '#lib/modules/views/model/index.ts';
@@ -97,6 +101,15 @@
 	let busy = $state(false);
 	let more = $state(false);
 	let created = $state('');
+	// Files never enter a saved draft, a create payload or the offline queue.
+	let picker = $state<HTMLInputElement>();
+	let pending = $state.raw<File[]>([]);
+	let target = $state('');
+	let mounted = true;
+	onDestroy(() => (mounted = false));
+	$effect(() => pending.length ? holdUpdate() : undefined);
+	// A hint only. attach() checks the live issue's project for every upload.
+	const service = $derived(Object.values($issues).some((i) => i.project.key === project && projectKind(i) === 'service'));
 	let title: HTMLInputElement;
 	let content: HTMLDivElement;
 	let form: HTMLFormElement;
@@ -169,9 +182,19 @@
 		return () => { current = false; };
 	});
 
+	function stage(list?: FileList | null, event?: Event) {
+		if (!list?.length || !rich) return;
+		event?.preventDefault();
+		event?.stopPropagation();
+		if (busy || target || service || !sameSession(owner)) return;
+		pending = [...pending, ...list];
+	}
+
 	async function submit(e?: Event) {
 		e?.preventDefault();
-		if (busy || loading || !summary.trim() || !project || !type || !sameSession(owner) || !form.reportValidity()) return;
+		if (busy || !sameSession(owner)) return;
+		if (target) return upload();
+		if (loading || !summary.trim() || !project || !type || !form.reportValidity() || (service && pending.length)) return;
 		const missing = others?.missing();
 		if (missing) {
 			error = 'Complete ' + missing + ' to continue.';
@@ -194,15 +217,52 @@
 		try {
 			key = await create(body);
 		} catch (e) {
-			error = (e as Error).message;
+			error = e instanceof JiraError && e.status >= 400 && e.status < 500 ? e.message
+				: 'Jira did not confirm creation. Check the space before trying again.';
 			return;
 		} finally {
 			busy = false;
 		}
-		if (!sameSession(owner)) return;
+		if (!mounted || !sameSession(owner)) return;
+		if (!key || typeof key !== 'string' || (pending.length && (!key.startsWith(project + '-') || !/^\d+$/.test(key.slice(project.length + 1))))) {
+			error = 'Jira did not confirm an issue key in this space. Check Jira before trying again.';
+			return;
+		}
 		const remembered = previous?.types ?? new Map<string, string>();
 		if (!parent) remembered.set(project, type);
 		last.set(owner, { project, opened: recent(), types: remembered });
+		if (!pending.length) return finish(key);
+		target = key;
+		await upload();
+	}
+
+	// Stop at the first refusal. A retry can only touch this issue and the remaining files.
+	async function upload() {
+		busy = true;
+		error = '';
+		try {
+			while (pending.length && mounted && sameSession(owner)) {
+				const file = pending[0];
+				const added = await attach(target, [file]);
+				if (added.length !== 1 || !added[0].id || added[0].id === 'undefined' || added[0].name !== file.name)
+					throw new Error('Jira did not confirm the file.');
+				pending = pending.slice(1);
+			}
+		} catch (e) {
+			const refused = e instanceof JiraError && e.status >= 400 && e.status < 500;
+			error = target + ' created. ' + pending[0].name + ' · ' + (e as Error).message +
+				(refused ? '' : ' Check the issue before retrying.');
+			return;
+		} finally {
+			busy = false;
+		}
+		await finish(target);
+	}
+
+	async function finish(key: string) {
+		if (!key || !mounted || !sameSession(owner)) return;
+		pending = [];
+		target = error = '';
 		oncreated(key, more);
 		if (!more) return dialog?.close();
 
@@ -236,10 +296,13 @@
 	class="m-auto w-170 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-surface p-0 max-md:m-0 max-md:w-full max-md:max-w-none max-md:rounded-none max-md:border-0 text-text shadow-2xl backdrop:bg-black/30 open:flex"
 	aria-label="New issue"
 	{onclose}
-	oncancel={(e) => { if (busy) e.preventDefault(); }}
+	oncancel={(e) => { if (busy || target) e.preventDefault(); }}
 >
-	<form bind:this={form} aria-busy={busy} class="flex min-h-0 flex-1 flex-col" onsubmit={submit}>
-		<div inert={busy} class="flex shrink-0 items-center gap-2 px-4 pt-3 max-md:flex-wrap">
+	<form bind:this={form} aria-busy={busy} class="flex min-h-0 flex-1 flex-col" onsubmit={submit}
+		onpastecapture={(e) => stage(clipboardFiles(e.clipboardData), e)}
+		ondragover={(e) => { if (rich && e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
+		ondropcapture={(e) => stage(e.dataTransfer?.files, e)}>
+		<div inert={busy || !!target} class="flex shrink-0 items-center gap-2 px-4 pt-3 max-md:flex-wrap">
 			<h2 class="mr-auto truncate text-ui font-semibold max-md:w-full">
 				New issue{#if parent}<span class="font-normal text-text-muted"> · Sub-issue of {parent}</span>{:else if into}{' '}in <span class="text-text-muted">{into}</span>{/if}
 			</h2>
@@ -256,7 +319,7 @@
 				<ChevronDown class="ml-auto size-3 shrink-0 text-text-faint" />
 			</button>
 		</div>
-		<div bind:this={content} class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 py-3">
+		<div bind:this={content} inert={!!target && !busy} class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 py-3">
 			<!-- svelte-ignore a11y_autofocus -->
 			<input bind:this={title} class="shrink-0 bg-transparent py-1 text-[1.125rem] font-medium outline-none placeholder:text-text-faint" placeholder="Issue title" aria-label="Title" autofocus bind:value={summary} required aria-readonly={busy} onbeforeinput={(e) => busy && e.preventDefault()} onkeydown={(e) => !e.isComposing && e.key === 'Enter' && (e.preventDefault(), (e.metaKey || e.ctrlKey) && submit())} />
 			<div inert={busy} class="flex shrink-0 flex-col gap-1">
@@ -273,9 +336,15 @@
 						></textarea>
 					{/if}
 				{/key}
-				{#if fields.assignee || fields.priority || fields.labels}
+				{#if rich || fields.assignee || fields.priority || fields.labels}
 					<!-- Linear's chips under the text: each a picker -->
 					<div class="mt-1 flex flex-wrap gap-1.5">
+						{#if rich && !service}
+							<input type="file" multiple hidden bind:this={picker} aria-label="Issue attachments"
+								onchange={(e) => { stage(e.currentTarget.files); e.currentTarget.value = ''; }} />
+							<button type="button" class="grid size-control shrink-0 place-items-center rounded-md border hover:bg-hover pointer-coarse:size-11"
+								title="Attach files" aria-label="Attach files" onclick={() => picker?.click()}><Paperclip class="size-icon-sm" /></button>
+						{/if}
 						{#if fields.assignee}
 							<button type="button" class="flex h-control max-w-full items-center gap-1.5 rounded-md border px-2 text-control hover:bg-hover pointer-coarse:min-h-11" onclick={(e) => pick('assignee', e)}>
 								{#if assignee}<Avatar user={assignee} />{:else}<UserPlus class="size-icon-sm shrink-0 text-text-muted" />{/if}
@@ -294,6 +363,23 @@
 						{/if}
 					</div>
 				{/if}
+				{#each pending as file, i}
+					<div class="flex min-w-0 items-center gap-1 rounded-md border px-2 text-small">
+						<Paperclip class="size-icon-sm shrink-0" />
+						<span class="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
+						{#if !target}
+							<button type="button" class="grid size-7 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11"
+								aria-label={'Remove ' + file.name} onclick={() => pending = pending.filter((_, n) => n !== i)}>
+								<X class="size-icon-sm" />
+							</button>
+						{/if}
+					</div>
+				{/each}
+				{#if !target && rich && service}
+					<p class="text-small text-text-muted">{pending.length ? 'Remove staged files to continue. ' : ''}Choose an internal note or customer reply to attach files after creation.</p>
+				{:else if !target && pending.length}
+					<p class="text-small text-text-muted">Files upload after creation.</p>
+				{/if}
 				{#key [project, type, created].join('/')}
 					{#if required.length}
 						<FieldForm bind:this={others} fields={required} documents={rich} prefix="new" class="mt-2 border-t pt-3" />
@@ -310,14 +396,21 @@
 		<!-- On touch, keep actions above the keyboard even when the display unfolds. -->
 		<div class="flex shrink-0 flex-col border-t px-4 py-2.5 max-md:order-first max-md:border-t-0 max-md:border-b max-md:py-1 pointer-coarse:order-first pointer-coarse:border-t-0 pointer-coarse:border-b pointer-coarse:py-1">
 			{#if error}<p class="max-h-20 overflow-y-auto text-small break-words text-danger pointer-coarse:order-last" role="alert">{error}</p>
+			{:else if target}<p class="text-small text-text-muted pointer-coarse:order-last" role="status">{target} created · Uploading {pending.length} remaining</p>
 			{:else if created}<p class="text-small text-text-muted pointer-coarse:order-last" role="status">{created} created</p>{/if}
 			<div class="flex items-center justify-between gap-2">
-				<label class="mr-auto flex cursor-pointer items-center gap-1.5 text-small text-text-muted pointer-coarse:min-h-11 max-md:mr-0">
-					<input type="checkbox" class="size-4 accent-accent" bind:checked={more} disabled={busy} onmousedown={keepFocus} />Create more
-				</label>
-				<button type="button" disabled={busy} class="h-control rounded-md border px-3 hover:bg-hover pointer-coarse:min-h-11 max-md:order-first max-md:-ml-3 max-md:border-0 max-md:text-text-muted" onclick={onclose}>Cancel</button>
-				<button class="h-control shrink-0 rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11 max-md:px-2" disabled={busy || loading || !summary.trim() || !type} title="⌘↩"
-					onmousedown={keepFocus} aria-label={busy ? 'Creating…' : 'Create issue'}>{busy ? 'Creating…' : 'Create'}</button>
+				{#if target}
+					<a href={owner?.site + '/browse/' + target} target="_blank" rel="noreferrer" class="mr-auto truncate text-small text-link hover:underline">{target}</a>
+					<button type="button" class="h-control rounded-md border px-2 hover:bg-hover pointer-coarse:min-h-11" disabled={busy} onclick={() => finish(target)}>Skip files</button>
+					<button type="button" class="h-control rounded-md bg-accent px-2 text-on-accent disabled:opacity-50 pointer-coarse:min-h-11" disabled={busy} onclick={() => submit()}>{busy ? 'Uploading…' : 'Retry upload'}</button>
+				{:else}
+					<label class="mr-auto flex cursor-pointer items-center gap-1.5 text-small text-text-muted pointer-coarse:min-h-11 max-md:mr-0">
+						<input type="checkbox" class="size-4 accent-accent" bind:checked={more} disabled={busy} onmousedown={keepFocus} />Create more
+					</label>
+					<button type="button" disabled={busy} class="h-control rounded-md border px-3 hover:bg-hover pointer-coarse:min-h-11 max-md:order-first max-md:-ml-3 max-md:border-0 max-md:text-text-muted" onclick={onclose}>Cancel</button>
+					<button class="h-control shrink-0 rounded-md bg-accent px-3 text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11 max-md:px-2" disabled={busy || loading || !summary.trim() || !type || (service && !!pending.length)} title="⌘↩"
+						onmousedown={keepFocus} aria-label={busy ? 'Creating…' : 'Create issue'}>{busy ? 'Creating…' : 'Create'}</button>
+				{/if}
 			</div>
 		</div>
 	</form>

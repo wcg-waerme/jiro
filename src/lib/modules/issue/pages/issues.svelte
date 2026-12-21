@@ -18,6 +18,7 @@
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
 	import { defaultInboxFilter, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, unreadInbox } from '#lib/modules/views/model/index.ts';
+	import { loadDisplay, loadPersonalSettings, manualUnread, settingsStatus, visitDestination } from '#lib/modules/views/model/index.ts';
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
 	import Menu from '@lucide/svelte/icons/menu';
@@ -298,13 +299,19 @@
 		if (rules && view.board) sync(view, true);
 		return sync(results, true);
 	}
+	function refreshSettings() {
+		void loadTriage();
+		void loadPersonalSettings();
+		void loadDisplay(view.id);
+	}
 	function syncNow() {
 		void refreshFavorites();
+		refreshSettings();
 		return refresh();
 	}
 	function resume() {
 		if (!document.hidden && Date.now() - lastRefresh > 1500) {
-			loadTriage();
+			refreshSettings();
 			refresh();
 		}
 	}
@@ -389,6 +396,11 @@
 		noticeTimer = setTimeout(() => (notice = null), ok ? 2000 : 6000);
 	}
 	const report = (e: unknown) => say((e as Error).message);
+	// A keyboard shortcut or a manual unread mark can save without an open settings menu.
+	const failedSetting = $derived($settingsStatus.failure);
+	$effect(() => {
+		if (failedSetting?.saving) say('Personal settings are only in this tab. ' + failedSetting.error + ' Retry in Personal settings.');
+	});
 	/** ⌘Z: the last change to an issue taken back, and said so. */
 	const takeBack = () => undo().then((what) => say(what ? `Undone: ${what}` : 'Nothing to undo', !!what), report);
 	// what the store has to say on its own: a queued change Jira refused once it was back
@@ -722,13 +734,22 @@
 	$effect(() => {
 		if (!signedIn) return;
 		loadTriage();
+		void loadPersonalSettings();
 		return notifyInbox(openIssue);
+	});
+	const layoutId = $derived(signedIn && !menuPage ? view.id : null);
+	$effect(() => {
+		if (layoutId) void loadDisplay(layoutId);
 	});
 	// Prefetches and a tab hidden behind another window must not clear badges.
 	let visible = $state(!document.hidden);
 	$effect(() => {
 		const i = current ?? peeked;
-		if (visible && i?.description !== undefined && (!i.detailed || i.detailed === i.updated)) lookInboxIssue(i);
+		if (visible && i?.description !== undefined && (!i.detailed || i.detailed === i.updated)) {
+			// A direct link can render before the account's unread marks arrive.
+			void $manualUnread[i.key];
+			lookInboxIssue(i);
+		}
 	});
 	$effect(() => {
 		if (signedIn && key) open(key);
@@ -776,6 +797,7 @@
 	// a view or an opened issue is a new history entry; stepping to the next or previous issue (J/K) replaces it, so Back
 	// leaves the issue rather than walking every one passed
 	function go(viewId: string, issue: string | null, replace = false) {
+		if (!issue || $favoriteIds.has('i-' + issue)) visitDestination(issue ? 'i-' + issue : viewId);
 		if (!menuPage && viewId === (page.params.view ?? 'mine') && issue === key) return Promise.resolve();
 		const depth = page.state.menuDepth ?? (menuPage ? 0 : undefined);
 		const state = viewId === 'menu' ? { menuDepth: 0 } : replace ? page.state : {
@@ -961,7 +983,7 @@
 
 </script>
 
-<svelte:window bind:innerWidth={vw} onkeydown={keydown} onpointermove={pointAt} onpointerover={pointAt} onfocus={resume} onpageshow={(e) => { if (e.persisted) resume(); }} ononline={() => flush().then(() => { loadTriage(); refresh(); }, report)} />
+<svelte:window bind:innerWidth={vw} onkeydown={keydown} onpointermove={pointAt} onpointerover={pointAt} onfocus={resume} onpageshow={(e) => { if (e.persisted) resume(); }} ononline={() => flush().then(() => { refreshSettings(); refresh(); }, report)} />
 <!-- iOS's app from the home screen comes back without a focus event -->
 <svelte:document onvisibilitychange={() => { visible = !document.hidden; if (visible) resume(); }} />
 

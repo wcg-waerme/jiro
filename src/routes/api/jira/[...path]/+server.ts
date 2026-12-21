@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_READONLY } from '$app/env/private';
 import { inert, reach } from '#lib/server/guard.ts';
 import { authorization, read } from '#lib/server/session.ts';
+import { credentials } from '#lib/server/oauth.ts';
 import { redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import type { RequestHandler } from './$types';
 
@@ -10,7 +11,7 @@ const SEARCH = /^api\/[23]\/search(\/jql)?$/;
 
 /**
  * /api/jira/<host>/<path> → <site>/rest/<path> with that site's credentials. Browsers can't call Jira themselves (no
- * CORS), so this is the whole backend; the site is one signed in to, never any the caller names. The host is in the URL,
+ * CORS). The site is one signed in to, never any the caller names. The host is in the URL,
  * not a header: an <img> sends no headers, and two sites' pictures under one URL would mix in the caches.
  */
 const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
@@ -30,11 +31,16 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 	// bytes as they came: JSON, or an attachment's multipart form
 	const body = request.method === 'GET' ? undefined : await request.arrayBuffer();
 	try {
+		if (s.oauth && (!/^(api\/[23]|agile\/1\.0|servicedeskapi)\//.test(params.path) ||
+			/(^|\/)\.{1,2}(\/|$)|[\\%?#\u0000-\u001f]/.test(params.path)))
+			return json({ error: 'Invalid Jira path' }, { status: 400 });
+		const grant = s.oauth ? await credentials(s) : null;
+		if (s.oauth && !grant) return json({ error: 'Sign in again' }, { status: 401 });
 		const file = s.kind === 'cloud' && request.method === 'GET' && /^api\/3\/attachment\/(content|thumbnail)\/\d+$/.exec(params.path);
 		const media = file && file[1] === 'content' && request.headers.get('X-Jiro-Media-Id') === '1' && request.headers.get('Range') === 'bytes=0-0';
 		// Serve the file directly from the signed-in Jira site. ADF lookup alone
 		// requests a redirect, and never makes a request to the signed destination.
-		const asked = new URL(`${s.site}/rest/${params.path}${url.search}`);
+		const asked = new URL(`${grant?.base ?? s.site}/rest/${params.path}${url.search}`);
 		if (file) {
 			asked.searchParams.delete('jiro-retry');
 			asked.searchParams.set('redirect', media ? 'true' : 'false');
@@ -42,9 +48,9 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		}
 		const { res } = await reach(asked.href, {
 			method: request.method,
-			redirect: media ? 'manual' : 'follow',
+			redirect: media || grant ? 'manual' : 'follow',
 			headers: {
-				Authorization: authorization(s),
+				Authorization: grant?.authorization ?? authorization(s),
 				Accept: file ? '*/*' : request.headers.get('Accept') ?? 'application/json',
 				...(file ? { 'Accept-Encoding': 'identity' } : {}),
 				// The one-byte range identifies the internal probe. Upstream it can elicit a
@@ -58,7 +64,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 				'X-Atlassian-Token': 'no-check'
 			},
 			body
-		}, JIRO_HOSTS);
+		}, grant ? 'api.atlassian.com' : JIRO_HOSTS);
 		if (media) {
 			void res.body?.cancel().catch(() => {});
 			const id = [301, 302, 303, 307, 308].includes(res.status) && redirectedMediaId(res.headers.get('Location'));
