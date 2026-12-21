@@ -13,7 +13,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import Star from '@lucide/svelte/icons/star';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
-	import { canPin, favoriteIds, toggleFavorite } from '#lib/modules/views/model/index.ts';
+	import { canPin, favoriteIds, jiraStars, favoriteAction, refreshFavorites, toggleFavorite } from '#lib/modules/views/model/index.ts';
 	import Command from '@lucide/svelte/icons/command';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
@@ -101,6 +101,7 @@
 	const search = $derived(view.id === 'search');
 	const systemView = $derived(BUILTIN.some((v) => v.id === view.id) || view.id === 'inbox');
 	const starred = $derived($favoriteIds.has(view.id));
+	const starAction = $derived(favoriteAction(starred, $jiraStars.has(view.id)));
 	function favorite() {
 		if (search) naming = naming === null ? '' : null;
 		else toggleFavorite(base).catch(report);
@@ -296,6 +297,10 @@
 		if (view.id === RELEASES.id) return findReleases($projects.map((p) => p.id.slice(2)), 0);
 		if (rules && view.board) sync(view, true);
 		return sync(results, true);
+	}
+	function syncNow() {
+		void refreshFavorites();
+		return refresh();
 	}
 	function resume() {
 		if (!document.hidden && Date.now() - lastRefresh > 1500) {
@@ -691,7 +696,7 @@
 			{ id: 'board', label: 'Show as board', hint: 'G B', run: () => setMode('board') },
 			{ id: 'insights', label: 'Show insights', hint: 'G I', run: () => setMode('insights') },
 			{ id: 'timeline', label: 'Show as timeline', hint: 'G T', run: () => setMode('timeline') },
-			{ id: 'sync', label: 'Sync now', run: refresh },
+			{ id: 'sync', label: 'Sync now', run: syncNow },
 			{ id: 'start-field', label: 'Start date field…', run: () => pickField('start') },
 			{ id: 'reviewer-field', label: 'Reviewer field…', run: () => pickField('reviewer') },
 			{ id: 'diagnostics', label: 'Copy diagnostics', run: () => navigator.clipboard.writeText(diagnostics()).then(() => say('Diagnostics copied', true), report) },
@@ -1175,8 +1180,8 @@
 						{/if}
 						{#if (!search && base !== UNAVAILABLE_FILTER && (!systemView || starred) && (filterView || $canPin) && view.id !== RELEASES.id && !(narrow && localOpen)) || (search && view.jql && !pending)}
 							<button bind:this={star} class="grid size-control shrink-0 place-items-center rounded-full hover:bg-hover {starred ? 'text-warning' : 'text-text-faint hover:text-text'}"
-								aria-label={search ? 'Save search to Favorites' : starred ? 'Remove from Favorites' : 'Add to Favorites'}
-								title={search ? 'Save search to Favorites' : starred ? 'Remove from Favorites' : 'Add to Favorites'}
+								aria-label={search ? 'Save search to Favorites' : starAction}
+								title={search ? 'Save search to Favorites' : starAction}
 								aria-pressed={search ? undefined : starred} disabled={saving} onclick={favorite}>
 								<Star class="size-icon-sm {starred ? 'fill-current' : ''}" />
 							</button>
@@ -1209,7 +1214,7 @@
 								class="grid size-6 shrink-0 max-md:size-control place-items-center rounded-md text-text-faint hover:bg-hover hover:text-text"
 								aria-label="Sync"
 								title={$lists[results.id] ? `Synced ${new Date($lists[results.id].at).toLocaleTimeString()}` : 'Sync'}
-								onclick={refresh}
+								onclick={syncNow}
 							>
 								<!-- Jira's state is the dot by the workspace, top left -->
 								<RefreshCw class="size-3 max-md:size-icon-sm {busy ? 'animate-spin' : ''}" />
@@ -1415,7 +1420,7 @@
 	{/if}
 
 	{#if displayMenu}
-		<DisplayMenu anchor={displayMenu.anchor} owner={displayMenu.owner} view={view.id} {mode} group={groupOf(view)} onsave={saveAs} {saving} onrefresh={refresh} onmore={capped ? () => more(results).catch(report) : undefined} {count} onclose={() => (displayMenu = null)} />
+		<DisplayMenu anchor={displayMenu.anchor} owner={displayMenu.owner} view={view.id} {mode} group={groupOf(view)} onsave={saveAs} {saving} onrefresh={syncNow} onmore={capped ? () => more(results).catch(report) : undefined} {count} onclose={() => (displayMenu = null)} />
 	{/if}
 
 	{#if creatingBoard}

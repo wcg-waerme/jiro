@@ -2,7 +2,7 @@
 // renders from the cache at once and syncs with Jira behind it.
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { and, splitQuery, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
+import { and, splitQuery, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Me, type Status, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import { fail, me, offline, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
 import { issues, look, open, seen, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
@@ -12,7 +12,9 @@ import { linked, mrFields, mrsIn, pipelineEvents } from '#lib/modules/issue/mode
 import { chosenFacets, chosenPeople, displays, setDisplay, withFilter } from './display.model.ts';
 import { findReleases, RELEASES, releases } from './releases.model.ts';
 import { boardSprints, forgetSprints } from './sprints.model.ts';
-import { favoriteGroups, loadFavorites, moveFavorite } from './favorites.model.ts';
+import { sameSession } from '#lib/modules/issue/model/service-request.ts';
+import { directory, type JiraBoard, type JiraSpace } from './directory.ts';
+import { favoriteGroups, loadFavorites, savePin } from './favorites.model.ts';
 import { defaultInboxDisplay, inboxFolder, inboxType, type InboxItem } from './inbox.ts';
 import { INBOX_WINDOW_MS, inboxTriage, triageNow } from './inbox-triage.model.ts';
 export * from './inbox.ts';
@@ -374,7 +376,7 @@ export function searchFor(q = searched.get(), c = criteria.get(), advanced = isJ
  * What Search's fields offer: the site's projects, types, statuses and priorities, fetched once per page load and kept,
  * so they're offered offline too.
  */
-export type Catalog = { projects: Issue['project'][]; types: Array<{ name: string; icon?: string }>; statuses: Status[]; priorities: Array<{ name: string; icon?: string }> };
+export type Catalog = { projects: (Issue['project'] & { favourite?: boolean })[]; types: Array<{ name: string; icon?: string }>; statuses: Status[]; priorities: Array<{ name: string; icon?: string }> };
 export const catalog = atom<Catalog | null>(null);
 // Quick find can open a space before a single one of its issues is cached. Keep the
 // background board and release sync scoped to the user's active spaces (projects).
@@ -388,13 +390,31 @@ export const knownSpaces = computed([projects, catalog], (active, site) => {
 	}
 	return [...spaces.values()];
 });
+
+// Search and Favorites share one space list. A fresh device has no issue cache to infer these from.
+let spaceList: Promise<void> | undefined;
+let spacesFetched = 0;
+function loadSpaces(force = false) {
+	const account = me.get();
+	if (!account || (!force && Date.now() - spacesFetched < 3600_000)) return;
+	return spaceList ??= (async () => {
+		const rows = account.kind === 'cloud' ? directory<JiraSpace>('api/2/project/search', account) : await api<JiraSpace[]>('GET', 'api/2/project');
+		const projects: Catalog['projects'] = [];
+		for await (const p of rows) projects.push({ key: p.key, name: p.name, avatar: p.avatarUrls?.['32x32'], favourite: p.favourite });
+		if (!sameSession(account)) return;
+		catalog.set({ types: [], statuses: [], priorities: [], ...catalog.get(), projects });
+		db.set('catalog', catalog.get());
+		spacesFetched = Date.now();
+	})().finally(() => (spaceList = undefined));
+}
+
 let cataloging: Promise<void> | undefined;
 
 export const loadCatalog = () =>
-	(cataloging ??= Promise.all([api<any[]>('GET', 'api/2/project'), api<any[]>('GET', 'api/2/issuetype'), api<any[]>('GET', 'api/2/status'), api<any[]>('GET', 'api/2/priority')])
-		.then(([p, t, s, y]) => {
+	(cataloging ??= Promise.all([loadSpaces(), api<any[]>('GET', 'api/2/issuetype'), api<any[]>('GET', 'api/2/status'), api<any[]>('GET', 'api/2/priority')])
+		.then(([, t, s, y]) => {
 			catalog.set({
-				projects: p.map((x) => ({ key: x.key, name: x.name, avatar: x.avatarUrls?.['32x32'] })),
+				projects: catalog.get()?.projects ?? [],
 				// one per name: a site has a type of each name per project, with the same icon or near it
 				types: [...new Map(t.map((x) => [x.name as string, { name: x.name as string, icon: x.iconUrl as string | undefined }])).values()],
 				statuses: s.map(status),
@@ -548,10 +568,25 @@ export const UNAVAILABLE_FILTER: View = { id: 'missing-filter', name: 'View unav
 const keepFilters = (f: SavedFilter[]) => (filters.set(f), db.set('filters', f));
 const rememberFilter = (v: SavedFilter) => keepFilters([...filters.get().filter((x) => x.id !== v.id), v]);
 
+// These flags are optional and read-only. Jiro never changes a space or a board to set a personal star.
+export const jiraStars = computed([catalog, boards], (site, allBoards) => {
+	const ids = new Set<string>();
+	for (const p of site?.projects ?? []) if (p.favourite === true) ids.add('p-' + p.key);
+	for (const b of allBoards) if (b.board?.favourite === true) ids.add(b.id);
+	return ids;
+});
+
+export function favoriteAction(pinned: boolean, native: boolean) {
+	if (native) return pinned ? 'Hide from Jiro Favorites' : 'Show in Jiro Favorites';
+	return pinned ? 'Remove from Favorites' : 'Add to Favorites';
+}
+
+export const moveFavorite = (id: string, folder: string | null) => savePin(id, folder, jiraStars.get().has(id));
+
 /** Jira owns filter stars. Personal folders only place them, so an old folder cannot resurrect a removed star. */
-export const favoriteIds = computed([filters, boards, favoriteGroups], (saved, allBoards, groups) => {
-	const ids = new Set(saved.filter((f) => f.favourite !== false).map((f) => f.id));
-	for (const b of allBoards) if (b.board?.favourite) ids.add(b.id);
+export const favoriteIds = computed([filters, jiraStars, favoriteGroups], (saved, stars, groups) => {
+	const ids = new Set(stars);
+	for (const f of saved) if (f.favourite !== false) ids.add(f.id);
 	for (const id of groups?.flatMap((g) => g.ids) ?? []) {
 		if (id.startsWith('!')) ids.delete(id.slice(1));
 		else if (!id.startsWith('f-') && !id.startsWith('~')) ids.add(id);
@@ -579,7 +614,7 @@ export async function findFilters(name: string): Promise<View[]> {
 
 export async function toggleFavorite(v: View) {
 	const remove = favoriteIds.get().has(v.id);
-	if (!v.id.startsWith('f-')) return moveFavorite(v.id, remove ? null : '', v.board?.favourite);
+	if (!v.id.startsWith('f-')) return moveFavorite(v.id, remove ? null : '');
 	const n = v.id.slice(2);
 	// Removing a star never deletes the Jira filter or edits its query.
 	await api(remove ? 'DELETE' : 'PUT', me.get()?.kind === 'server' ? `api/1.0/filters/${n}/favourite` : `api/2/filter/${n}/favourite`);
@@ -761,59 +796,98 @@ async function warmAll() {
 
 let discovered = 0;
 
-/**
- * The user's favourite filters, and the boards of the projects their issues are in (favourites first). Once an hour:
- * they rarely change. A board keeps the JQL and columns it already resolved.
- * ponytail: boards come per project (50 each), not Jira's whole board list, which can be thousands in an org
- */
-async function discover() {
-	if (!me.get() || Date.now() - discovered < 3600_000) return;
-	discovered = Date.now();
-	try {
-		// who the user is, again: a new name or avatar since signing in
-		const m = me.get();
-		const u = user(await api('GET', 'api/2/myself'));
-		if (!me.get()) return;
-		if (m && u) {
-			// A new login in another tab must not reassign the open session's drafts.
-			if (m.user.id !== u.id) return me.set(null);
-			me.set({ ...m, user: u });
-		}
-		await migrate();
-		await Promise.all([discoverFilters(), loadFavorites()]);
-
-		const known = new Map(boards.get().map((b) => [b.id, b]));
-		const found = new Map<string, View>();
-		const projectKeys = projects.get().slice(0, 10).map((p) => p.id.slice(2));
-		// An empty workspace can still have a board and planned sprints.
-		for (const key of projectKeys.length ? projectKeys : [null]) {
-			const query = key ? `projectKeyOrId=${encodeURIComponent(key)}&` : '';
-			const r = await api('GET', `agile/1.0/board?${query}maxResults=50`);
-			for (const b of r.values) {
-				const id = `b-${b.id}`;
-				const old = known.get(id);
-				found.set(id, { id, name: b.name, jql: old?.jql ?? '', avatar: b.location?.avatarURI, board: { id: b.id, type: b.type, favourite: b.favourite, columns: old?.board?.columns, resolved: old?.board?.resolved } });
-			}
-		}
-		// A board can be outside the first page or its Space outside the ten above.
-		// Recheck access by id instead of resurrecting a removed board from the cache.
-		for (const b of boards.get()) {
-			if (!b.board || found.has(b.id)) continue;
-			try {
-				const live = await api('GET', 'agile/1.0/board/' + b.board.id);
-				if (live.id === b.board.id) found.set(b.id, { ...b, name: live.name });
-			} catch (e) {
-				if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
-			}
-		}
-		boards.set([...found.values()].sort((a, b) => Number(!!b.board!.favourite) - Number(!!a.board!.favourite) || a.name.localeCompare(b.name)));
-		db.set('boards', boards.get());
-	} catch (e) {
-		// background work: no answer or a lost session is the page's to show; Jira refusing a project's boards is not
-		// (Server/DC without Jira Software has no agile API at all: 404)
-		if (unreachable(e) || (e instanceof JiraError && e.status === 401)) fail(e);
-		else if (!(e instanceof JiraError && e.status === 404)) console.warn('Filters and boards were not found:', e);
+// Keep board sync scoped to active spaces, previously opened boards and favorites.
+// A star or a personal pin can be outside the first page or even outside those spaces.
+async function discoverBoards(account: Me, scanSpaces: boolean) {
+	const known = new Map(boards.get().map((b) => [b.id, b]));
+	const found = new Map<string, View>();
+	const pins = favoriteIds.get();
+	function add(b: JiraBoard) {
+		const id = 'b-' + b.id;
+		const old = found.get(id) ?? known.get(id);
+		found.set(id, {
+			id, name: b.name, jql: old?.jql ?? '', avatar: b.location?.avatarURI ?? old?.avatar,
+			board: { ...old?.board, id: b.id, type: b.type, favourite: b.favourite ?? old?.board?.favourite }
+		});
 	}
+
+	const keys = projects.get().slice(0, 10).map((p) => p.id.slice(2));
+	// Jira's projectKeyOrId includes cross-space boards that a location check would miss.
+	// Keep these per-space queries hourly even if the user requests a manual favorites sync.
+	const scopes = keys.length || account.kind === 'cloud' ? keys : [null];
+	for (const key of scanSpaces ? scopes : []) {
+		if (!sameSession(account)) return;
+		const query = key ? `projectKeyOrId=${encodeURIComponent(key)}&` : '';
+		try {
+			const r = await api('GET', `agile/1.0/board?${query}maxResults=50`);
+			for (const b of r.values) add(b);
+		} catch (e) {
+			if (!key || account.kind !== 'cloud' || !(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
+		}
+	}
+
+	if (account.kind === 'cloud') {
+		try {
+			// A site with no active spaces can still have boards and planned sprints.
+			let initial = keys.length ? 0 : 50;
+			for await (const b of directory<JiraBoard>('agile/1.0/board', account)) {
+				const id = 'b-' + b.id;
+				if (initial > 0 || b.favourite === true || pins.has(id) || found.has(id) || known.has(id)) add(b);
+				initial--;
+			}
+		} catch (e) {
+			// A site can deny the directory while still listing boards by space.
+			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
+			if (!scanSpaces) return;
+		}
+	}
+	// A recently created board can take time to appear. Check access before keeping it.
+	for (const b of boards.get()) {
+		if (!sameSession(account)) return;
+		if (!b.board || found.has(b.id)) continue;
+		try {
+			const live = await api('GET', 'agile/1.0/board/' + b.board.id);
+			if (live.id === b.board.id) add({ ...b.board, name: b.name, ...live });
+		} catch (e) {
+			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
+		}
+	}
+	if (!sameSession(account)) return;
+	boards.set([...found.values()].sort((a, b) => Number(!!b.board!.favourite) - Number(!!a.board!.favourite) || a.name.localeCompare(b.name)));
+	db.set('boards', boards.get());
+}
+
+// An explicit Sync also picks up changes made on another device. Focus and background sync stay cheap.
+let discovering: Promise<void> | undefined;
+export const refreshFavorites = () => me.get()?.kind === 'cloud' ? discover(true) : undefined;
+function discover(force = false) {
+	if (!me.get() || (!force && Date.now() - discovered < 3600_000)) return;
+	return discovering ??= rediscover(force).catch(discoveryError).finally(() => (discovering = undefined));
+}
+
+async function rediscover(force: boolean) {
+	const scanSpaces = Date.now() - discovered >= 3600_000;
+	if (scanSpaces) discovered = Date.now();
+	// who the user is, again: a new name or avatar since signing in
+	const m = me.get();
+	const u = user(await api('GET', 'api/2/myself'));
+	if (!sameSession(m)) return;
+	if (u) {
+		// A new login in another tab must not reassign the open session's drafts.
+		if (m.user.id !== u.id) return me.set(null);
+		me.set({ ...m, user: u });
+	}
+	await migrate();
+	if (!sameSession(m)) return;
+	const spaces = m.kind === 'cloud' ? loadSpaces(force)?.catch(discoveryError) : undefined;
+	await Promise.all([discoverFilters().catch(discoveryError), loadFavorites()]);
+	if (sameSession(m)) await discoverBoards(m, scanSpaces);
+	await spaces;
+}
+
+function discoveryError(e: unknown) {
+	if (unreachable(e) || (e instanceof JiraError && e.status === 401)) fail(e);
+	else if (!(e instanceof JiraError && e.status === 404)) console.warn('Jira discovery failed:', e);
 }
 
 /**

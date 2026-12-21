@@ -64,3 +64,20 @@ test('the published size limit counts encoded IDs and order metadata, not visibl
 	expect(() => encodeGroups(moved(full, 'i-ABC-123', ''))).toThrow('4012/4000');
 	expect(encodeGroups(alphabeticalGroups(full))).toBe('[[""]]');
 });
+
+test('read-only stars can be placed, hidden and restored without becoming explicit pins', () => {
+	const old = decodeGroups('[["","p-MINE"],["Today"]]');
+	const ordered = reordered(old, '', ['p-OPS', 'p-MINE', 'b-5']);
+	expect(ordered[0].ids).toEqual(['~p-OPS', 'p-MINE', '~b-5']);
+	const folder = moved(moved(ordered, 'p-OPS', 'Today', true), 'b-5', 'Today', true);
+	const saved = decodeGroups(encodeGroups(reordered(folder, 'Today', ['b-5', 'p-OPS'])));
+	expect(saved[1].ids).toEqual(['~b-5', '~p-OPS']);
+	expect(orderedIds(saved[1], ['p-OPS'])).toEqual(['p-OPS']);
+	expect(changedFolder(alphabeticalGroups(saved), 'Today', null)).toEqual([{ name: '', ids: ['p-MINE'] }]);
+	expect(moved(saved, 'p-MINE', 'Today', true)[1].ids).toContain('p-MINE');
+	const hidden = moved(saved, 'p-OPS', null, true);
+	expect(hidden[0].ids).toContain('!p-OPS');
+	expect(moved(alphabeticalGroups(hidden), 'p-OPS', '', true)[0].ids).toEqual(['p-MINE']);
+	for (const bad of ['[["","!p-OPS","p-OPS"]]', '[["","~p-OPS"]]', '[["","!i-OPS-1"]]', '[["","!p-../"]]'])
+		expect(() => decodeGroups(bad)).toThrow();
+});

@@ -22,7 +22,7 @@
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import ImageOptions from './image-options.svelte';
-	import { actions, apply, initial, listItem, type Action, type Field } from './commands.ts';
+	import { actions, apply, editSmartLink, initial, listItem, smartLinks, smartUrl, type Action, type Field } from './commands.ts';
 
 	const { editor, attach, choosing }: { editor: Editor; attach?: () => void; choosing: boolean } = $props();
 	const touch = matchMedia('(pointer: coarse)').matches;
@@ -53,10 +53,18 @@
 	let query = $state('');
 	let index = $state(0);
 	let list = $state<HTMLElement>();
+	let links = $state.raw<ReturnType<typeof smartLinks>>([]);
+	let stale = $state(false);
 	const matches = $derived(items.filter((item) => (item.label + ' ' + (item.keywords ?? '')).toLowerCase().includes(query.trim().toLowerCase())));
 	const field = $derived(panel?.field);
-	const link = $derived(field === 'Link URL' || field === 'Smart link URL');
-	const valid = $derived(link ? safe(query.trim()) && URL.canParse(query.trim()) && (field === 'Link URL' || /^https?:/i.test(query.trim())) : !!query.trim() || field === 'Code language');
+	const smart = $derived(field === 'Smart link URL' || field === 'Edit smart link');
+	const valid = $derived.by(() => {
+		const value = query.trim();
+		if (field === 'Link URL') return safe(value) && URL.canParse(value);
+		if (field === 'Edit smart link') return !stale && value !== links[index]?.url && smartUrl(value);
+		if (smart) return smartUrl(value);
+		return !!value || field === 'Code language';
+	});
 
 	export const transient = () => !!slash && matches.length > 0;
 	export const editing = () => !!panel || toolbar?.contains(document.activeElement);
@@ -153,6 +161,14 @@
 		query = field ? initial(editor, field) : '';
 		index = 0;
 		items = field ? [] : actions(editor);
+		if (field === 'Edit smart link') {
+			// A slash command has been deleted by now. Collect positions from the resulting document.
+			links = smartLinks(editor);
+			const { from, empty } = editor.state.selection;
+			index = Math.max(0, links.findIndex(({ pos, node }) => pos === from || (empty && pos + node.nodeSize === from)));
+			query = links[index]?.url ?? '';
+			stale = !links.length;
+		}
 		tick().then(() => {
 			if (!touch || field) input?.focus({ preventScroll: true });
 		});
@@ -173,7 +189,12 @@
 
 	function confirm() {
 		if (!field || !valid) return;
-		apply(editor, field, query.trim());
+		if (field === 'Edit smart link') {
+			if (!editSmartLink(editor, links[index], query.trim())) {
+				stale = true;
+				return;
+			}
+		} else apply(editor, field, query.trim());
 		close();
 	}
 
@@ -276,10 +297,22 @@
 				{#if field === 'Image options'}
 					<ImageOptions {editor} {close} />
 				{:else}
+					{#if field === 'Edit smart link'}
+						{#if links.length > 1}
+							<select aria-label="Smart link" class="h-control min-w-0 truncate rounded-md border bg-card px-2"
+								value={index} onchange={(e) => { index = e.currentTarget.selectedIndex; query = links[index].url; }}>
+								{#each links as link, i (link.pos)}
+									<option value={i}>{i + 1} · {link.kind} · {link.url}</option>
+								{/each}
+							</select>
+						{/if}
+						{#if stale}<p role="alert" class="text-small text-danger">The link changed. Reopen the picker.</p>{/if}
+					{/if}
 					<input bind:this={input} type={field === 'Date' ? 'date' : 'text'} autocomplete="off" autocapitalize="off"
+						inputmode={smart ? 'url' : undefined}
 						class="h-control min-w-0 rounded-md border px-2 outline-none focus:border-accent"
-						aria-label={field ?? 'Search formatting'} placeholder={field ?? 'Search formatting…'} bind:value={query}
-						onkeydown={navigate} oninput={() => index = 0} />
+						aria-label={smart ? 'Smart link URL' : field ?? 'Search formatting'} placeholder={smart ? 'Smart link URL' : field ?? 'Search formatting…'} bind:value={query}
+						onkeydown={navigate} oninput={() => { if (!field) index = 0; }} />
 					{#if field}
 						<div class="flex items-center justify-end gap-2">
 							{#if field === 'Link URL' && active.includes('link')}
