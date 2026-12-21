@@ -136,6 +136,47 @@ test('Favorites: a personal folder and a space reload from Jira, and a refused c
 	await expect(pinned).toBeVisible();
 });
 
+test('large favorites publish only complete sets and work in another browser', async ({ page, browser }) => {
+	const jira = await fakeJira(page);
+	const host = 'demo.atlassian.net';
+	// An existing full Jira preference, with an emoji crossing a part boundary after adding the pin.
+	const folder = 'A'.repeat(230) + '📁' + 'B'.repeat(12);
+	const legacy = JSON.stringify([[''], [folder]]);
+	expect(legacy.length).toBe(255);
+	jira.favoritePreferences.set(host, legacy);
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-1"]').click();
+	const pin = page.getByRole('button', { name: 'Add issue to Favorites' });
+	const block = '**/api/3/mypreferences?key=jiro.favorites.v1.*.1';
+	await page.route(block, (route) => route.request().method() === 'PUT' ? route.fulfill({ status: 403 }) : route.fallback());
+	await pin.click();
+	await expect(page.getByText(/Jira refused the favorites preference/).first()).toBeVisible();
+	expect([...jira.favoritePreferences.values()]).toEqual([legacy]);
+	await page.unroute(block);
+	await pin.click();
+	await expect(page.getByRole('button', { name: 'Remove issue from Favorites' })).toBeVisible();
+	expect(jira.favoritePreferences.size).toBe(3);
+	for (const text of jira.favoritePreferences.values()) expect(text.length).toBeLessThanOrEqual(255);
+	const other = await browser.newPage();
+	try {
+		(await fakeJira(other)).favoritePreferences = jira.favoritePreferences;
+		await signIn(other);
+		await expect(other.getByRole('button', { name: folder, exact: true })).toBeVisible();
+		await other.locator('main [data-key="DEMO-1"]').click();
+		const remove = other.getByRole('button', { name: 'Remove issue from Favorites' });
+		const parts = new Map(jira.favoritePreferences);
+		await other.route(block, (route) => route.fulfill({ status: 404 }));
+		await remove.click();
+		await expect(other.getByText(/Could not load all favorites/).first()).toBeVisible();
+		expect(jira.favoritePreferences).toEqual(parts);
+		await other.unroute(block);
+		await remove.click();
+		await expect.poll(() => [...jira.favoritePreferences.values()]).toEqual([legacy]);
+	} finally {
+		await other.close();
+	}
+});
+
 test('two tabs serialize the Jira preference read and write', async ({ page, context }) => {
 	const jira = await fakeJira(page);
 	await signIn(page);

@@ -157,7 +157,8 @@ export async function fakeJira(page: Page) {
 
 		if (path === 'api/3/mypreferences') {
 			const key = url.searchParams.get('key');
-			if (key === 'jiro.favorites.v1' || key === 'jiro.inbox.v1') {
+			if (key && (key === 'jiro.favorites.v1' || key.startsWith('jiro.favorites.v1.') || key === 'jiro.inbox.v1')) {
+				const slot = key.startsWith('jiro.favorites.v1.') ? `${host}:${key}` : host;
 				const preferences = key === 'jiro.inbox.v1' ? jira.inboxPreferences : jira.favoritePreferences;
 				if (req.headers()['x-jiro-session'] !== jira.sessionId) return json(route, {}, 401);
 				if (method === 'PUT') {
@@ -165,10 +166,14 @@ export async function fakeJira(page: Page) {
 					const value = body;
 					if (!req.headers()['content-type']?.startsWith('text/plain') || value.length > 255) return json(route, {}, 400);
 					jira.writes.push({ method, path, body: value });
-					preferences.set(host, value);
+					preferences.set(slot, value);
 					return route.fulfill({ status: 204 });
 				}
-				const saved = preferences.get(host);
+				if (method === 'DELETE') {
+					preferences.delete(slot);
+					return route.fulfill({ status: 204 });
+				}
+				const saved = preferences.get(slot);
 				return saved ? route.fulfill({ body: saved, contentType: 'text/plain' }) : json(route, {}, 404);
 			}
 			const pins = jira.pinned[url.searchParams.get('key')!.split('.').at(-1)!];

@@ -216,10 +216,19 @@ export const status = (s: any): Status => ({
   name: s.name,
   cat: cat(s.statusCategory?.key),
 });
+// Some imports have only a filename and a generic type. This is a preview hint,
+// never a replacement for the Content-Type or sandbox headers on the file itself.
+function attachmentMime(a: any) {
+  const type = String(a.mimeType ?? "").trim().toLowerCase();
+  if (type && type !== "application/octet-stream") return type;
+  const ext = /\.(png|jpe?g|gif|webp|avif|bmp|heic|heif)$/i.exec(a.filename)?.[1].toLowerCase();
+  return ext ? `image/${ext === "jpg" ? "jpeg" : ext}` : type;
+}
+
 export const attachment = (a: any): Attachment => ({
   id: String(a.id),
   name: a.filename,
-  mime: a.mimeType ?? "",
+  mime: attachmentMime(a),
   size: a.size ?? 0,
   created: a.created,
   author: user(a.author),

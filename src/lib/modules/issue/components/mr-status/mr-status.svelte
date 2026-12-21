@@ -38,8 +38,7 @@
 		timer = setTimeout(() => (card = el.getBoundingClientRect()), 400);
 	}
 	const leave = () => (clearTimeout(timer), (card = null));
-	// in the top layer, as a row's content-visibility would clip it, and so placed here: CSS anchors don't reach out of
-	// the row either. Under the chip, its right edge at the chip's; above when the window ends first.
+	// In the top layer to escape the scroller. Place it under the chip, or above near the bottom.
 	let cardEl = $state<HTMLElement>();
 	$effect(() => cardEl?.showPopover());
 	const CARD = 160;

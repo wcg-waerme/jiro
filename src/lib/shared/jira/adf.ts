@@ -70,14 +70,16 @@ export function toPm(adf: Adf | null | undefined, files: File[] = [], missingHre
 		const named = files.filter((f) => a?.alt && f.name === a.alt);
 		return named.length === 1 && (!id || !named[0].mediaId) ? named[0] : undefined;
 	}
-	const media = (n: Adf): File[] => (n.type === 'media' || n.type === 'mediaInline' ? [find(n.attrs)].filter((f) => !!f) : (n.content ?? []).flatMap(media));
+	const media = (n: Adf): (File | undefined)[] => (n.type === 'media' || n.type === 'mediaInline' ? [find(n.attrs)] : (n.content ?? []).flatMap(media));
 
 	function view(n: Adf): View {
-		const found = media(n);
+		const matches = media(n);
+		const found = matches.filter((f) => f !== undefined);
 		if (found.length) {
 			const caption = n.content?.find((c) => c.type === 'caption');
 			const width = n.type === 'mediaSingle' && n.attrs?.widthType !== 'pixel' ? Number(n.attrs?.width) : 0;
-			return { files: found, ...(caption && { caption: plain(caption) }), ...(width > 0 && width <= 100 && { width }) };
+			const missing = matches.length > found.length && safe(missingHref) ? { href: missingHref, text: 'Open missing attachments in Jira' } : {};
+			return { files: found, ...missing, ...(caption && { caption: plain(caption) }), ...(width > 0 && width <= 100 && { width }) };
 		}
 		if (n.type === 'inlineCard' || n.type === 'blockCard' || n.type === 'embedCard') return safe(n.attrs?.url) ? { href: n.attrs!.url, text: n.attrs!.url } : { text: '' };
 		if (n.type === 'date') return { text: new Date(Number(n.attrs?.timestamp)).toLocaleDateString(undefined, { timeZone: 'UTC' }) };

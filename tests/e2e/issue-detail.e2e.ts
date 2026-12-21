@@ -149,18 +149,25 @@ test('a Cloud image without a filename in ADF remains openable when the thumbnai
 	const jira = await fakeJira(page);
 	const fields = jira.issues[0].fields;
 	const id = '3134fbe3-efd7-4c8f-9604-6bd9bf4d62a6';
-	Object.assign(fields, { attachment: [{ id: '42', filename: 'report.png', mimeType: 'image/png', size: 12, created: fields.created }] });
+	Object.assign(fields, { attachment: [{ id: '42', filename: 'report.png', mimeType: 'application/octet-stream', size: 68, created: fields.created }] });
 	fields.comment.comments[0].body.content.push({ type: 'mediaSingle', content: [{ type: 'media', attrs: { id, type: 'file' } }] } as never);
 	await page.route('**/attachment/**', (route) => {
 		const req = route.request();
 		if (req.headers()['x-jiro-media-id'] === '1') return route.fulfill({ status: 204, headers: { 'X-Jiro-Media-Id': id } });
 		if (req.url().includes('/thumbnail/')) return route.fulfill({ status: 404 });
-		return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80" />' });
+		return route.fulfill({
+			contentType: 'image/png',
+			body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+		});
 	});
 	const issue = await open(page);
 	await expect(issue.getByRole('link', { name: 'Download report.png' })).toHaveAttribute('download', 'report.png');
+	const thumb = issue.locator('a[data-image="report.png"] img');
+	await expect(thumb).toHaveJSProperty('naturalWidth', 1);
+	await expect(issue.locator('article .adf-image img')).toHaveJSProperty('naturalWidth', 1);
 	await issue.locator('article .adf-image').tap();
 	const viewer = page.getByRole('dialog', { name: 'report.png' });
+	await expect(viewer.getByRole('img', { name: 'report.png' })).toHaveJSProperty('naturalWidth', 1);
 	await expect(viewer.getByRole('img', { name: 'report.png' })).toHaveCSS('opacity', '1');
 	await expect(viewer.getByRole('link', { name: 'Download' })).toHaveAttribute('href', /\/attachment\/content\/42$/);
 });

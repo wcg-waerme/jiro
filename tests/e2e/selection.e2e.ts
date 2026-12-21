@@ -36,6 +36,33 @@ test('mark by hovering and pressing X, move the cursor independently, then edit 
 	await expect(marked(page)).toHaveCount(0);
 });
 
+test('a restored row stays clickable and Escape or empty space clears the cursor and marks', async ({ page }) => {
+	await fakeJira(page);
+	await signIn(page);
+	const first = row(page, 1);
+	await first.click();
+	await page.locator('aside [data-edit="priority"]').waitFor();
+	await page.keyboard.press('Escape');
+	await expect(first).toBeFocused();
+	// In WebKit, losing focus between pointerdown and click could skip the row's contents.
+	await first.locator('[data-mark]').click();
+	await expect(first).toHaveAttribute('aria-pressed', 'true');
+	await row(page, 2).locator('[data-mark]').click();
+	await first.locator('[data-mark]').click();
+	await expect(marked(page)).toHaveCount(1);
+	await page.keyboard.press('Escape');
+	await expect(marked(page)).toHaveCount(0);
+	await expect(page.locator('main [data-key][aria-current]')).toHaveCount(0);
+	await page.keyboard.press('ArrowDown');
+	await page.keyboard.press('x');
+	await expect(first).toHaveAttribute('aria-pressed', 'true');
+	await page.locator('[data-issue-scroll="list"]').click({ position: { x: 30, y: 430 } });
+	await expect(bar(page)).toHaveCount(0);
+	await expect(page.locator('main [data-key][aria-current]')).toHaveCount(0);
+	await row(page, 2).click();
+	await expect(page).toHaveURL(/DEMO-2$/);
+});
+
 test('saved filters show all matches and dropping a row from the results drops its mark', async ({ page }) => {
 	const jira = await fakeJira(page);
 	jira.filters = [{ id: '7', name: 'All tickets', jql: 'project = DEMO' }];

@@ -137,7 +137,7 @@
 						<div class={depth ? 'flex min-w-0 shrink-0 gap-1.5' : 'contents'}>
 							{#if depth && i.parent}<IssueBranch {depth} parent={i.parent.key} compact />{/if}
 							<button
-								class="group/row flex min-w-0 shrink-0 {depth ? 'flex-1' : ''} cursor-grab flex-col scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] gap-2 select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] rounded-lg border px-3 py-2.5 text-left active:cursor-grabbing shadow-[0_0_0_1px_var(--raised-edge),0_1px_3px_rgb(0_0_0/0.08)] [contain-intrinsic-size:auto_5rem] [content-visibility:auto] {checked.has(i.key) ? 'bg-selected' : 'bg-raised mouse-hover:bg-raised-hover'} {selected === i.key ? 'border-accent' : 'border-transparent'} {drag?.key === i.key ? 'opacity-40' : ''}"
+								class="group/row flex min-w-0 shrink-0 {depth ? 'flex-1' : ''} cursor-grab flex-col scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] gap-2 select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] rounded-lg border px-3 py-2.5 text-left active:cursor-grabbing shadow-[0_0_0_1px_var(--raised-edge),0_1px_3px_rgb(0_0_0/0.08)] {checked.has(i.key) ? 'bg-selected' : 'bg-raised mouse-hover:bg-raised-hover'} {selected === i.key ? 'border-accent' : 'border-transparent'} {drag?.key === i.key ? 'opacity-40' : ''}"
 								data-key={i.key}
 								data-depth={depth}
 								draggable={!touch}

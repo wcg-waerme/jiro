@@ -86,6 +86,8 @@
 	// the key column as wide as the longest key, so the status icons line up without a gap after DEMO-1
 	const keyWidth = $derived(Math.max(0, ...groups.flatMap((g) => g.issues.map((i) => i.key.length))) + 1);
 
+	// Keep interactive rows painted. With content-visibility:auto WebKit can skip their children
+	// on blur after focus restoration, so a press on a checkbox turns into a click on the row.
 	// the first rows render, more as the end nears, and always down to the selected one: a thousand rows made at once
 	// cost a switch to the view a few hundred ms. A group heading counts as a row; groups past the budget wait whole
 	const ROWS = 80;
@@ -166,7 +168,7 @@
 							<div class={parent ? 'flex' : 'contents'}>
 								{#if parent}{@render branch?.(i.key)}{/if}
 								<button
-									class="group/row flex h-9 w-full min-w-0 items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 {gutter ? '!pl-9' : ''} [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] text-left pointer-coarse:min-h-11 @max-[34rem]:h-auto @max-[34rem]:min-h-11 @max-[34rem]:gap-1.5 @max-[26rem]:flex-wrap @max-[34rem]:px-2 @max-[34rem]:py-1 @max-[34rem]:[contain-intrinsic-size:auto_2.75rem] select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
+									class="group/row flex h-9 w-full min-w-0 items-center gap-3 rounded-md pr-3 pl-4 max-md:px-3.5 {gutter ? '!pl-9' : ''} text-left pointer-coarse:min-h-11 @max-[34rem]:h-auto @max-[34rem]:min-h-11 @max-[34rem]:gap-1.5 @max-[26rem]:flex-wrap @max-[34rem]:px-2 @max-[34rem]:py-1 select-none [-webkit-user-select:none] [-webkit-touch-callout:none] **:select-none **:[-webkit-user-select:none] **:[-webkit-touch-callout:none] scroll-mt-10 scroll-mb-[calc(var(--page-bottom)+var(--tab-bar)+var(--bulk,0rem))] {checked.has(i.key) ? 'bg-selected' : selected === i.key ? 'bg-accent-tint' : 'mouse-hover:bg-hover'} {selected === i.key ? 'inset-ring-1 inset-ring-accent/60' : ''} {drag === i.key ? 'opacity-40' : ''}"
 									data-key={i.key}
 									data-depth={depth}
 									aria-current={selected === i.key ? 'true' : undefined}

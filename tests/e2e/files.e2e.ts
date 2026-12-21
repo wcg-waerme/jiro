@@ -37,7 +37,8 @@ test('inline upload keeps the draft, blocks premature submission and reopens as 
 		await route.fulfill({ json: [attachment] });
 	});
 	await page.route('**/attachment/**', (route) => {
-		const media = route.request().url().endsWith('/a2') ? id : id.slice(0, -2) + (route.request().url().endsWith('/a1') ? '01' : '00');
+		const path = new URL(route.request().url()).pathname;
+		const media = path.endsWith('/a2') ? id : id.slice(0, -2) + (path.endsWith('/a1') ? '01' : '00');
 		return route.fulfill({ ...picture, headers: { 'X-Jira-Location': 'https://media.invalid/file/' + media + '/binary' } });
 	});
 	await open(page);
@@ -86,18 +87,43 @@ test('attaching to the issue leaves the editor alone, including after a refused 
 	expect(jira.writes).toHaveLength(0);
 });
 
+test('a late image ID updates an untouched description after blur without saving it', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const id = '0b22f244-d597-4fed-9fa3-e2f188e53010';
+	const fields = jira.issues[1].fields;
+	fields.description.content.push({ type: 'mediaSingle', content: [{ type: 'media', attrs: { id, type: 'file' } }] } as never);
+	fields.comment = structuredClone(jira.issues[0].fields.comment);
+	fields.comment.comments[0].body.content.push({ type: 'mediaSingle', content: [{ type: 'media', attrs: { id, type: 'file' } }] } as never);
+	const gate = Promise.withResolvers<void>();
+	await page.route('**/attachment/**', async (route) => {
+		const req = route.request();
+		if (req.headers()['x-jiro-media-id'] !== '1') return route.fulfill(picture);
+		if (!req.url().includes('/a0?')) return route.fulfill({ status: 404 });
+		await gate.promise;
+		return route.fulfill({ status: 204, headers: { 'X-Jiro-Media-Id': id } });
+	});
+	await open(page);
+	const description = page.locator('aside .tiptap').first();
+	await description.click();
+	gate.resolve();
+	await expect(page.locator('aside article .adf-image img').first()).toHaveJSProperty('naturalWidth', 640);
+	await expect(description).toBeFocused();
+	await description.blur();
+	await expect(description.locator('.adf-image img')).toHaveJSProperty('naturalWidth', 640);
+	expect(jira.writes.filter((w) => w.method === 'PUT')).toEqual([]);
+});
+
 test.describe('touch viewer', () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 382, height: 580 } });
 	test('recover a failed image, swipe between files and swipe down to close', async ({ page }) => {
 		await fakeJira(page);
-		let failed = true;
-		await page.route('**/attachment/**', (route) => failed && route.request().url().endsWith('/content/a0')
+		// The original URL keeps failing even after a retry. The viewer must request a fresh copy.
+		await page.route('**/attachment/**', (route) => route.request().url().endsWith('/content/a0')
 			? route.fulfill({ status: 404 }) : route.fulfill(picture));
 		await open(page);
 		await page.locator('aside [data-image="before.png"]').tap();
 		const viewer = page.locator('dialog[open]');
 		await expect(viewer.getByRole('alert')).toContainText('load this image');
-		failed = false;
 		await viewer.getByRole('button', { name: 'Retry' }).tap();
 		await expect(viewer.getByRole('img', { name: 'before.png' })).toHaveCSS('opacity', '1');
 		const touch = await page.context().newCDPSession(page);

@@ -26,6 +26,7 @@ function show(v: View | null, inline: boolean): DOMOutputSpec {
 	const tag = inline ? 'span' : 'div';
 	if (v?.files?.length) {
 		const files = v.files.map(file);
+		if (v.href) files.push(['a', { href: v.href, target: '_blank', rel: 'noreferrer', class: 'adf-file' }, v.text ?? v.href]);
 		if (v.caption) files.push(['span', { class: 'adf-caption' }, v.caption]);
 		return [tag, { class: 'adf-files', contenteditable: 'false', ...(v.width && { style: 'width: ' + v.width + '%' }) }, ...files];
 	}
