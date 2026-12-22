@@ -12,5 +12,5 @@ Use English for code, comments, commits and documentation. Follow the module lay
 ## Verification
 
 - Exercise affected callers, especially when reusing a module across touch and keyboard workflows. Use synthetic data with the fake Jira. Include unavailable permissions and stale responses for changes that affect access.
-- Run the relevant tests and type checks. The source size test in the build prevents large existing files from growing and catches new oversized files. Split by responsibility and lower legacy allowances as files shrink. Do not satisfy the check by compressing code or moving unrelated lines into a catch-all file.
+- Run the relevant tests and type checks. Split by responsibility before a file becomes hard to navigate. The build checks the same size limit for every application source. Do not satisfy the check by compressing code or moving unrelated lines into a catch-all file.
 - Keep credentials, deployment details, customer data and recordings out of the repository. Treat live writes as a separate, explicitly authorized operation.

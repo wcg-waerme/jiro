@@ -115,3 +115,5 @@ export function issueNavigation(ctx: PageContext, rows: RowSelection) {
 
 	return { go, back, openIssue, step, get issueNav() { return issueNav; } };
 }
+
+export type IssueNavigation = ReturnType<typeof issueNavigation>;
