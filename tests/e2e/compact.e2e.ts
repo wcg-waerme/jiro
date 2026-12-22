@@ -298,6 +298,54 @@ test.describe('compact navigation', () => {
 		await expect(page.getByRole('navigation', { name: 'Sidebar' })).toBeVisible();
 	});
 
+	test('a pending view save survives a trip to Menu without redirecting the user', async ({ page }) => {
+		const jira = await fakeJira(page);
+		const waiting = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		await page.route('**/api/2/filter', async (route) => {
+			waiting.resolve();
+			await release.promise;
+			await route.fallback();
+		});
+		await signIn(page);
+		await install(page);
+		await button(page, 'Display').tap();
+		const name = page.getByPlaceholder('Save as view…');
+		await name.fill('Team work');
+		await button(page, 'Save').tap();
+		try {
+			await waiting.promise;
+			await page.keyboard.press('Escape');
+			await button(page, 'Menu').tap();
+			await button(page, 'Reported by me').tap();
+			await button(page, 'Display').tap();
+			await name.fill('Another view');
+			await expect(button(page, 'Save')).toBeDisabled();
+		} finally {
+			release.resolve();
+		}
+		await expect(button(page, 'Save')).toBeEnabled();
+		await page.keyboard.press('Escape');
+		await expect(page.getByRole('heading', { name: 'Reported by me' })).toBeVisible();
+		expect(jira.writes.filter((w) => w.path === 'api/2/filter')).toHaveLength(1);
+	});
+
+	test('a horizontal swipe inside Display leaves the underlying list in place', async ({ page }) => {
+		await fakeJira(page);
+		await signIn(page);
+		await install(page);
+		await button(page, 'Display').tap();
+		const display = page.getByRole('dialog', { name: 'Display' });
+		await display.getByRole('button', { name: 'List', exact: true }).evaluate((target) => {
+			const finger = (clientX: number) => new Touch({ target, identifier: 1, clientX, clientY: 105 });
+			target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [finger(40)] }));
+			target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [finger(180)] }));
+		});
+		await page.keyboard.press('Escape');
+		await expect(display).toHaveCount(0);
+		await expect(row(page, 1)).toBeVisible();
+	});
+
 	test('touch outside Find dismisses the keyboard before opening an issue, a swipe returns', async ({ page }) => {
 		await fakeJira(page);
 		await signIn(page);
