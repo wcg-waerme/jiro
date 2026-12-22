@@ -112,6 +112,7 @@ export async function fakeJira(page: Page) {
 		pinned: {} as Record<string, string[]>,
 		/** Saving and favoriting a filter are independent in Jira. */
 		favoriteFilters: new Set<string>(),
+		createdFilterShares: undefined as { type: string }[] | undefined,
 		sessionId: 'demo-login' as string | undefined,
 		favoritePreferences: new Map<string, string>(),
 		inboxPreferences: new Map<string, string>(),
@@ -222,7 +223,7 @@ export async function fakeJira(page: Page) {
 				const f = { id: String(500 + jira.filters.length), name: body.name, jql: body.jql };
 				jira.filters.push(f);
 				if (body.favourite) jira.favoriteFilters.add(f.id);
-				return json(route, { ...f, favourite: body.favourite });
+				return json(route, { ...f, favourite: body.favourite, sharePermissions: jira.createdFilterShares ?? body.sharePermissions });
 			}
 			const edited = method === 'PUT' ? path.match(/^api\/2\/filter\/(\d+)$/)?.[1] : undefined;
 			if (edited) {

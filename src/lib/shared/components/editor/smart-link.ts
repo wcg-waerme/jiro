@@ -29,7 +29,7 @@ export function showCard(adf: Adf, lookup?: LinkedIssue): DOMOutputSpec | undefi
 			? [issue.type, issue.priority, issue.assignee?.name].filter(Boolean).join(' · ')
 			: summary;
 		if (detail) parts.push(['span', { class: 'adf-card-detail' }, detail]);
-		if (target) parts.push(['span', { class: 'adf-card-source' }, target.host]);
+		if (target && title) parts.push(['span', { class: 'adf-card-source' }, target.host]);
 	}
 	const width = adf.attrs?.width;
 	const embedded = kind === 'Embed';

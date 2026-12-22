@@ -5,18 +5,17 @@
 	import { clipboardSerializer, extensions, type Person } from './schema.ts';
 	import './editor.css';
 
-	import type { LinkedIssue } from './smart-link.ts';
-
-	/** Static comments use the same schema and site-bound previews as editable content. */
-	export function commentRenderer(lookup: LinkedIssue) {
-		const schema = extensions('', undefined, lookup);
-		return (adf: Adf | null, files?: Attached[], missingHref?: string) => generateHTML(toPm(adf, files, missingHref), schema);
-	}
+	// A browser can copy selectable comment HTML directly, bypassing the editor serializer.
+	// Keep local issue previews out of this DOM, including collapsed drafts.
+	const schema = extensions();
+	export const html = (adf: Adf | null, files?: Attached[], missingHref?: string) =>
+		generateHTML(toPm(adf, files, missingHref), schema);
 </script>
 
 <script lang="ts">
 	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import type { Transaction } from '@tiptap/pm/state';
+	import type { LinkedIssue } from './smart-link.ts';
 	import Formatting from './formatting.svelte';
 	import { clipboardFiles, clipboardHTML, pasteAdf } from './clipboard.ts';
 	import type { User } from '#lib/shared/jira/api.ts';

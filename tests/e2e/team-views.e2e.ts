@@ -78,6 +78,8 @@ test('A saved view shares only with the selected space, keeping existing roles, 
 	const writes: unknown[] = [];
 	const role = { type: 'project', project: demo, role: { name: 'Developers' } };
 	const full = { type: 'project', project: demo };
+	// Even when Jiro asks for a private view, respect the access Jira actually reports.
+	jira.createdFilterShares = [role];
 	await page.route('**/api/2/project/search?*', (route) => route.fulfill({ json: { values: [demo], isLast: true } }));
 	await page.route('**/api/3/filter/500', (route) => route.fulfill({ json: {
 		...jira.filters[0], owner,
@@ -99,6 +101,9 @@ test('A saved view shares only with the selected space, keeping existing roles, 
 	await page.getByRole('button', { name: 'Save search to Favorites' }).click();
 	await page.getByRole('textbox', { name: 'View name' }).fill('Exports');
 	await page.keyboard.press('Enter');
+	await expect(page.getByRole('button', { name: 'Share view' })).toBeVisible();
+	await expect(page.getByText('Jira saved this view with shared access.', { exact: false })).toBeVisible();
+	expect(jira.writes.find((w) => w.path === 'api/2/filter')?.body).toMatchObject({ sharePermissions: [], editPermissions: [] });
 	await page.getByRole('button', { name: 'Share view' }).click();
 	await expect(page.getByText('Space · Demo · Developers')).toBeVisible();
 	await expect(page.getByText('Ann Lee', { exact: true })).toBeVisible();

@@ -613,7 +613,9 @@ export const favoriteIds = computed([filters, jiraStars, favoriteGroups], (saved
 
 export async function saveFilter(name: string, jql: string, favorite = false): Promise<View> {
 	const account = me.get();
-	const f = await api('POST', 'api/2/filter', { name, jql, favourite: favorite });
+	// Request a private filter explicitly. The site default can be wider.
+	const permissions = account?.kind === 'cloud' ? { sharePermissions: [], editPermissions: [] } : {};
+	const f = await api('POST', 'api/2/filter', { name, jql, favourite: favorite, ...permissions });
 	if (!sameSession(account)) throw new Error('Your session changed.');
 	observeSharing(account, [f]);
 	const v = { id: `f-${f.id}`, name: f.name ?? name, jql: f.jql ?? jql, favourite: f.favourite ?? favorite };

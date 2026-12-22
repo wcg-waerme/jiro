@@ -1,1 +1,1 @@
-export { default as Editor, commentRenderer } from './editor.svelte';
+export { default as Editor, html } from './editor.svelte';

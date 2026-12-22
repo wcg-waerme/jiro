@@ -325,6 +325,36 @@ test('Escape from a formatting button keeps an unsaved comment edit', async ({ p
 	expect(jira.writes).toHaveLength(1);
 });
 
+test('selecting a published comment cannot copy private issue previews into a plain reply', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const url = 'https://demo.atlassian.net/browse/DEMO-2';
+	const { body } = jira.issues[0].fields.comment.comments[0];
+	Object.assign(body, { content: [
+		{ type: 'paragraph', content: [{ type: 'text', text: 'See ' }, { type: 'inlineCard', attrs: { url } }] },
+		{ type: 'blockCard', attrs: { url } }
+	] });
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-1"]').click();
+	const comment = page.locator('article[data-comment-id="c1"] .tiptap');
+	await expect(comment.locator('.adf-card')).toHaveCount(2);
+	const copied = await comment.evaluate((el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		const div = document.createElement('div');
+		div.append(range.cloneContents());
+		return [selection.toString(), div.innerHTML];
+	});
+	expect(copied[0].trim().split(/\s+/)).toEqual(['See', url, url]);
+	for (const content of copied) {
+		expect(content).toContain(url);
+		expect(content).not.toContain(jira.issues[1].fields.summary);
+		expect(content).not.toContain('adf-card-status');
+	}
+});
+
 test('a pasted smart link uses local Jira context without sharing it when copied or posted', async ({ page }) => {
 	const { editor, form, jira } = await comment(page);
 	const url = 'https://demo.atlassian.net/browse/DEMO-1';
@@ -343,10 +373,12 @@ test('a pasted smart link uses local Jira context without sharing it when copied
 	const copied = await editor.evaluate((el) => {
 		const clipboardData = new DataTransfer();
 		el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
-		return clipboardData.getData('text/html');
+		return [clipboardData.getData('text/html'), clipboardData.getData('text/plain')];
 	});
-	expect(copied).toContain(url);
-	expect(copied).not.toContain(title);
+	for (const content of copied) {
+		expect(content).toContain(url);
+		expect(content).not.toContain(title);
+	}
 	await page.keyboard.press('ArrowRight');
 	for (const mode of ['Card', 'Embed', 'URL']) {
 		await form.getByRole('button', { name: 'More formatting' }).click();

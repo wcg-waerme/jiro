@@ -42,7 +42,7 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import X from '@lucide/svelte/icons/x';
 	import { mediaNode, toAdf, toPm, type Adf, type Pm } from '#lib/shared/jira/adf.ts';
-	import { Editor, commentRenderer } from '#lib/shared/components/editor/index.ts';
+	import { Editor, html } from '#lib/shared/components/editor/index.ts';
 	import { fileUrl } from '#lib/shared/components/editor/schema.ts';
 	import { arrange, change, editor, quiet, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { wiki } from '#lib/shared/jira/wiki.ts';
@@ -150,7 +150,6 @@
 		};
 	});
 
-	const html = commentRenderer(linkedIssue);
 	const site = $derived($me?.site ?? '');
 	// The key itself copies the issue number. The separate link button keeps its existing shortcut.
 	let copied = $state<'key' | 'link'>();

@@ -281,6 +281,8 @@
 				displayMenu = null;
 				naming = null;
 			}
+			const visibility = viewScopes.get()[v.id];
+			if (visibility && visibility !== 'Private') say('Jira saved this view with shared access. Check Share for details.');
 			setDisplay(v.id, layout);
 			if (scope === selectionScope && !key && !pending) go(v.id, null);
 		} catch (e) {
