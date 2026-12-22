@@ -16,7 +16,7 @@ src/lib/
   shared/
     components/   # UI with no feature of its own: avatar, picker, editor…
     helpers/      # small pure helpers
-    jira/         # the Jira client: api.ts (types, requests, normalize), fields, ADF, wiki markup
+    jira/         # the Jira client: api.ts (types and normalization), client.ts (requests), fields, ADF, wiki markup
     db/           # the SQLite cache (db.ts) and its worker
   server/         # server-only code (the session cookie)
 src/routes/       # thin: a +page.svelte renders a module's page; api/ is the Jira proxy
@@ -45,7 +45,7 @@ tests/e2e/        # Playwright against the fake Jira in tests/e2e/jira.ts
   in `app.model.ts` restores the atoms at start.
 - Bump `SCHEMA` in `app.model.ts` when `Issue` gains fields: the delta sync never refetches an unchanged issue, so the
   cached issues have to go.
-- Several Jira sites: a tab shows one. Its host is in every proxy URL (`rest()` in `shared/jira/api.ts`, never a bare
+- Several Jira sites: a tab shows one. Its host is in every proxy URL (`rest()` in `shared/jira/client.ts`, never a bare
   `/api/jira/`), its rows in SQLite carry a `site` column, and switching reloads the page instead of resetting atoms.
 - The service worker keeps every picture in the `jiro-files` cache; signing out deletes it.
 - Per-browser conveniences (Filter and Display per view, panel widths, folded sections, the last site) are
@@ -75,7 +75,7 @@ tests/e2e/        # Playwright against the fake Jira in tests/e2e/jira.ts
 - What a button opens (a picker, a menu) goes through `Popover` (`shared/components/popover`): a popup at the button on
   a wide screen, a bottom sheet (`Sheet`) on a phone. `Picker` is built on it; don't place a `Popup` by hand for a menu.
 - No hover and no right click there: what a hover reveals also shows under `pointer-coarse:`, and a finger held on a
-  row or card opens its menu (`menuAt` in `issues.svelte`), which is also how rows get marked.
+  row or card opens its menu (`menuAt` in `row-actions.svelte.ts`), which is also how rows get marked.
 
 ## Checks
 

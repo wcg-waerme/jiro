@@ -9,7 +9,7 @@ import { choices, fieldMeta, issues, known, restoreEditable, seen, sprintField }
 import { draftsFor, forgetDrafts } from '#lib/modules/issue/model/drafts.model.ts';
 import { requestFiles } from '#lib/modules/issue/model/service-request.ts';
 import { queue } from '#lib/modules/issue/model/queue.model.ts';
-import { undos } from '#lib/modules/issue/model/edit.model.ts';
+import { undos } from '#lib/modules/issue/model/edit-history.ts';
 import { mrFieldIds, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
 import { releases } from '#lib/modules/views/model/releases.model.ts';
 import { sprints } from '#lib/modules/views/model/sprints.model.ts';

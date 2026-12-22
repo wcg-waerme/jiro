@@ -118,6 +118,33 @@ test('command search places an exact issue key above a newer prefix match', asyn
 	await expect(page).toHaveURL(/\/mine\/DEMO-1$/);
 });
 
+test('opening an issue and going back keeps a pending sprint creation locked', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.scrum = true;
+	const waiting = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	await page.route('**/agile/1.0/sprint', async (route) => {
+		waiting.resolve();
+		await release.promise;
+		await route.fallback();
+	});
+	await signIn(page);
+	await page.getByRole('button', { name: 'DEMO board' }).click();
+	await page.getByRole('button', { name: 'Show list' }).click();
+	const create = page.getByRole('button', { name: 'Create sprint' });
+	await create.click();
+	try {
+		await waiting.promise;
+		await page.locator('main [data-key="DEMO-1"]').click();
+		await page.getByRole('button', { name: 'Back to list' }).click();
+		await expect(create).toBeDisabled();
+	} finally {
+		release.resolve();
+	}
+	await expect(create).toBeEnabled();
+	expect(jira.writes.filter((w) => w.path === 'agile/1.0/sprint')).toHaveLength(1);
+});
+
 test('a filtered sprint with unseen work cannot be closed from the visible subset', async ({ page }) => {
 	const jira = await fakeJira(page);
 	jira.scrum = true;

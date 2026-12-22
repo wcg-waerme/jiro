@@ -9,7 +9,7 @@
 	import UserMinus from '@lucide/svelte/icons/user-minus';
 	import UserPlus from '@lucide/svelte/icons/user-plus';
 	import ListTodo from '@lucide/svelte/icons/list-todo';
-	import { assign, each } from '#lib/modules/issue/model/edit.model.ts';
+	import { assign, each } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/session.model.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';

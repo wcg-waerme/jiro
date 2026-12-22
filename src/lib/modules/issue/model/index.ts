@@ -1,5 +1,9 @@
 export * from './issue.model.ts';
 export * from './edit.model.ts';
+export * from './create.model.ts';
+export * from './transition.model.ts';
+export { each, undos, type Step, type Undo } from './edit-history.ts';
+export type { ScreenField } from './screen-field.ts';
 export * from './queue.model.ts';
 export * from './grouping.ts';
 export * from './mr.model.ts';
