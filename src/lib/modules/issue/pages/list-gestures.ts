@@ -16,7 +16,11 @@ export function listGestures(ctx: {
 	function touchstart(e: TouchEvent) {
 		backStart = null;
 		dismissTap = false;
+		clearTimeout(hold?.timer);
+		hold = null;
 		const el = e.target as Element;
+		// A sheet inside the list owns its gestures, including horizontal swipes.
+		if (el.closest('dialog, [role=dialog]')) return;
 		const field = ctx.inbox ? document.querySelector<HTMLInputElement>('#inbox input[type=search]') : ctx.find;
 		if (field && document.activeElement === field && el.closest('[data-key]')) {
 			dismissTap = true;
@@ -31,7 +35,6 @@ export function listGestures(ctx: {
 			while (scroll && scroll !== e.currentTarget && !(scroll.scrollWidth > scroll.clientWidth && /auto|scroll/.test(getComputedStyle(scroll).overflowX))) scroll = scroll.parentElement;
 			if (scroll === e.currentTarget) backStart = finger;
 		}
-		clearTimeout(hold?.timer);
 		const { clientX: x, clientY: y, target } = e.touches[0];
 		hold = ctx.inbox || e.touches.length > 1 ? null : { x, y, timer: setTimeout(() => hold && (hold.done = ctx.menuAt(target, x, y)) && navigator.vibrate?.(10), 450) };
 	}

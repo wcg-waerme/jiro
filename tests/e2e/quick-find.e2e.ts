@@ -15,6 +15,21 @@ async function quickFind(page: Page) {
 	};
 }
 
+test('Quick find closes with the session even when loading the sign-in page fails', async ({ page, context }) => {
+	await fakeJira(page);
+	const { dialog } = await quickFind(page);
+	await page.route('**/login', (route) => route.abort('aborted'));
+	const other = await context.newPage();
+	const jira = await fakeJira(other);
+	jira.sessionId = 'new-session';
+	const retired = page.waitForRequest('**/login');
+	await signIn(other);
+	await retired;
+	await expect(dialog).toHaveCount(0);
+	await page.keyboard.press('ControlOrMeta+k');
+	await expect(dialog).toHaveCount(0);
+});
+
 test('Quick find separates spaces, views, boards, releases and navigation even with many matching views', async ({ page }) => {
 	const jira = await fakeJira(page);
 	jira.scrum = true;

@@ -71,7 +71,7 @@
 	/** Search's name for the view it is saved as; null while not saving. */
 	let naming = $state<string | null>(null);
 	let star = $state<HTMLButtonElement>();
-	let saving = $state(false);
+	const saving = $derived(data.viewSave.pending);
 	const systemView = $derived(BUILTIN.some((v) => v.id === view.id) || view.id === 'inbox');
 	const starred = $derived($favoriteIds.has(view.id));
 	const starAction = $derived(favoriteAction(starred, $jiraStars.has(view.id)));
@@ -124,11 +124,10 @@
 
 	// Saving and starring both use the same Jira query. Keep the form open if Jira rejects the name.
 	async function saveAs(name: string, pin = false) {
-		if (saving || !name.trim()) return;
-		saving = true;
-		const scope = selectionScope;
-		const layout = { ...display, mode };
-		try {
+		if (!name.trim()) return;
+		await data.viewSave.run(async () => {
+			const scope = selectionScope;
+			const layout = { ...display, mode };
 			if (pending) throw new Error('Press Enter to apply the query first.');
 			const v = await saveFilter(name.trim(), data.filterQuery(), pin);
 			if (mounted && scope === selectionScope) {
@@ -139,11 +138,7 @@
 			if (visibility && visibility !== 'Private') say('Jira saved this view with shared access. Check Share for details.');
 			saveLayout(v.id, layout);
 			if (mounted && scope === selectionScope && !key && !pending) navigation.go(v.id, null);
-		} catch (e) {
-			report(e);
-		} finally {
-			saving = false;
-		}
+		}).catch(report);
 	}
 
 	let filterPicker = $state<{ anchor: Box; owner: Element } | null>(null);

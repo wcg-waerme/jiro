@@ -28,6 +28,24 @@ const sprintsStore = fromStore(sprints);
 const syncingStore = fromStore(syncing);
 const viewsStore = fromStore(views);
 
+// Results and the toolbar can unmount while Jira is processing a write. Keep each
+// operation locked for the lifetime of the request, even after going back.
+function writeGuard() {
+	let pending = $state(false);
+	return {
+		get pending() { return pending; },
+		async run(action: () => Promise<void>) {
+			if (pending) return;
+			pending = true;
+			try {
+				await action();
+			} finally {
+				pending = false;
+			}
+		},
+	};
+}
+
 export function issueView(menuPage: () => boolean) {
 	/** The view as Jira has it; `view`, as the page shows it: a saved filter with the edits not saved yet. */
 	const base = $derived(page.params.view === 'search' ? searchView(searchedStore.current, criteriaStore.current) : viewFor(page.params.view ?? 'mine', viewsStore.current, knownSpacesStore.current, boardsStore.current, releasesStore.current));
@@ -167,6 +185,7 @@ export function issueView(menuPage: () => boolean) {
 	});
 
 	return {
+		sprintWrite: writeGuard(), viewSave: writeGuard(),
 		selectPeople, selectFacets, clearFilter, filterQuery, setMode, collapsed,
 		setRules(where: string) {
 			// Rules are temporary. Folding existing choices into them must not change another

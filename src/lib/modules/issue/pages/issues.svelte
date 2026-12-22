@@ -209,8 +209,6 @@
 </script>
 
 <svelte:window bind:innerWidth={vw} onpointermove={pointAt} onpointerover={pointAt} />
-<IssueCommands {data} {rows} {edits} navigation={navigationState} {target} {inbox} {menuPage} {phoneRail}
-	bind:palette {toolbar} oncreate={() => creating = true} {closeMenus} {syncNow} {takeBack} {say} {report} />
 <IssueSync bind:this={synchronizer} reading={current ?? peeked} {data} {rows} navigation={navigationState} {menuPage} {inbox} {report} />
 
 {#snippet navigation()}
@@ -268,6 +266,8 @@
 {/snippet}
 
 {#if $ready && $me}
+	<IssueCommands {data} {rows} {edits} navigation={navigationState} {target} {inbox} {menuPage} {phoneRail}
+		bind:palette {toolbar} oncreate={() => creating = true} {closeMenus} {syncNow} {takeBack} {say} {report} />
 	<div class="pointer-events-none fixed h-0" style:width="var(--side-actions, 0px)" aria-hidden="true" bind:clientWidth={railWidth}></div>
 	{@render sideActions()}
 	<div bind:clientWidth={available} data-menu-root={menuPage || undefined} class="flex h-full safe-top {narrow && !menuPage ? 'bg-surface' : 'bg-sidebar'}">

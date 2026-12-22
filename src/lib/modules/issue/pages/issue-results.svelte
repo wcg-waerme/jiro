@@ -47,20 +47,18 @@
 		go('search', null);
 	}
 
-	let sprinting = $state(false);
+	const sprinting = $derived(data.sprintWrite.pending);
 	let completing = $state<{ anchor: Box; owner: Element; sprint: Sprint; open: string[] } | null>(null);
-	async function sprintDo(what: () => Promise<void>, done: string) {
-		sprinting = true;
-		try {
-			await what();
-			say(done, true);
+	function sprintDo(what: () => Promise<void>, done: string) {
+		return data.sprintWrite.run(async () => {
+			try {
+				await what();
+				say(done, true);
+			} catch (e) {
+				report(e);
+			}
 			await refresh();
-		} catch (e) {
-			report(e);
-			await refresh();
-		} finally {
-			sprinting = false;
-		}
+		}).catch(report);
 	}
 	function complete(el: Element, g: Group) {
 		// Folding a branch only affects navigation. The confirmation still counts every matching sprint issue.
