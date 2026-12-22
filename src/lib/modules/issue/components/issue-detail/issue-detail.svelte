@@ -96,7 +96,6 @@
 	const starred = $derived($favoriteIds.has('i-' + issue.key));
 	let scroller: HTMLDivElement;
 	let reply = $state<HTMLFormElement>();
-	let requestComposer = $state<RequestComposer>();
 	let showReplyLink = $state(false);
 
 	// One editor across rotation, folding and keyboard changes. Keep the whole reply visible where it fits.
@@ -323,19 +322,12 @@
 	// Cloud threads use the root comment. Never copy another author's name or
 	// text into the document, even on Server/DC where only links are available.
 	function replyTo(c: Comment, root?: Comment) {
-		if (!c.id || c.pending || preparing || !sameSession(account)) return;
-		const href = commentUrl(c);
-		if (!ordinary) {
-			const target = audienceOf(c);
-			if (target && access === 'agent') requestComposer?.replyTo(target, href);
-			return;
-		}
-		if (!allowed(c)) return;
+		if (!ordinary || !c.id || c.pending || preparing || !sameSession(account) || !allowed(c)) return;
 		if (rich) {
 			if (!root || !allowed(root)) return;
 			parentId = root.id;
 		} else {
-			const prefix = `[In reply to this comment|${href}]\n`;
+			const prefix = `[In reply to this comment|${commentUrl(c)}]\n`;
 			if (!draft.startsWith(prefix)) draft = prefix + draft;
 		}
 		focusReply();
@@ -996,7 +988,7 @@
 						</details>
 					{/if}
 					{#if account && access === 'agent'}
-						<RequestComposer bind:this={requestComposer} {issue} {account} {onerror} newest={$newest} bind:form={reply} bind:hasDraft={hasRequestDraft} />
+						<RequestComposer {issue} {account} {onerror} newest={$newest} bind:form={reply} bind:hasDraft={hasRequestDraft} />
 					{:else if access === 'checking'}
 						<p class="text-small text-text-muted">Checking comment access…</p>
 					{:else}
@@ -1068,13 +1060,13 @@
 										<fieldset disabled class="tiptap min-w-0 [&_label]:cursor-default" bind:clientHeight={heights[c.id]}>{@html html(c.body, issue.attachments, commentUrl(c))}</fieldset>
 									{/if}
 								</div>
-								{@const canReply = c.id && !c.pending && (ordinary ? allowed(c) && (!rich || allowed(e.root)) : access === 'agent' && audienceOf(c))}
+								{@const canReply = ordinary && c.id && !c.pending && allowed(c) && (!rich || allowed(e.root))}
 								{#if long(c.id) || canReply}
 									<div class="-my-1 flex items-center justify-between gap-2 text-small text-text-muted">
 										{#if canReply}
 											<button class="-ml-1.5 flex min-h-control items-center gap-1.5 rounded-md px-1.5 hover:bg-hover hover:text-text pointer-coarse:min-h-11"
-												title={ordinary ? rich ? 'Reply in this thread' : 'Reply with a link to this comment' : undefined} disabled={preparing} onclick={() => replyTo(c, e.root)}>
-												<Reply class="size-icon-sm" />{ordinary ? 'Reply' : audienceOf(c) === 'public' ? 'Write customer reply' : 'Add internal note'}
+												title={rich ? 'Reply in this thread' : 'Reply with a link to this comment'} disabled={preparing} onclick={() => replyTo(c, e.root)}>
+												<Reply class="size-icon-sm" />Reply
 											</button>
 										{/if}
 										{#if long(c.id)}<button class="min-h-control hover:text-text pointer-coarse:min-h-11" onclick={() => (unfolded[c.id] = !unfolded[c.id])}>{unfolded[c.id] ? 'Show less' : 'Show more'}</button>{/if}

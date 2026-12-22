@@ -1,4 +1,5 @@
 import { atom, computed } from 'nanostores';
+import * as db from '#lib/shared/db/db.ts';
 import { search, type Me } from '#lib/shared/jira/api.ts';
 import { issues } from '#lib/modules/issue/model/issue.model.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
@@ -11,6 +12,23 @@ export const favoriteGroups = atom<FavoriteGroup[] | null>(null);
 export const canPin = computed([me, favoriteGroups], (m, groups) => m?.kind === 'cloud' && !!groups);
 export const favoritesError = atom('');
 let writing = false;
+
+// Restore pins and hidden stars alongside the same account's cached spaces and boards.
+// The cache is for display only. Every edit still starts from a fresh Jira preference.
+export function restoreFavorites(text: unknown) {
+	if (me.get()?.kind === 'cloud' && typeof text === 'string') {
+		try {
+			return favoriteGroups.set(decodeGroups(text));
+		} catch { /* An unreadable cache can wait for discovery. */ }
+	}
+	favoriteGroups.set(null);
+}
+
+function remember(groups: FavoriteGroup[]) {
+	void db.set('favorites', encodeGroups(groups));
+	favoriteGroups.set(groups);
+	favoritesError.set('');
+}
 
 // A pin may be outside all warm lists on this device. Fetch titles in batches without opening or reading issues.
 export const pinTitles = atom<Record<string, string>>({});
@@ -34,12 +52,11 @@ export async function loadFavorites() {
 	try {
 		const groups = await preference.read(account);
 		if (currentCloud(account) && before === favoriteGroups.get() && !writing) {
-			favoriteGroups.set(groups);
-			favoritesError.set('');
+			remember(groups);
 			void loadTitles(account, groups).catch(() => { /* Keep keys usable if the search is unavailable. */ });
 		}
 	} catch (e) {
-		if (currentCloud(account)) favoritesError.set((e as Error).message);
+		if (currentCloud(account) && before === favoriteGroups.get() && !writing) favoritesError.set((e as Error).message);
 	}
 }
 
@@ -50,10 +67,7 @@ async function change(update: (current: FavoriteGroup[]) => FavoriteGroup[]) {
 	writing = true;
 	try {
 		const groups = await preference.change(account, update);
-		if (currentCloud(account)) {
-			favoriteGroups.set(groups);
-			favoritesError.set('');
-		}
+		if (currentCloud(account)) remember(groups);
 	} finally {
 		writing = false;
 	}
@@ -69,7 +83,7 @@ export function reorderFavorites(folder: string | null, order: string[]) {
 	const snapshot = favoriteGroups.get();
 	return change((groups) => {
 		if (!snapshot || encodeGroups(snapshot) !== encodeGroups(groups)) {
-			favoriteGroups.set(groups);
+			remember(groups);
 			throw new Error('Favorites changed elsewhere. Review the updated list and try again.');
 		}
 		return reordered(groups, folder, order);
