@@ -152,3 +152,27 @@ test('a new app profile can reconnect a verified cookie without a local login re
 	await expect(row(page)).toBeVisible();
 	expect(flow.started).toBe(1);
 });
+
+test('an expired inherited cookie without a profile can only reconnect through the provider', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await page.route('**/api/oauth', (route) => {
+		const req = route.request();
+		if (req.method() === 'GET') return route.fulfill({ json: {
+			site, upgrade: true, required: true, reconnect: true,
+			orphan: req.headers()['x-jiro-resume'] && { sessionId: 'old-session' }
+		} });
+		expect(req.headers()['x-jiro-session']).toBe('old-session');
+		expect(req.postDataJSON()).toEqual({ site, reconnect: true });
+		return route.fulfill({ json: { url: '/login?oauth=finish' } });
+	});
+	await page.route('**/api/oauth/finish', (route) => {
+		jira.sessionId = 'new-session';
+		return route.fulfill({ json: {
+			site, kind: 'cloud', user: { id: 'me', name: 'Egor Tester' }, oauth: true, sessionId: 'new-session'
+		} });
+	});
+	await page.route('**/api/team-views', (route) => route.fulfill({ json: [] }));
+	await page.goto('/login');
+	await button(page, 'Continue with Atlassian').click();
+	await expect(row(page)).toBeVisible();
+});

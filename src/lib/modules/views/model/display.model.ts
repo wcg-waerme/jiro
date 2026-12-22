@@ -8,6 +8,7 @@ import { displayChecks, validDefaults, type Display, type ViewDefaults } from '#
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { currentCloud } from './cloud-preference.ts';
 import { listOf, mergeSelection, options } from './personal-setting.ts';
+import { viewScopes } from './view-sharing.ts';
 import { sharedFilters, teamCatalog, publishDefaults } from './team-views.ts';
 import type { Access } from './view-sharing.ts';
 
@@ -107,8 +108,8 @@ const save = <T>(store: WritableAtom<Record<string, T>>, view: string, value: T)
 function temporary(view: string, patch: Preferences) {
 	if (me.get()?.kind !== 'cloud' || !/^f-\d+$/.test(view)) return false;
 	const current = displayDrafts.get()[view];
-	// Unshared and legacy filters keep their existing automatic personal saves.
-	if (!current && !sharedFilters.get().has(view)) return false;
+	// A cached or deep-linked filter can arrive before Jira reports its audience.
+	if (!current && viewScopes.get()[view] === 'Private' && !sharedFilters.get().has(view)) return false;
 	save(displayDrafts, view, {
 		patch: merge(current?.patch ?? {}, patch),
 		revision: current ? current.revision : teamCatalog.get()[view]?.revision ?? null

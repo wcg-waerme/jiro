@@ -21,6 +21,8 @@ export function validChart(chart: Chart, data: unknown): boolean {
 		case 'sprintreport': {
 			const c = data.contents;
 			return record(data.sprint) && typeof data.sprint.name === 'string' && record(c) &&
+				(c.issueKeysAddedDuringSprint == null || (record(c.issueKeysAddedDuringSprint) &&
+					Object.values(c.issueKeysAddedDuringSprint).every((flag) => typeof flag === 'boolean'))) &&
 				['completedIssues', 'issuesNotCompletedInCurrentSprint', 'puntedIssues'].every((name) =>
 					Array.isArray(c[name]) && c[name].every(issue));
 		}
@@ -29,7 +31,9 @@ export function validChart(chart: Chart, data: unknown): boolean {
 				(data.completeTime == null || numeric(data.completeTime)) && record(data.changes) &&
 				Object.entries(data.changes).every(([time, list]) => /^\d+$/.test(time) && numeric(+time) &&
 					Array.isArray(list) && list.every((event) => record(event) && typeof event.key === 'string' &&
-					(event.statC?.newValue == null || numeric(event.statC.newValue))));
+					(!('added' in event) || typeof event.added === 'boolean') &&
+					(event.column == null || (record(event.column) && typeof event.column.done === 'boolean')) &&
+					(event.statC == null || (record(event.statC) && (event.statC.newValue == null || numeric(event.statC.newValue))))));
 		case 'velocity':
 			return Array.isArray(data.sprints) && record(data.velocityStatEntries) && data.sprints.every((s) => {
 				if (!record(s) || !Number.isSafeInteger(s.id) || typeof s.name !== 'string') return false;

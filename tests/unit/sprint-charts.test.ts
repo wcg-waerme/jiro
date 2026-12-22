@@ -12,6 +12,9 @@ test('chart access is limited to the exact read endpoint and applicable numeric 
 		expect(chartRead('GET', chart, new URLSearchParams(params))).toBeUndefined();
 	for (const response of [null, {}, { sprint: {}, contents: {} }, { error: 'invalid' }])
 		expect(validChart('sprintreport', response)).toBeFalse();
+	for (const bad of [{ added: 'false' }, { column: { done: 'false' } }, { column: 'done' }, { statC: '2' }]) {
+		expect(validChart('scopechangeburndownchart', { startTime: 9, endTime: 19, changes: { 10: [{ key: 'A-1', ...bad }] } })).toBeFalse();
+	}
 	expect(validChart('velocity', { sprints: [{ id: 2, name: 'Spring' }], velocityStatEntries: {} })).toBeFalse();
 	expect(validChart('scopechangeburndownchart', { startTime: 9, endTime: 19, changes: { bad: [null] } })).toBeFalse();
 });

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { fakeJira } from './jira.ts';
+import { fakeJira, signIn } from './jira.ts';
 
 const site = 'https://demo.atlassian.net';
 const key = 'demo.atlassian.net:jiro.settings.v1.view.f-81';
@@ -165,4 +165,20 @@ test('Saving a Jira query preserves a concurrent edit and keeps the local draft 
 	await expect(query).toHaveValue(local);
 	expect(jira.writes).toEqual([]);
 	expect(writes).toEqual([]);
+});
+
+test('a direct Cloud view with no access expansion still needs an explicit personal save', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await page.route('**/api/2/filter/81?*', (route) => {
+		const expand = new URL(route.request().url()).searchParams.get('expand');
+		expect(expand).toContain('sharePermissions,editPermissions');
+		return route.fulfill({ json: { id: '81', name: 'Exports', jql: 'project = DEMO' } });
+	});
+	await page.goto('/f-81');
+	await expect(heading(page)).toBeVisible();
+	await changeGroup(page);
+	expect(jira.settings.has(key)).toBe(false);
+	await button(page, 'Save for me').click();
+	await expect.poll(() => jira.settings.get(key)).toContain('reporter');
 });

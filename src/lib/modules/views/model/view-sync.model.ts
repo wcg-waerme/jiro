@@ -2,7 +2,7 @@ import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { and, api, FIELDS, JiraError, normalize, search, stale, user, type Issue, type View } from '#lib/shared/jira/api.ts';
 import { fail, me, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
-import { issues, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
+import { accessRevision, issues, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
 import { flush, send } from '#lib/modules/issue/model/queue.model.ts';
 import { linked, mrFields, mrsIn } from '#lib/modules/issue/model/mr.model.ts';
 import { boardSprints, forgetSprints } from './sprints.model.ts';
@@ -140,6 +140,7 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 		}
 		// to the view's reach (`extent`): 5000 at first, more as its end is scrolled to
 		// the fields MR links were seen in: the rows show their pipelines without being opened
+		const revision = accessRevision;
 		const mr = mrFields(issues.get());
 		const light = await search(kind, view.jql, ['updated', ...mr], reach(view.id));
 		if (!current()) return;
@@ -170,7 +171,9 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 				if (reviewer) fresh[r.key].reviewers = [r.fields[reviewer] ?? []].flat().flatMap((u) => user(u) ?? []);
 			}
 		}
-		if (!current()) return;
+		// Security was edited or a visible issue was denied while this request was in flight.
+		// Never restore its old fields, relationships or list membership from this response.
+		if (!current() || revision !== accessRevision) return;
 		const list = { keys: light.map((r) => r.key), at: Date.now(), jql: view.jql };
 		issues.set({ ...issues.get(), ...fresh });
 		lists.set({ ...lists.get(), [view.id]: list });

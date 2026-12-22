@@ -25,10 +25,7 @@ function store(dir: string) {
 type Filter = FilterSharing & {
 	id: string; name: string; jql: string; favourite?: boolean; owner?: { accountId?: string };
 };
-const shared = (f: Filter) => {
-	const scope = sharingScope(f);
-	return scope && scope !== 'Private';
-};
+const shared = (f: Filter) => sharingScope(f) === 'Shared';
 const reply = (data: unknown, status = 200) => json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 const expand = 'expand=owner,sharePermissions,editPermissions,jql,favourite';
 
@@ -61,7 +58,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 					const row = batch.find((r) => r.id === String(f.id));
 					const symbol = symbols.find((s) => s === row?.symbol);
 					if (!row || !f.jql || !shared(f)) continue;
-					const defaults = row.defaults && sharingScope(f) === 'Shared' ? JSON.parse(String(row.defaults)) : undefined;
+					const defaults = row.defaults ? JSON.parse(String(row.defaults)) : undefined;
 					if (defaults && !validDefaults(defaults)) return reply({}, 503);
 					if (!symbol && !defaults) continue;
 					result.push({ id: 'f-' + f.id, name: f.name, jql: f.jql, favourite: !!f.favourite, owner: f.owner?.accountId === account,
@@ -83,7 +80,6 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		if (!res.ok) return reply({}, [401, 403, 404].includes(res.status) ? res.status : 503);
 		const f = await res.json() as Filter;
 		if (String(f.id) !== id || f.owner?.accountId !== account || !shared(f)) return reply({}, 403);
-		if (layout && sharingScope(f) !== 'Shared') return reply({}, 403);
 		const next = crypto.randomUUID();
 		const data = layout ? JSON.stringify(body.defaults) : null;
 		// Compare-and-swap the revision in every branch, including first publication and removal.

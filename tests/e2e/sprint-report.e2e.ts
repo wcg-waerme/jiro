@@ -36,6 +36,16 @@ test('current board status remains available when Jira declines sprint history',
 	await expect(page.locator('aside')).toBeVisible();
 });
 
+test('a rate limit on history keeps the last successful snapshot available', async ({ page }) => {
+	const panel = await report(page);
+	await page.route('**/greenhopper/**', (route) => route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: {} }));
+	await panel.getByRole('button', { name: 'Show history' }).click();
+	await expect(panel.getByRole('status')).toContainText('didn’t provide sprint history');
+	await expect(panel.locator('[data-report-issue]')).toHaveCount(2);
+	await panel.getByRole('button', { name: 'Current status' }).click();
+	await expect(panel.locator('[data-report-issue]')).toHaveCount(2);
+});
+
 test('sprint report separates historical estimates from the live snapshot', async ({ page }) => {
 	const panel = await report(page);
 	await page.route('**/greenhopper/**', (route) => {

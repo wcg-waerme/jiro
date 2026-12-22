@@ -1,12 +1,16 @@
 <script lang="ts">
 	// Chart presentation adapted from freethinkel/jiro 9ef5af0.
+	import { me } from '#lib/modules/session/model/session.model.ts';
 	import { sprintReport, velocity, sprintSnapshot, reportSprints, type ReportIssue } from '#lib/modules/views/model/index.ts';
 
 	let { board, onopen }: { board: number; onopen: (key: string) => void } = $props();
 	let picked = $state<number | null>(null);
 	let history = $state(false);
 	let refresh = $state(0);
+	type Snapshot = Promise<Awaited<ReturnType<typeof sprintSnapshot>> | null>;
+	const login = $derived(JSON.stringify([$me?.site, $me?.user.id, $me?.sessionId]));
 	const options = $derived.by(() => {
+		login;
 		refresh;
 		return reportSprints(board);
 	});
@@ -52,8 +56,9 @@
 				</select>
 				<button class="min-h-control rounded-md border px-2 text-small hover:bg-hover pointer-coarse:min-h-11" aria-pressed={history} onclick={() => (history = !history)}>{history ? 'Current status' : 'Show history'}</button>
 			</div>
-			{#key chosen.id}
-				{@render summary(board, chosen.id, history)}
+			{#key [login, board, chosen.id, refresh].join(':')}
+				{@const snapshot = sprintSnapshot(board, chosen.id).catch(() => null)}
+				{@render summary(board, chosen.id, history, snapshot)}
 			{/key}
 		{:else}
 			<p class="text-text-muted">No active or closed sprints visible on this board.</p>
@@ -63,7 +68,7 @@
 	{/await}
 </section>
 
-{#snippet summary(boardId: number, sprint: number, historical: boolean)}
+{#snippet summary(boardId: number, sprint: number, historical: boolean, snapshot: Snapshot)}
 	{#if historical}
 		{#await sprintReport(boardId, sprint)}
 			<p class="text-text-muted">Loading history…</p>
@@ -92,24 +97,26 @@
 				</div>
 		{:catch}
 			<p class="text-small text-text-muted" role="status">Jira didn’t provide sprint history for this account.</p>
-			{@render current(boardId, sprint)}
+			{@render current(snapshot)}
 		{/await}
 	{:else}
-		{@render current(boardId, sprint)}
+		{@render current(snapshot)}
 	{/if}
 {/snippet}
 
-{#snippet current(boardId: number, sprint: number)}
+{#snippet current(snapshot: Snapshot)}
 	<p class="text-small text-text-muted">Current status of visible issues on this board. This can change after the sprint ends.</p>
-	{#await sprintSnapshot(boardId, sprint)}
+	{#await snapshot}
 		<p class="text-text-muted">Loading issues…</p>
 	{:then live}
+		{#if live}
 		<div class="grid grid-cols-2 gap-4 max-md:grid-cols-1">
 			{@render issues('Done now', live.completed, null)}
 			{@render issues('Open now', live.open, null)}
 		</div>
-	{:catch}
-		<p class="text-text-muted">Couldn’t load all sprint issues. Check access and refresh.</p>
+		{:else}
+			<p class="text-text-muted">Couldn’t load all sprint issues. Check access and refresh.</p>
+		{/if}
 	{/await}
 {/snippet}
 

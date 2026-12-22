@@ -107,7 +107,9 @@ export function withValues(q: string, f: Field, values: string[]): string {
  * A saved filter's text as it is being edited on its page, by view id: Search's way (words or JQL, the fields), shown at
  * once, Jira's filter left as it was until saved. ponytail: in memory, gone with a reload; kept() it if drafts should last
  */
-export const drafts = atom<Record<string, string>>({});
+// A background sync may change the live filter while the user is still editing.
+type QueryDraft = { text: string; name: string; original: string };
+export const drafts = atom<Record<string, QueryDraft>>({});
 /** JQL on one line, for a one-line field: Jira keeps a filter's line breaks, which a field would drop, gluing words. */
 export const oneLine = (jql: string) => jql.replace(/\s*\n\s*/g, ' ').trim();
 /** Words as Jira's text search, as Search reads them; JQL as it is. */
@@ -135,12 +137,13 @@ export function searchText(q: string, replacement?: string) {
 	return where && order ? where + ' ORDER BY ' + order : where;
 }
 /** The view as its page shows it: a filter with its draft's JQL. */
-export const drafted = (v: View, d: Record<string, string>): View => (d[v.id] !== undefined ? { ...v, jql: asJql(d[v.id]) } : v);
+export const drafted = (v: View, d: Record<string, QueryDraft>): View => (d[v.id] !== undefined ? { ...v, jql: asJql(d[v.id].text) } : v);
 
 /** Edits a filter's text: its list is asked again; the filter's own JQL, or nothing, puts it back. */
 export function editFilter(v: View, q: string) {
-	const { [v.id]: _, ...rest } = drafts.get();
-	drafts.set(asJql(q) && oneLine(asJql(q)) !== oneLine(v.jql) ? { ...rest, [v.id]: q } : rest);
+	const { [v.id]: current, ...rest } = drafts.get();
+	const next = { name: current?.name ?? v.name, original: current?.original ?? oneLine(v.jql), text: q };
+	drafts.set(asJql(q) && oneLine(asJql(q)) !== oneLine(v.jql) ? { ...rest, [v.id]: next } : rest);
 	invalidate(v.id);
 	return sync(drafted(v, drafts.get()), true);
 }

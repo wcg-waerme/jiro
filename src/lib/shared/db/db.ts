@@ -132,13 +132,27 @@ export async function login(next: Account, previous?: Account) {
 			await tx.exec`DELETE FROM issues WHERE site = ${scope(previous)}`;
 			await tx.exec`DELETE FROM lists WHERE site = ${scope(previous)}`;
 		}
-		if (next.oauth && (!previous?.oauth || previous.user.id !== next.user.id)) {
-			// Keep personal state and any recoverable offline edits on the same account.
-			// Issues, lists, permissions, team catalog and cached metadata must be rediscovered.
+		if (next.oauth) {
+			// A fresh grant may have narrower scopes, even on a returning OAuth account.
+			const target = scope(next);
+			await tx.exec`DELETE FROM kv WHERE site = ${target}
+				AND key NOT IN ('queue', 'favorites', 'inboxSince', 'seen', 'search', 'views')`;
+			await tx.exec`DELETE FROM issues WHERE site = ${target}`;
+			await tx.exec`DELETE FROM lists WHERE site = ${target}`;
+
 			const old = scope({ ...next, oauth: false });
-			await tx.exec`UPDATE OR IGNORE kv SET site = ${scope(next)} WHERE site = ${old}
-				AND key IN ('queue', 'favorites', 'inboxSince', 'seen', 'search', 'views')`;
-			await tx.exec`DELETE FROM kv WHERE site = ${old} AND key != 'queue'`;
+			if (!previous?.oauth || previous.user.id !== next.user.id) {
+				// The active token profile wins over settings from an older OAuth session.
+				await tx.exec`UPDATE OR REPLACE kv SET site = ${target} WHERE site = ${old}
+					AND key IN ('favorites', 'inboxSince', 'seen', 'search', 'views')`;
+			}
+			const pending = await tx.select<{ value: string }>`SELECT value FROM kv
+				WHERE site IN (${old}, ${target}) AND key = 'queue' ORDER BY site = ${old}`;
+			if (pending.length) {
+				const queue = pending.flatMap(({ value }) => JSON.parse(value));
+				await tx.exec`INSERT OR REPLACE INTO kv VALUES (${target}, 'queue', ${JSON.stringify(queue)})`;
+			}
+			await tx.exec`DELETE FROM kv WHERE site = ${old}`;
 			await tx.exec`DELETE FROM issues WHERE site = ${old}`;
 			await tx.exec`DELETE FROM lists WHERE site = ${old}`;
 		}

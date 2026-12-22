@@ -105,7 +105,7 @@ function show(site: string, page = '/') {
 const loginKey = (site: string) => `jiro.session.${site}`;
 export async function signIn(m: Me) {
 	const previous = (await db.everySite<Me>('me')).find((a) => a.site === m.site);
-	if (previous ? previous.user.id !== m.user.id || previous.oauth !== m.oauth : m.oauth) await forgetPictures(m.site);
+	if (m.oauth || (previous && (previous.user.id !== m.user.id || previous.oauth))) await forgetPictures(m.site);
 	await db.login(m, previous);
 	localStorage.setItem(loginKey(m.site), crypto.randomUUID());
 	show(m.site);

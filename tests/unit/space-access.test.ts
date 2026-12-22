@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { changeSpaceMember, loadSpaceAccess, loadSpaceRole, spaceAccessUrl } from '#lib/modules/views/model/space-access.model.ts';
 import { changeIssueSecurity, IssueAccessLost, loadIssueAccess } from '#lib/modules/issue/model/issue-security.model.ts';
-import { issues } from '#lib/modules/issue/model/issue.model.ts';
+import { lists } from '#lib/modules/views/model/navigation.model.ts';
+import { sync } from '#lib/modules/views/model/view-sync.model.ts';
+import { invalidateIssueRead, issues } from '#lib/modules/issue/model/issue.model.ts';
 import { queue } from '#lib/modules/issue/model/queue.model.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { normalize } from '#lib/shared/jira/api.ts';
@@ -31,7 +33,7 @@ afterEach(() => {
 
 function fixture() {
 	const state = {
-		admin: true, permit: true, moved: false, loseAccess: false, team: false, membership: false, ignore: false, lostReply: false,
+		admin: true, incomplete: false, permit: true, moved: false, loseAccess: false, team: false, membership: false, ignore: false, lostReply: false,
 		changeSession: false, readOnly: false, switched: false, refuse: false, restricted: false,
 		security: null as typeof level | null | undefined, edit: { required: false, operations: ['set'], allowedValues: [level] },
 		writes: [] as unknown[], reads: [] as string[]
@@ -71,7 +73,7 @@ function fixture() {
 		if (path === 'project/15/role/45') {
 			if (state.changeSession) me.set({ ...account, sessionId: 'newer' });
 			return json({ ...selected, actors: [
-				{ actorGroup: { groupId: group.id, name: group.label } },
+				{ actorGroup: { groupId: state.incomplete ? undefined : group.id, name: group.label } },
 				...(state.membership ? [{ displayName: user.label, actorUser: { accountId: user.id } }] : [])
 			] });
 		}
@@ -129,6 +131,15 @@ test('role changes reject stale permissions, immutable roles and a changed login
 		await expect(changeSpaceMember(account, info, selected, user, true)).rejects.toThrow();
 		state[flag] = !state[flag];
 	}
+	expect(state.writes).toHaveLength(0);
+});
+
+test('removing a member cannot report success from an incomplete role', async () => {
+	const state = fixture();
+	const info = await loadSpaceAccess(account, 'APP');
+	const selected = await loadSpaceRole(account, info, 45);
+	state.incomplete = true;
+	await expect(changeSpaceMember(account, info, selected, group, false)).rejects.toThrow('Space access changed');
 	expect(state.writes).toHaveLength(0);
 });
 
@@ -213,4 +224,25 @@ test('failed or unconfirmed security writes stay out of the offline queue', asyn
 	expect(issues.get()[ticket.key]).toBeDefined();
 	expect(queue.get()).toEqual([]);
 	expect(state.writes).toHaveLength(2);
+});
+
+test('a late search cannot restore a denied issue or its list entry', async () => {
+	const view = { id: 'security-check', name: 'Restricted', jql: 'project = APP' };
+	const started = Promise.withResolvers<void>();
+	const reply = Promise.withResolvers<Response>();
+	globalThis.fetch = (async (input: string) => {
+		if (!input.includes('search')) return Response.json([]);
+		started.resolve();
+		return (await reply.promise).clone();
+	}) as typeof fetch;
+	const request = sync(view, true);
+	await started.promise;
+	invalidateIssueRead(ticket.key);
+	issues.set({});
+	reply.resolve(Response.json({ isLast: true, issues: [{ key: ticket.key, fields: {
+		updated: '2026-01-01', project: { key: 'APP' }, status: { id: '1', name: 'Open' }
+	} }] }));
+	await request;
+	expect(issues.get()[ticket.key]).toBeUndefined();
+	expect(lists.get()[view.id]).toBeUndefined();
 });

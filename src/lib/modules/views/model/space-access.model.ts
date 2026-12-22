@@ -138,7 +138,10 @@ export async function changeSpaceMember(account: Me, space: SpaceAccessInfo, rol
 		if (fresh.id !== space.id || fresh.management !== space.management) throw changed();
 		const before = await loadSpaceRole(account, fresh, role.id);
 		if (!currentCloud(account) || before.name !== role.name || !!before.admin !== !!role.admin || !before.editable) throw changed();
-		if (hasSpaceMember(before, target) === add) return { space: fresh, role: before };
+		if (hasSpaceMember(before, target) === add) {
+			if (!add && before.incomplete) throw changed();
+			return { space: fresh, role: before };
+		}
 
 		const path = projectPath(fresh.id) + '/role/' + role.id;
 		const field = target.type === 'group' ? 'groupId' : 'user';

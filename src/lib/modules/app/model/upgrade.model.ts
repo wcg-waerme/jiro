@@ -8,7 +8,7 @@ import { me } from '#lib/modules/session/model/session.model.ts';
 import { settingsStatus } from '#lib/modules/views/model/personal-setting.ts';
 import { drafts } from '#lib/modules/views/model/search.model.ts';
 
-export type SignInOptions = { site: string | null; upgrade?: true; required?: boolean; reconnect?: true; profile?: { account: string; sessionId?: string } };
+export type SignInOptions = { site: string | null; upgrade?: true; required?: boolean; reconnect?: true; orphan?: { sessionId?: string }; profile?: { account: string; sessionId?: string } };
 
 export async function signInOptions(resume = false): Promise<SignInOptions> {
 	const response = await fetch('/api/oauth', {
@@ -76,7 +76,19 @@ const request = (account: Me) => ({
 	body: JSON.stringify({ site: account.site, account: account.user.id })
 });
 
-export function startUpgrade(options: SignInOptions, active?: Me) {
+export async function startUpgrade(options: SignInOptions, active?: Me) {
+	if (options.reconnect && !active && options.site && !(await db.everySite<Me>('me')).some((a) => a.site === options.site)) {
+		const { orphan, site } = await signInOptions(true);
+		if (!orphan || site !== options.site || unsaved.get()) throw new Error(changed);
+		const res = await fetch('/api/oauth', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', ...(orphan.sessionId && { 'X-Jiro-Session': orphan.sessionId }) },
+			body: JSON.stringify({ site, reconnect: true })
+		});
+		if (!res.ok) throw new Error(changed);
+		location.assign((await res.json()).url);
+		return;
+	}
 	return guarded(options, active, async (account) => {
 		const res = await fetch('/api/oauth', request(account));
 		if (!res.ok) throw new Error(changed);

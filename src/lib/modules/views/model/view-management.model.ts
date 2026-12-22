@@ -4,7 +4,7 @@ import { api, JiraError, type View } from '#lib/shared/jira/api.ts';
 import type { FilterSharing } from '#lib/shared/jira/team-view.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
-import { sharedFilters, teamCatalog } from './team-views.ts';
+import { teamCatalog } from './team-views.ts';
 import { loadSharing, observeSharing, viewScopes } from './view-sharing.ts';
 import { chosenFacets, chosenPeople, displays, saveLayout, withFilter } from './display.model.ts';
 import { favoriteGroups, savePin } from './favorites.model.ts';
@@ -91,7 +91,7 @@ export async function discoverFilters() {
 	type Filter = FilterSharing & { id: string; name: string; jql?: string; favourite?: boolean };
 	let all: Filter[] | undefined;
 	try {
-		if (cloud) all = await api('GET', 'api/2/filter/my?includeFavourites=true&expand=jql,favourite');
+		if (cloud) all = await api('GET', 'api/2/filter/my?includeFavourites=true&expand=jql,favourite,sharePermissions,editPermissions');
 	} catch (e) {
 		if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
 	}
@@ -104,7 +104,7 @@ export async function discoverFilters() {
 	const id = location.pathname.match(/^\/(f-\d+)(?:\/|$)/)?.[1];
 	if (all && id && !found.some((f) => f.id === id)) {
 		try {
-			const f = await api<Filter>('GET', 'api/2/filter/' + id.slice(2) + '?expand=jql,favourite');
+			const f = await api<Filter>('GET', 'api/2/filter/' + id.slice(2) + '?expand=jql,favourite,sharePermissions,editPermissions');
 			if ('f-' + f.id === id && f.jql) {
 				result.push(f);
 				found.push({ id, name: f.name, jql: f.jql, favourite: !!f.favourite });
@@ -137,17 +137,18 @@ export async function migrate() {
 export async function saveDraft(v: View) {
 	const account = me.get();
 	const draft = drafts.get()[v.id];
-	const jql = asJql(draft ?? '');
-	if (!jql || !account) return;
-	if (sharedFilters.get().has(v.id)) {
+	if (!draft || !account) return;
+	const jql = asJql(draft.text);
+	if (!jql) return;
+	if (account.kind === 'cloud') {
 		// Jira authorizes editors, including those granted access via a group or space.
 		// Avoid overwriting someone else's rename or query while our draft was open.
 		const fresh = await loadSharing(account, v.id);
 		if (!sameSession(account) || drafts.get()[v.id] !== draft) return;
-		if (fresh.name !== v.name || oneLine(fresh.jql) !== oneLine(v.jql))
+		if (fresh.name !== draft.name || oneLine(fresh.jql) !== draft.original)
 			throw new Error('This query changed in Jira. Sync and review the current view before saving.');
 	}
-	const f = await api('PUT', `api/2/filter/${v.id.slice(2)}`, { name: v.name, jql });
+	const f = await api('PUT', `api/2/filter/${v.id.slice(2)}`, { name: draft.name, jql });
 	if (!sameSession(account)) return;
 	// A Jira filter editor need not own or star the view. Update both sources
 	// without turning a team-only entry into a personal filter.

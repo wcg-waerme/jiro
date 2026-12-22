@@ -1,4 +1,5 @@
 // Chart calculations adapted from freethinkel/jiro 9ef5af0. The official board API remains usable independently.
+import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { validChart, type Chart } from '#lib/shared/jira/sprint-chart.ts';
 import { api } from '#lib/shared/jira/api.ts';
@@ -64,8 +65,9 @@ const reportIssue =
 	});
 
 async function chart(name: Chart, query: string) {
+	const account = me.get();
 	const data = await api('GET', `greenhopper/1.0/rapid/charts/${name}?${query}`);
-	if (!validChart(name, data)) throw new Error('Unrecognized Jira report');
+	if (!sameSession(account) || !validChart(name, data)) throw new Error('Unrecognized Jira report');
 	return data;
 }
 
@@ -104,7 +106,7 @@ export async function reportSprints(board: number) {
 	const found = new Map<number, SprintChoice>();
 	for (let startAt = 0; ; ) {
 		const page = await api('GET', `agile/1.0/board/${board}/sprint?state=active,closed&maxResults=50&startAt=${startAt}`);
-		if (!account || me.get() !== account || !Array.isArray(page.values)) throw new Error('Sprints unavailable');
+		if (!sameSession(account) || !Array.isArray(page.values)) throw new Error('Sprints unavailable');
 		const before = found.size;
 		for (const item of page.values) {
 			if (item.state === 'active' || item.state === 'closed') found.set(item.id, item);
@@ -128,7 +130,7 @@ export async function sprintSnapshot(board: number, sprint: number) {
 	for (;;) {
 		const path = cloud ? `software/1.0/${query}${cursor}` : `agile/1.0/${query}&startAt=${issues.size}`;
 		const page = await api('GET', path);
-		if (!account || me.get() !== account || !Array.isArray(page.issues)) throw new Error('Sprint unavailable');
+		if (!sameSession(account) || !Array.isArray(page.issues)) throw new Error('Sprint unavailable');
 		const before = issues.size;
 		for (const { key, fields } of page.issues) {
 			if (!key || !fields.status?.statusCategory?.key) throw new Error('Incomplete issue');

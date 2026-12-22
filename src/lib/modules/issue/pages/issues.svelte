@@ -77,7 +77,7 @@
 	const view = $derived(drafted(base, $drafts));
 	const filterView = $derived(base.id.startsWith('f-'));
 	// A field picker should compose with what is being typed, even before Enter runs the search.
-	const applied = $derived(filterView ? $drafts[base.id] ?? oneLine(base.jql) : $searched);
+	const applied = $derived(filterView ? $drafts[base.id]?.text ?? oneLine(base.jql) : $searched);
 	let typed = $state<string | null>(null);
 	let editQuery = $state(false);
 	const raw = $derived(filterView || $advancedSearch);

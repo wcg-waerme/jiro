@@ -144,14 +144,14 @@ async function checkUpgrade() {
 	assert.equal((await request('oauth', 'POST', { site, account: 'different' }, first)).status, 409);
 	assert.equal((await request('oauth', 'POST', proof, { ...first, 'x-jiro-session': 'stale' })).status, 409);
 
-	async function consent(headers, who, expectSuccess = who === account) {
-		const start = await request('oauth', 'POST', proof, headers);
+	async function consent(headers, who, expectSuccess = who === account, orphan = false) {
+		const start = await request('oauth', 'POST', orphan ? { site, reconnect: true } : proof, headers);
 		assert.equal(cookie(start, 'jiro'), undefined);
 		const state = new URL((await start.json()).url).searchParams.get('state');
 		const back = 'oauth/callback?code=' + who + '&state=' + state;
 		const response = await request(back, 'GET', undefined, { cookie: cookie(start, '__Host-jiro-flow') });
 		assert.equal(cookie(response, 'jiro'), undefined);
-		assert.equal(response.headers.get('location'), '/login?oauth=' + (expectSuccess ? 'upgrade' : 'error'));
+		assert.equal(response.headers.get('location'), '/login?oauth=' + (expectSuccess ? (orphan ? 'finish' : 'upgrade') : 'error'));
 		return cookie(response, '__Host-jiro-pending');
 	}
 	const finish = (headers, pending) => request('oauth/finish', 'POST', proof, { ...headers, cookie: headers.cookie + '; ' + pending });
@@ -163,6 +163,8 @@ async function checkUpgrade() {
 	assert.equal((await (await request(proxy, 'GET', undefined, first)).json()).token, true);
 	const expired = { cookie: 'jiro=' + encodeURIComponent(JSON.stringify([{ site, kind: 'cloud', email: 'legacy@example.org', token: 'expired' }])) };
 	assert.equal(await consent(expired, account, false), undefined);
+	assert.equal((await request('oauth', 'POST', { site, reconnect: true }, first)).status, 409);
+	assert.equal(await consent(expired, account, false, true), undefined);
 	const active = await connect(await finish(first, await consent(first, account)));
 	assert.notEqual(active['x-jiro-session'], first['x-jiro-session']);
 	assert.deepEqual(await (await request(proxy, 'GET', undefined, active)).json(), { who: account });
@@ -178,6 +180,9 @@ async function checkUpgrade() {
 	assert.equal((await token(account, 'https://other.atlassian.net')).status, 200);
 	assert.deepEqual(await (await request('oauth', 'GET', undefined, second)).json(), { site, upgrade: true, required: true });
 	assert.equal((await (await request('oauth', 'GET', undefined, expired)).json()).reconnect, true);
+	const orphan = await consent(expired, account, true, true);
+	const resumedProfile = await connect(await request('oauth/finish', 'POST', undefined, { cookie: expired.cookie + '; ' + orphan }));
+	assert.equal((await request(proxy, 'GET', undefined, resumedProfile)).status, 200);
 	const legacy = await connect(await finish(expired, await consent(expired, account)));
 	assert.equal((await request(proxy, 'GET', undefined, legacy)).status, 200);
 	const resumed = await connect(await finish(second, await consent(second, account)));
@@ -267,6 +272,7 @@ try {
 	assert.equal((await team(guest, 'PUT', layout)).status, 403);
 	shared = 'public';
 	assert.equal((await team(owner, 'PUT', layout)).status, 403);
+	assert.equal((await team(owner, 'PUT', view)).status, 403);
 	shared = false;
 	assert.equal((await team(owner, 'PUT', layout)).status, 403);
 	shared = true;

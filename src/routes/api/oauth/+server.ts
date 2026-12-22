@@ -11,7 +11,10 @@ export const GET: RequestHandler = async ({ cookies, request }) => {
 	const session = c && await current(cookies, c.site);
 	if (!c || !session || session.oauth || session.kind !== 'cloud') return json({ site: c?.site ?? null }, { headers });
 	const account = await tokenAccount(session);
-	if (!account) return json({ site: c.site, upgrade: true, required: true, reconnect: true }, { headers });
+	if (!account) {
+		const orphan = request.headers.get('x-jiro-resume') === '1' ? { sessionId: session.sessionId } : undefined;
+		return json({ site: c.site, upgrade: true, required: true, reconnect: true, orphan }, { headers });
+	}
 	// An installed app may inherit a working cookie without the browser's local database.
 	// Only supply the public login identifiers on an explicit same-origin recovery request.
 	const profile = request.headers.get('x-jiro-resume') === '1' ? { account, sessionId: session.sessionId } : undefined;
@@ -26,10 +29,15 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	let reconnect = false;
 	// A normal sign-in must never replace a token connection, even from the Add site page.
 	if (session && !session.oauth) {
-		if (session.kind !== 'cloud' || expected?.site !== c.site || typeof expected.account !== 'string' || !expected.account ||
+		if (session.kind !== 'cloud' || expected?.site !== c.site ||
 			(request.headers.get('x-jiro-session') ?? undefined) !== session.sessionId) return new Response(null, { status: 409 });
 		const previous = await tokenAccount(session);
-		if (previous && previous !== expected.account) return new Response(null, { status: 409 });
+		if (expected.reconnect === true) {
+			// A profile with neither a local identity nor a valid token cannot initiate a switch.
+			// The callback only accepts an account already switched on another device.
+			if (previous || expected.account !== undefined) return new Response(null, { status: 409 });
+		} else if (typeof expected.account !== 'string' || !expected.account || (previous && previous !== expected.account))
+			return new Response(null, { status: 409 });
 		reconnect = !previous;
 	} else if (expected) return new Response(null, { status: 409 });
 	const { challenge, url } = await begin(c, session, expected?.account, reconnect);

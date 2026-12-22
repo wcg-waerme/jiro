@@ -38,7 +38,7 @@
 			<p>Use the same account on <strong class="break-all">{config.site.slice(8)}</strong>. This switch is permanent across devices. Other devices will ask you to sign in again.</p>
 			<p class="text-text-muted">Your preferences and saved drafts stay. Jiro replaces this browser’s token after verification. Revoke the old token in Atlassian once you no longer need it.</p>
 		{:else}
-			<p class="text-text-muted">Switch to Atlassian sign-in to use shared sidebar settings.</p>
+			<p class="text-text-muted">Connect this account through Atlassian and keep your personal settings.</p>
 		{/if}
 		{#if confirming || config.required}
 			<button type="button" class="min-h-11 rounded-md bg-accent px-3 text-control text-on-accent disabled:opacity-60" disabled={busy} onclick={start}>
