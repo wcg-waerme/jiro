@@ -2,7 +2,7 @@
 	import { refreshFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, warm } from '#lib/modules/views/model/index.ts';
 	import { goto } from '$app/navigation';
 	import { flush, issues, open } from '#lib/modules/issue/model/index.ts';
-	import { me, offline } from '#lib/modules/session/model/index.ts';
+	import { me, offline, revalidate } from '#lib/modules/session/model/index.ts';
 	import { load, ready } from '#lib/modules/app/model/index.ts';
 	import type { Issue } from '#lib/shared/jira/api.ts';
 	import type { IssueView } from './issue-view.svelte.ts';
@@ -44,8 +44,11 @@
 		refreshSettings();
 		return refresh();
 	}
-	function resume() {
-		if (!document.hidden && Date.now() - lastRefresh > 1500) {
+	async function resume(reconnect = false) {
+		if (document.hidden || !$me || !await revalidate(true) || !$me) return;
+		if (reconnect || Date.now() - lastRefresh > 1500) {
+			await flush();
+			if (!$me) return;
 			refreshSettings();
 			refresh();
 		}
@@ -102,11 +105,11 @@
 		return () => clearTimeout(t);
 	});
 	$effect(() => {
-		const tick = setInterval(() => navigator.onLine && resume(), $offline ? 15_000 : 60_000);
+		const tick = setInterval(() => navigator.onLine && resume().catch(report), $offline ? 15_000 : 60_000);
 		return () => clearInterval(tick);
 	});
 </script>
 
-<svelte:window onfocus={resume} onpageshow={(e) => { if (e.persisted) resume(); }} ononline={() => flush().then(() => { refreshSettings(); refresh(); }, report)} />
+<svelte:window onfocus={() => void resume().catch(report)} onpageshow={(e) => { if (e.persisted) void resume(true).catch(report); }} ononline={() => void resume(true).catch(report)} />
 <!-- iOS's app from the home screen comes back without a focus event -->
-<svelte:document onvisibilitychange={() => { visible = !document.hidden; if (visible) resume(); }} />
+<svelte:document onvisibilitychange={() => { visible = !document.hidden; if (visible) void resume().catch(report); }} />

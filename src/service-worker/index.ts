@@ -1,4 +1,4 @@
-import { minimize } from '../lib/shared/cache-policy.ts';
+import { cachePolicy } from '../lib/shared/cache-policy.ts';
 // The app's own files from the cache, so it opens offline and at once; and every picture shown (avatars, icons,
 // attachments), kept for good. Jira's data is SQLite's (db.ts), never cached here.
 import { self } from '$app/service-worker';
@@ -22,6 +22,7 @@ const retired = new Map<string, number>();
 // Only a user who chose Reload asks a waiting worker to activate. Other tabs keep running.
 self.addEventListener('message', (e) => {
 	if (e.data?.type === 'JIRO_FORGET_SITE') retired.set(e.data.host, (retired.get(e.data.host) ?? 0) + 1);
+	if (e.data?.type === 'JIRO_RECHECK_PRIVACY') e.waitUntil(refreshPolicy());
 	if (e.data?.type === 'JIRO_ACTIVATE') e.waitUntil(self.skipWaiting());
 });
 
@@ -51,24 +52,27 @@ async function prune(cache: Cache) {
 
 // Shared media cannot reliably be attributed to a single account. On a reporting
 // installation bypass the whole picture cache, including avatar CDNs.
-async function mediaPolicy() {
-	const limit = await minimize();
-	if (limit) await caches.delete(FILES);
-	return limit;
+let policy: ReturnType<typeof cachePolicy> | undefined;
+function refreshPolicy() {
+	const request = cachePolicy().then(async (decision) => {
+		if (policy !== request) return 'unknown' as const;
+		if (decision === 'unknown') policy = undefined;
+		if (decision === 'minimize') await caches.delete(FILES);
+		return decision;
+	});
+	policy = request;
+	return request;
 }
-let policy: ReturnType<typeof mediaPolicy> | undefined;
+
 async function picture(req: Request) {
-	const limit = await (policy ??= mediaPolicy());
-	if (limit === undefined) policy = undefined;
-	if (limit !== false) {
-		return { response: await fetch(req, { cache: 'no-store' }) };
-	}
+	const snapshot = policy ?? refreshPolicy();
 	const url = new URL(req.url);
 	const own = url.origin === location.origin;
 	const host = own ? url.pathname.match(/^\/api\/jira\/([^/]+)\//)?.[1] : undefined;
 	const generation = host && retired.get(host);
-	const snapshot = policy;
 	const retiredSession = () => snapshot !== policy || (host && generation !== retired.get(host));
+	const bypass = async () => ({ response: await fetch(req, { cache: 'no-store' }) });
+	if (await snapshot !== 'allow' || retiredSession()) return bypass();
 	const attachment = own && /^\/api\/jira\/[^/]+\/api\/3\/attachment\/(content|thumbnail)\//.test(url.pathname);
 	// A viewer retry bypasses both caches. A good replacement belongs under the original key.
 	const retry = attachment && url.searchParams.has('jiro-retry');
@@ -76,7 +80,8 @@ async function picture(req: Request) {
 	const cache = await caches.open(FILES).catch(() => null);
 	const hit = await cache?.match(url.href).catch(() => undefined);
 	const pictureBytes = (r: Response) => r.status === 200 && !r.headers.has('Content-Range') && /^image\//i.test(r.headers.get('Content-Type') ?? '');
-	if (hit && !retry && !retiredSession() && (!attachment || pictureBytes(hit))) return { response: hit };
+	if (retiredSession()) return bypass();
+	if (hit && !retry && (!attachment || pictureBytes(hit))) return { response: hit };
 	if (hit) await cache?.delete(url.href).catch(() => {});
 	const res = own
 		? await fetch(req, retry || hit ? { cache: 'reload' } : {})
@@ -95,7 +100,7 @@ async function picture(req: Request) {
 self.addEventListener('fetch', (e) => {
 	const url = new URL(e.request.url);
 	if (e.request.method !== 'GET') return;
-	if (e.request.mode === 'navigate') e.waitUntil(policy = mediaPolicy());
+	if (e.request.mode === 'navigate') e.waitUntil(refreshPolicy());
 	if (e.request.destination === 'image') {
 		const image = picture(e.request);
 		e.waitUntil(image.then((result) => result.saving));

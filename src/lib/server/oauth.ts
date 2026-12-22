@@ -1,4 +1,4 @@
-import { privacyGeneration, report } from './privacy.ts';
+import { prepareSubject, privacyGeneration, report } from './privacy.ts';
 import { env, getBuiltinModule } from 'node:process';
 import { join, isAbsolute } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -110,13 +110,23 @@ export async function finish(c: Config, pending: string, current?: Session, acco
 	const token = crypto.randomUUID();
 	const session: Session = { site: c.site, kind: 'cloud', oauth: true, sessionId: grant.session, token };
 	const data = await seal(JSON.stringify(grant), c.key);
+	const remember = env.JIRO_PRIVACY_REPORTING === '1'
+		? await prepareSubject(db, c, grant.account, grant.collected ?? Date.now()) : undefined;
 	// Prepare the replacement cookie before committing the one-way switch. A failed
 	// grant or marker write leaves the old session usable and sends no new cookie.
 	function commit() {
 		if (generation !== privacyGeneration()) return false;
-		db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, Date.now() + 30 * 86_400_000, data);
-		if (expected) upgrade(c.dir, c.site, expected);
-		return true;
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, Date.now() + 30 * 86_400_000, data);
+			remember?.();
+			if (expected) upgrade(c.dir, c.site, expected);
+			db.exec('COMMIT');
+			return true;
+		} catch (error) {
+			db.exec('ROLLBACK');
+			throw error;
+		}
 	}
 	return { session, user, commit };
 }
@@ -160,7 +170,7 @@ export async function credentials(s: Session) {
 export async function runPrivacyReport() {
 	const c = config();
 	if (!c) throw new Error('Reporting requires a configured OAuth installation');
-	await report(grants(c), c, async (token, sessionId) => {
+	return report(grants(c), { ...c, reporter: env.JIRO_PRIVACY_REPORTER_ACCOUNT }, async (token, sessionId) => {
 		const auth = await credentials({ token, sessionId, site: c.site, kind: 'cloud', oauth: true });
 		return auth?.authorization;
 	});

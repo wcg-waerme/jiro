@@ -1,3 +1,4 @@
+import { startSession, revalidate, sessionRetired } from '#lib/modules/session/model/resume.model.ts';
 // The app as a whole: starting from the cache, and signing in and out, which touch every model's state.
 import { watchUpgrade } from './upgrade.model.ts';
 import { atom } from 'nanostores';
@@ -32,7 +33,12 @@ export async function load() {
 	accounts.set(all);
 	if (shown) {
 		await db.use(shown);
-		useSite(shown.site, shown.sessionId);
+		useSite(shown.site, shown.sessionId, shown.oauth ? revalidate : undefined);
+		await startSession(shown);
+		if (sessionRetired()) {
+			ready.set(true);
+			return;
+		}
 		watchUpgrade(shown);
 		const key = loginKey(shown.site);
 		const marker = localStorage.getItem(key);
@@ -50,7 +56,7 @@ export async function load() {
 	// including pending writes, and get fresh metadata on the next sync.
 	const upgrade = kv.schema === 12 || kv.schema === 13;
 	if (upgrade) for (const list of Object.values(l)) list.at = 0;
-	if (!current) {
+	if (!current && db.canCache()) {
 		if (!upgrade) db.clearIssues();
 		db.set('schema', SCHEMA);
 	}

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { seal } from '../src/lib/server/seal.ts';
-import { privacyGeneration, report } from '../src/lib/server/privacy.ts';
+import { prepareSubject, privacyGeneration, report } from '../src/lib/server/privacy.ts';
+import { privacyMonitor } from '../src/lib/server/report-health.ts';
 
 const site = 'https://demo.atlassian.net';
 const c = { site, key: crypto.randomUUID(), id: 'synthetic' };
@@ -106,4 +107,120 @@ test('a retained grant without authorization is retried and never marked reporte
 	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM privacy').get().n, 0);
 	await run(now + 1000);
 	assert.equal(calls.length, 1);
+});
+
+for (const status of [401, 403]) test(status + ' tries the next session of the same account, then respects the reporting cycle', async t => {
+	const { add, calls, run, db } = fixture(t);
+	const preferred = await add('one');
+	await add('one', { expiry: now + 2 * day });
+	const auth = async handle => handle === preferred ? 'Bearer first' : 'Bearer second';
+	fixture.response = () => new Response(null, { status: calls.length === 1 ? status : 204 });
+	await run(now, auth);
+	assert.deepEqual(calls.map(c => c.headers.Authorization), ['Bearer first', 'Bearer second']);
+	const row = db.prepare('SELECT lastSuccess, due FROM privacy').get();
+	assert.ok(row.lastSuccess >= now);
+	assert.equal(row.due, row.lastSuccess + 7 * day);
+	await run(now + day, auth);
+	assert.equal(calls.length, 2);
+	fixture.response = () => new Response(null, { status });
+	await assert.rejects(run(now + 8 * day, auth), { reason: status === 401 ? 'unauthorized' : 'forbidden' });
+	assert.deepEqual(db.prepare('SELECT lastSuccess, due FROM privacy').get(), row);
+});
+
+test('refresh can revoke the last grant without dropping an overdue report or borrowing an unrelated session', async t => {
+	const { add, calls, db, run } = fixture(t);
+	const revoked = await add('synthetic-subject');
+	const owner = await add('owner');
+	const auth = async handle => {
+		if (handle === owner) return 'Bearer designated';
+		assert.equal(handle, revoked);
+		db.prepare('DELETE FROM grants WHERE handle = ?').run(handle);
+	};
+	await assert.rejects(run(now, auth), { reason: 'no-session' });
+	assert.deepEqual(calls.map(r => JSON.parse(r.body).accounts[0].accountId), ['owner']);
+	const stored = db.prepare('SELECT * FROM privacy_subjects').all();
+	assert.equal(stored.length, 2);
+	assert.equal(JSON.stringify(stored).includes('synthetic-subject'), false);
+	await assert.rejects(run(now + 1, auth), { reason: 'no-session' });
+	assert.equal(calls.length, 1);
+	await report(db, { ...c, reporter: 'owner' }, auth, now + 2);
+	assert.equal(calls.length, 2);
+	assert.equal(calls[1].url, 'https://api.atlassian.com/app/report-accounts/');
+	assert.equal(calls[1].headers.Authorization, 'Bearer designated');
+	assert.deepEqual(JSON.parse(calls[1].body).accounts, [{ accountId: 'synthetic-subject', updatedAt: new Date(now).toISOString() }]);
+});
+
+test('immediate logout, repeated login and a later inactive-device review preserve oldest collection time', async t => {
+	const { db, calls, add } = fixture(t);
+	const original = now - 20 * day;
+	(await prepareSubject(db, c, 'inactive', original))();
+	(await prepareSubject(db, c, 'inactive', now))();
+	await add('owner', { expiry: now + 45 * day });
+	const run = at => report(db, { ...c, reporter: 'owner' }, async () => 'Bearer designated', at);
+	await run(now);
+	assert.equal(await run(now + 31 * day), 'review');
+	assert.deepEqual(calls.flatMap(r => JSON.parse(r.body).accounts).filter(a => a.accountId === 'inactive').map(a => a.updatedAt),
+		[new Date(original).toISOString(), new Date(original).toISOString()]);
+});
+
+for (const status of ['closed', 'updated']) test('valid ' + status + ' erases before rejecting an invalid Cycle-Period', async t => {
+	const { add, run, db, handles } = fixture(t);
+	await add('one');
+	await add('one', { pending: true });
+	fixture.response = () => Response.json({ accounts: [{ accountId: 'one', status }] }, { headers: { 'Cycle-Period': 'bad' } });
+	await assert.rejects(run(), { reason: 'invalid' });
+	assert.deepEqual(handles(), []);
+	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM privacy_subjects').get().n, 0);
+});
+
+test('ambiguous responses do not erase any grant, including on an invalid cycle', async t => {
+	const { add, run, handles } = fixture(t);
+	const handle = await add('one');
+	const closed = { accountId: 'one', status: 'closed' };
+	for (const accounts of [null, [], [closed, closed], [{ ...closed, accountId: 'two' }], [{ ...closed, status: 'other' }]]) {
+		fixture.response = () => Response.json({ accounts }, { headers: { 'Cycle-Period': 'bad' } });
+		await assert.rejects(run(), { reason: 'invalid' });
+		assert.deepEqual(handles(), [handle]);
+	}
+});
+
+test('service outage pauses the entire worker and retains overdue state during backoff', async t => {
+	const { add, run, calls } = fixture(t);
+	await add('one');
+	await add('one');
+	await add('two');
+	fixture.response = () => new Response(null, { status: 503, headers: { 'Retry-After': new Date(now + day).toUTCString() } });
+	await assert.rejects(run(), { reason: 'throttled' });
+	assert.equal(await run(now + 1000), 'throttled');
+	assert.equal(calls.length, 1);
+	fixture.response = () => new Response(null, { status: 204 });
+	await run(now + day);
+	assert.equal(calls.length, 3);
+});
+
+test('legacy schedule migrates without resetting a future cycle', async t => {
+	const { db, add, run, calls } = fixture(t);
+	await add('one');
+	await run();
+	db.exec('ALTER TABLE privacy DROP COLUMN lastSuccess');
+	await run(now + 1000);
+	assert.equal(calls.length, 1);
+	await run(now + 8 * day);
+	assert.equal(calls.length, 2);
+	assert.ok(db.prepare('SELECT lastSuccess FROM privacy').get().lastSuccess > now);
+});
+
+test('operational events contain only bounded states, remind hourly and recover once', () => {
+	const events = [];
+	let time = now;
+	const health = privacyMonitor(event => events.push(event), () => time);
+	health('ok');
+	health('no-session');
+	health('no-session');
+	time += 3_600_000;
+	health('no-session');
+	health('ok');
+	health('ok');
+	const down = { source: 'jiro.privacy', state: 'unavailable', reason: 'no-session' };
+	assert.deepEqual(events, [down, down, { source: 'jiro.privacy', state: 'recovered', reason: 'ok' }]);
 });

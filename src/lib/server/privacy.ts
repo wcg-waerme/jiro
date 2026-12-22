@@ -1,21 +1,28 @@
 import { createHmac } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { unseal } from './seal.ts';
+import { seal, unseal } from './seal.ts';
 
 // A pending callback may be between decryption and commit when an erasure arrives.
-// Fail concurrent sign-ins closed rather than retaining identifiers for erased accounts.
 let generation = 0;
 export const privacyGeneration = () => generation;
 
 const day = 86_400_000;
 const endpoint = 'https://api.atlassian.com/app/report-accounts/';
-
 type Identity = { account: string; site: string; session: string; collected?: number };
-type Entry = { id: string; oldest: number; sessions: { handle: string; session: string }[] };
+type Session = { handle: string; session: string };
+type Entry = { id: string; oldest: number; sessions: Session[] };
 type Authorize = (handle: string, session: string) => Promise<string | undefined>;
-type Settings = { key: string; site: string; id: string };
+type Settings = { key: string; site: string; id: string; reporter?: string };
+type Failure = 'no-session' | 'unauthorized' | 'forbidden' | 'temporary' | 'throttled' | 'invalid' | 'review';
 
-// Keep the schedule beside the grants, never in a backup. No additional clear-text account IDs.
+export class ReportingError extends Error {
+	reason: Failure;
+	constructor(reason: Failure) {
+		super('Personal data reporting incomplete');
+		this.reason = reason;
+	}
+}
+
 function tag(c: Settings, account: string) {
 	return createHmac('sha256', c.key).update(JSON.stringify(['privacy', c.id, c.site, account])).digest('hex');
 }
@@ -25,80 +32,140 @@ function retryAt(value: string | null, now: number) {
 	return Number.isSafeInteger(date) && date > now ? date : now + 60_000;
 }
 
+async function decode(value: unknown, c: Settings) {
+	const raw = typeof value === 'string' && value.startsWith('v1.') && await unseal(value, c.key);
+	if (!raw) throw new ReportingError('invalid');
+	return JSON.parse(raw);
+}
+
+async function readGrant(value: unknown, c: Settings) {
+	const decoded = await decode(value, c);
+	const grant: Identity = decoded.grant ?? decoded;
+	return { grant, pending: !!decoded.grant };
+}
+
+function subjects(db: DatabaseSync) {
+	db.exec(`CREATE TABLE IF NOT EXISTS privacy_subjects (
+		tag TEXT PRIMARY KEY, data TEXT NOT NULL, oldest INTEGER NOT NULL, inactive INTEGER
+	) STRICT`);
+}
+
+// A local queue can outlive a grant. Write only sealed identity metadata with the
+// login, before the first scheduled pass or a possible immediate sign-out.
+export async function prepareSubject(db: DatabaseSync, c: Settings, account: string, oldest: number) {
+	subjects(db);
+	const id = tag(c, account);
+	const data = await seal(JSON.stringify({ account }), c.key);
+	return () => {
+		db.prepare(`INSERT INTO privacy_subjects (tag, data, oldest) VALUES (?, ?, ?)
+			ON CONFLICT(tag) DO UPDATE SET oldest = min(oldest, excluded.oldest), inactive = NULL`).run(id, data, oldest);
+	};
+}
+
 async function inventory(db: DatabaseSync, c: Settings, now: number) {
 	const entries = new Map<string, Entry>();
+	const known = new Set<string>();
+	let review = false;
+	subjects(db);
+	for (const row of db.prepare('SELECT * FROM privacy_subjects').all()) {
+		const { account } = await decode(row.data, c);
+		if (!account || tag(c, account) !== row.tag) throw new ReportingError('invalid');
+		known.add(account);
+		entries.set(account, { id: row.tag, oldest: Number(row.oldest), sessions: [] });
+	}
 	db.prepare('DELETE FROM grants WHERE expires <= ?').run(now);
 	const rows = db.prepare('SELECT handle, data, expires FROM grants ORDER BY expires DESC').all();
 	for (const row of rows) {
-		const text = String(row.data);
-		const raw = text.startsWith('v1.') && await unseal(text, c.key);
-		if (!raw) throw new Error('Unreadable grant');
-		const decoded = JSON.parse(raw);
-		const pending = !!decoded.grant;
-		const grant: Identity = pending ? decoded.grant : decoded;
+		const { grant, pending } = await readGrant(row.data, c);
 		if (grant.site !== c.site || !grant.account || grant.account === 'unknown') continue;
 		const id = tag(c, grant.account);
-		// Legacy sessions have a fixed lifetime. Token rotation never extends that deadline.
 		const collected = grant.collected ?? Number(row.expires) - (pending ? 600_000 : 30 * day);
 		const entry: Entry = entries.get(grant.account) ?? { id, oldest: collected, sessions: [] };
 		entry.oldest = Math.min(entry.oldest, collected);
 		if (!pending) entry.sessions.push({ handle: String(row.handle), session: grant.session });
 		entries.set(grant.account, entry);
 	}
-	return entries;
+	for (const [account, entry] of entries) {
+		if (entry.sessions.length) {
+			if (!known.has(account)) (await prepareSubject(db, c, account, entry.oldest))();
+			else db.prepare(`UPDATE privacy_subjects SET inactive = NULL, oldest = min(oldest, ?)
+				WHERE tag = ? AND (inactive IS NOT NULL OR oldest > ?)`).run(entry.oldest, entry.id, entry.oldest);
+		} else if (known.has(account)) {
+			const row = db.prepare('UPDATE privacy_subjects SET inactive = coalesce(inactive, ?) WHERE tag = ? RETURNING inactive').get(now, entry.id);
+			if (row && Number(row.inactive) <= now - 30 * day) review = true;
+		} else entries.delete(account); // Unfinished login only.
+	}
+	return { entries, review };
 }
 
-// Use the affected account's own 3LO session. Never send other users' identities with that token.
-export async function report(db: DatabaseSync, c: Settings, authorize: Authorize, now = Date.now()) {
-	db.exec('CREATE TABLE IF NOT EXISTS privacy (tag TEXT PRIMARY KEY, due INTEGER NOT NULL) STRICT');
-	const due = db.prepare('SELECT due FROM privacy WHERE tag = ?');
-	const schedule = db.prepare('INSERT OR REPLACE INTO privacy VALUES (?, ?)');
-	db.prepare('DELETE FROM privacy WHERE due <= ?').run(now);
-	const entries = await inventory(db, c, now);
-	if (due.get('retry')) return;
-	let failed = false;
-	for (const [account, entry] of entries) {
-		if (due.get(entry.id) || !entry.sessions.length) continue;
+// Never route Jira operations through a different account. Only the fixed reporting
+// endpoint may use the explicitly designated reporter after the subject's sessions.
+async function submit(account: string, entry: Entry, fallback: Session[], authorize: Authorize) {
+	let failure: Failure = 'no-session';
+	const accounts = [{ accountId: account, updatedAt: new Date(entry.oldest).toISOString() }];
+	for (const s of [...entry.sessions, ...fallback]) {
+		let authorization;
 		try {
-			let authorization;
-			for (const s of entry.sessions) {
-				authorization = await authorize(s.handle, s.session);
-				if (authorization) break;
-			}
-			if (!authorization) {
-				// A revoked refresh can remove the last copy. A retained grant still needs attention.
-				const exists = db.prepare('SELECT 1 FROM grants WHERE handle = ?');
-				if (entry.sessions.some(s => exists.get(s.handle))) failed = true;
-				continue;
-			}
-			const accounts = [{ accountId: account, updatedAt: new Date(entry.oldest).toISOString() }];
-			const response = await fetch(endpoint, {
-				method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-				headers: { Authorization: authorization, 'Content-Type': 'application/json', Accept: 'application/json' },
-				body: JSON.stringify({ accounts })
-			});
+			authorization = await authorize(s.handle, s.session);
+		} catch {
+			failure = 'temporary';
+			continue;
+		}
+		if (!authorization) continue;
+		const response = await fetch(endpoint, {
+			method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+			headers: { Authorization: authorization, 'Content-Type': 'application/json', Accept: 'application/json' },
+			body: JSON.stringify({ accounts })
+		});
+		if (response.status !== 401 && response.status !== 403) return response;
+		await response.body?.cancel();
+		failure = response.status === 401 ? 'unauthorized' : 'forbidden';
+	}
+	throw new ReportingError(failure);
+}
+
+export async function report(db: DatabaseSync, c: Settings, authorize: Authorize, now = Date.now()): Promise<'review' | 'throttled' | undefined> {
+	db.exec('CREATE TABLE IF NOT EXISTS privacy (tag TEXT PRIMARY KEY, due INTEGER NOT NULL, lastSuccess INTEGER) STRICT');
+	if (!db.prepare('PRAGMA table_info(privacy)').all().some(row => row.name === 'lastSuccess'))
+		db.exec('ALTER TABLE privacy ADD COLUMN lastSuccess INTEGER');
+	const due = db.prepare('SELECT due FROM privacy WHERE tag = ?');
+	const schedule = db.prepare('INSERT OR REPLACE INTO privacy (tag, due, lastSuccess) VALUES (?, ?, ?)');
+	const { entries, review } = await inventory(db, c, now);
+	db.prepare('DELETE FROM privacy WHERE due <= ? AND tag NOT IN (SELECT tag FROM privacy_subjects)').run(now);
+	if (due.get('retry')) return 'throttled';
+	let failure: Failure | undefined;
+	for (const [account, entry] of entries) {
+		if (Number(due.get(entry.id)?.due) > now) continue;
+		try {
+			const fallback = c.reporter && c.reporter !== account ? entries.get(c.reporter)?.sessions : undefined;
+			const response = await submit(account, entry, fallback ?? [], authorize);
+			const at = Math.max(now, Date.now());
 			if (response.status === 429 || response.status === 503) {
-				schedule.run('retry', retryAt(response.headers.get('Retry-After'), Date.now()));
-				failed = true;
+				schedule.run('retry', retryAt(response.headers.get('Retry-After'), at), null);
+				failure = 'throttled';
 				break;
 			}
-			const days = Number(response.headers.get('Cycle-Period') ?? 7);
-			if (!Number.isSafeInteger(days) || days < 1 || !Number.isSafeInteger(now + days * day))
-				throw new Error('Invalid reporting period');
 			if (response.status === 200) {
-				const actions = (await response.json()).accounts;
-				if (!Array.isArray(actions) || actions.length !== 1 || actions[0].accountId !== account ||
-					!['closed', 'updated'].includes(actions[0].status)) throw new Error('Invalid reporting response');
-				// Both actions require erasure. Reauthorize to acquire fresh data. A concurrent refresh
-				// cannot restore the row because it updates only a matching existing handle.
+				const actions = (await response.json())?.accounts;
+				if (!Array.isArray(actions) || actions.length !== 1 || actions[0]?.accountId !== account ||
+					!['closed', 'updated'].includes(actions[0].status)) throw new ReportingError('invalid');
+				// An invalid interval must never veto a verified erasure.
 				await erase(db, c, account);
-			} else if (response.status !== 204) throw new Error('Reporting refused');
-			schedule.run(entry.id, Math.max(now, Date.now()) + days * day);
-		} catch {
-			failed = true;
+			} else if (response.status !== 204) throw new ReportingError(response.status >= 500 ? 'temporary' : 'invalid');
+			const cycle = response.headers.get('Cycle-Period') ?? '7';
+			const next = at + Number(cycle) * day;
+			if (!/^[1-9]\d*$/.test(cycle) || !Number.isSafeInteger(next)) {
+				// Respect the default minimum interval even on a malformed success.
+				schedule.run(entry.id, at + 7 * day, at);
+				throw new ReportingError('invalid');
+			}
+			schedule.run(entry.id, next, at);
+		} catch (error) {
+			failure ??= error instanceof ReportingError ? error.reason : 'temporary';
 		}
 	}
-	if (failed) throw new Error('Personal data reporting incomplete');
+	if (failure) throw new ReportingError(failure);
+	if (review) return 'review';
 }
 
 // Decrypt outside the write transaction. Retry if a callback, logout or rotation changed the snapshot.
@@ -108,11 +175,7 @@ async function erase(db: DatabaseSync, c: Settings, account: string) {
 		const rows = db.prepare('SELECT handle, data FROM grants').all();
 		const targets = [];
 		for (const row of rows) {
-			const text = String(row.data);
-			const raw = text.startsWith('v1.') && await unseal(text, c.key);
-			if (!raw) throw new Error('Unreadable grant');
-			const decoded = JSON.parse(raw);
-			const grant: Identity = decoded.grant ?? decoded;
+			const { grant } = await readGrant(row.data, c);
 			if (grant.site === c.site && grant.account === account) targets.push(row.handle);
 		}
 		if (db.prepare('SELECT total_changes() AS n').get()!.n !== changes) continue;
@@ -120,6 +183,7 @@ async function erase(db: DatabaseSync, c: Settings, account: string) {
 		try {
 			const remove = db.prepare('DELETE FROM grants WHERE handle = ?');
 			for (const handle of targets) remove.run(handle);
+			db.prepare('DELETE FROM privacy_subjects WHERE tag = ?').run(tag(c, account));
 			db.exec('COMMIT');
 			generation++;
 			return;
@@ -128,5 +192,5 @@ async function erase(db: DatabaseSync, c: Settings, account: string) {
 			throw error;
 		}
 	}
-	throw new Error('Grant inventory changed');
+	throw new ReportingError('temporary');
 }

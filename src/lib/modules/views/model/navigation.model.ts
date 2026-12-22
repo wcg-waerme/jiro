@@ -1,7 +1,7 @@
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { and, api, status, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
-import { kept } from '#lib/shared/helpers/ui.ts';
+import { localChoice } from '#lib/modules/session/model/local-choice.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { issues } from '#lib/modules/issue/model/issue.model.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
@@ -84,7 +84,7 @@ export const availableFilters = computed([filters, teamViews], (personal, shared
 /** The Jira boards of the projects the user's issues are in, favourites first. */
 export const boards = atom<View[]>([]);
 /** Boards the user hid from the sidebar, by site: not kept warm either. */
-export const hiddenBoards = kept<Record<string, string[]>>('hiddenBoards', {});
+export const hiddenBoards = localChoice<Record<string, string[]>>('hiddenBoards', {});
 export const hiddenHere = () => hiddenBoards.get()[me.get()?.site ?? ''] ?? [];
 /** Hides these boards on this site, and shows the rest. */
 export const hideBoards = (ids: string[]) => hiddenBoards.set({ ...hiddenBoards.get(), [me.get()!.site]: ids });

@@ -1,3 +1,4 @@
+import { revalidate } from '#lib/modules/session/model/resume.model.ts';
 // Pending writes, kept in order per issue until Jira answers.
 import { atom } from 'nanostores';
 import { toPm, type Adf } from '#lib/shared/jira/adf.ts';
@@ -233,6 +234,7 @@ async function drain() {
 	const receipts: Receipt[] = [];
 	const blocked = new Set<string>();
 	const session = me.get();
+	if (session?.oauth && queue.get().length && !await revalidate(true)) return;
 	while (sameSession(session) && queue.get().length) {
 		// A direct send can start while we persist the removal of the last entry.
 		// Its refusal belongs to send() and its caller.

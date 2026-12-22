@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { JIRO_READONLY } from '$app/env/private';
-import { getBuiltinModule } from 'node:process';
+import { env, getBuiltinModule } from 'node:process';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { config, credentials } from '#lib/server/oauth.ts';
@@ -28,6 +28,13 @@ type Filter = FilterSharing & {
 const shared = (f: Filter) => sharingScope(f) === 'Shared';
 const reply = (data: unknown, status = 200) => json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 const expand = 'expand=owner,sharePermissions,editPermissions,jql,favourite';
+
+// A shared layout may outlive its sidebar entry. In reporting mode keep only
+// status IDs and built-in categories, never labels, team names or other free text.
+function restricted(defaults: { facets?: string[] }) {
+	return env.JIRO_PRIVACY_REPORTING === '1' &&
+		defaults.facets?.some(value => !/^(s:[0-9]{1,20}|c:(To Do|In Progress|Done))$/.test(value));
+}
 
 const handle: RequestHandler = async ({ request, cookies }) => {
 	const c = config();
@@ -61,6 +68,8 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 					const defaults = row.defaults ? JSON.parse(String(row.defaults)) : undefined;
 					if (defaults && !validDefaults(defaults)) return reply({}, 503);
 					if (!symbol && !defaults) continue;
+					// Never silently widen a legacy filter by dropping individual criteria.
+					if (defaults && restricted(defaults)) return reply({}, 422);
 					result.push({ id: 'f-' + f.id, name: f.name, jql: f.jql, favourite: !!f.favourite, owner: f.owner?.accountId === account,
 						symbol, defaults, revision: String(row.revision) });
 				}
@@ -80,6 +89,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		if (!res.ok) return reply({}, [401, 403, 404].includes(res.status) ? res.status : 503);
 		const f = await res.json() as Filter;
 		if (String(f.id) !== id || f.owner?.accountId !== account || !shared(f)) return reply({}, 403);
+		if (layout && restricted(body.defaults)) return reply({}, 422);
 		const next = crypto.randomUUID();
 		const data = layout ? JSON.stringify(body.defaults) : null;
 		// Compare-and-swap the revision in every branch, including first publication and removal.

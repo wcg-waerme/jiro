@@ -1,6 +1,6 @@
 import { fromStore } from 'svelte/store';
 import { SvelteSet } from 'svelte/reactivity';
-import { INBOX, releases, sprints, boards, BUILTIN, chosenFacets, cut, extent, chosenPeople, choose, displays, listed, lists, matches, oldModes, knownSpaces, reviewerField, drafts, drafted, criteria, searched, searchView, setDisplay, discardDisplay, setFacets, shownProps, doneOf, DONE_DAYS, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, withFilter, type Mode } from '#lib/modules/views/model/index.ts';
+import { INBOX, releases, sprints, boards, BUILTIN, chosenFacets, cut, extent, chosenPeople, choose, displays, listed, lists, matches, knownSpaces, reviewerField, drafts, drafted, criteria, searched, searchView, setDisplay, discardDisplay, setFacets, shownProps, doneOf, DONE_DAYS, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, withFilter, type Mode } from '#lib/modules/views/model/index.ts';
 import { page } from '$app/state';
 import { columns, contextOf, group, groupOf } from '#lib/modules/issue/model/grouping.ts';
 import { people, UNASSIGNED } from '#lib/shared/helpers/people.ts';
@@ -97,7 +97,7 @@ export function issueView(menuPage: () => boolean) {
 
 	// Display: list or board, grouping, order, what a row or card shows
 	const display = $derived(displaysStore.current[view.id] ?? {});
-	const mode = $derived(display.mode ?? oldModes[view.id] ?? (view.board ? 'board' : 'list'));
+	const mode = $derived(display.mode ?? (view.board ? 'board' : 'list'));
 	const show = $derived(shownProps({ ...display, mode }, view.id));
 	const grouping = $derived(display.group ?? groupOf(view));
 	// a Scrum board's: its list is the backlog, grouped by sprint; its board the active sprint's, as in Jira

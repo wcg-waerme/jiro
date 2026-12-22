@@ -198,3 +198,121 @@ test('reporting mode reloads OAuth issues from Jira and keeps local drafts', asy
 	await row(page).click();
 	await expect(composer(page)).toHaveText('Local draft');
 });
+
+async function cachedOAuth(page: Page) {
+	const state = { mode: 'allow', probes: 0 };
+	await page.route('**/api/privacy', (route) => {
+		state.probes++;
+		if (state.mode === 'unknown') return route.abort('internetdisconnected');
+		return route.fulfill({ json: { minimize: state.mode === 'minimize' } });
+	});
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await provider(page, () => jira.sessionId = 'new-session');
+	await account(page);
+	await button(page, 'Switch to Atlassian sign-in').click();
+	await button(page, 'Confirm and continue with Atlassian').click();
+	await expect.poll(() => state.probes).toBeGreaterThan(0);
+	await expect(row(page)).toBeVisible();
+	await expect.poll(() => snapshot(page)).toMatchObject({ issue: true, list: true, schema: 14 });
+	return { jira, state };
+}
+
+function snapshot(page: Page) {
+	return page.evaluate(async (path) => {
+		const db = await import(path);
+		const { kv, issues, lists } = await db.load();
+		return {
+			issue: issues.some((i: { key: string }) => i.key === 'DEMO-2'),
+			list: !!Object.keys(lists).length, schema: kv.schema,
+			pending: kv.queue?.length ?? 0, cacheable: db.canCache()
+		};
+	}, '/src/lib/shared/db/db.ts');
+}
+
+test('a failed policy lookup hides a populated OAuth cache without a destructive schema migration', async ({ page }) => {
+	const { state } = await cachedOAuth(page);
+	state.mode = 'unknown';
+	await page.reload();
+	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	await expect(row(page)).toHaveCount(0);
+	expect(await snapshot(page)).toMatchObject({ issue: false, list: false, cacheable: false });
+	state.mode = 'allow';
+	// Block any Jira download that could conceal destruction of the local rows.
+	await page.route('**/api/jira/**/search**', (route) => route.abort('internetdisconnected'));
+	await page.reload();
+	await expect(row(page)).toBeVisible();
+	expect(await snapshot(page)).toMatchObject({ issue: true, list: true, schema: 14 });
+});
+
+test('reconnect rechecks policy before replay, purges downloads and preserves the comment', async ({ page }) => {
+	const { state, jira } = await cachedOAuth(page);
+	await row(page).click();
+	await composer(page).fill('Pending across reconnect');
+	jira.offline = true;
+	state.mode = 'unknown';
+	await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+	await composer(page).press('ControlOrMeta+Enter');
+	await expect.poll(() => snapshot(page)).toMatchObject({ pending: 1 });
+	jira.offline = false;
+	const probes = state.probes;
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect.poll(() => state.probes).toBeGreaterThan(probes);
+	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(0);
+	state.mode = 'minimize';
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect.poll(() => jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(1);
+	await expect.poll(() => snapshot(page)).toMatchObject({ pending: 0, cacheable: false });
+	// Inspect persisted data after permitting reads again, without another page load.
+	state.mode = 'allow';
+	await page.evaluate(async (path) => (await import(path)).revalidate(true), '/src/lib/modules/session/model/resume.model.ts');
+	await expect.poll(() => snapshot(page)).toMatchObject({ issue: false, list: false, cacheable: true });
+});
+
+test('a revoked OAuth login does not replay an offline comment after restoring a page', async ({ page }) => {
+	const { jira, state } = await cachedOAuth(page);
+	await row(page).click();
+	await composer(page).fill('Keep this until I reconnect');
+	state.mode = 'unknown';
+	await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+	await composer(page).press('ControlOrMeta+Enter');
+	await expect.poll(() => snapshot(page)).toMatchObject({ pending: 1 });
+	await page.route('**/api/jira/**/api/2/myself', (r) => r.fulfill({ status: 401, json: {} }));
+	state.mode = 'allow';
+	await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+	await expect(page).toHaveURL(/\/login$/);
+	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(0);
+	await expect.poll(() => page.evaluate(async (path) => {
+		const db = await import(path);
+		const pending = await db.readQueue({ site: 'https://demo.atlassian.net', user: { id: 'me' }, oauth: true });
+		return [pending.length, (await db.everySite('me')).length];
+	}, '/src/lib/shared/db/db.ts')).toEqual([1, 0]);
+});
+
+test('a late allow response cannot reopen the cache after another tab confirms minimization', async ({ page, context }) => {
+	const { state } = await cachedOAuth(page);
+	const other = await context.newPage();
+	const second = await fakeJira(other);
+	second.sessionId = 'new-session';
+	await other.route('**/api/team-views', (r) => r.fulfill({ json: [] }));
+	await other.route('**/api/privacy', (r) => r.fulfill({ json: { minimize: state.mode === 'minimize' } }));
+	await other.goto('/');
+	await expect(row(other)).toBeVisible();
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	let waiting = false;
+	await page.route('**/api/privacy', async (route) => {
+		waiting = true;
+		await held;
+		await route.fulfill({ json: { minimize: false } });
+	}, { times: 1 });
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect.poll(() => waiting).toBe(true);
+	state.mode = 'minimize';
+	const before = state.probes;
+	await other.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect.poll(() => state.probes).toBeGreaterThan(before);
+	release();
+	await expect.poll(() => snapshot(page)).toMatchObject({ cacheable: false, issue: false });
+	await expect.poll(() => snapshot(other)).toMatchObject({ cacheable: false, issue: false });
+});

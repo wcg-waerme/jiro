@@ -1,4 +1,4 @@
-import { minimize } from '../cache-policy.ts';
+import type { CachePolicy } from '../cache-policy.ts';
 // The cache: SQLite in OPFS, in a worker (db-worker.ts), through @nanostores/sql. An issue is a row, so changing one
 // writes one row. It can be missing (bun test, the server, a failed open): reads then come back empty and writes do
 // nothing, so the app still works, only without its cache.
@@ -52,29 +52,69 @@ async function migrate(sql: Database) {
 type Account = { site: string; user: { id: string }; oauth?: boolean; sessionId?: string };
 const scope = (a: Account) => JSON.stringify(a.oauth ? [a.site, a.user.id, 'oauth'] : [a.site, a.user.id]);
 let site = '';
-let restricted = false;
-const retained = new Set(['queue', 'favorites', 'inboxSince', 'views']);
+let policy: CachePolicy = 'allow';
+export const barrier = 'jiro.cache.barrier';
+let observed: string | null = null;
+let oauth = false;
+export const currentBarrier = () => !oauth || observed === localStorage.getItem(barrier);
+export const canCache = () => policy === 'allow' && currentBarrier();
+export function suspend() { policy = 'unknown'; }
+export function verified(setting: Exclude<CachePolicy, 'unknown'>) {
+	if (setting === 'allow' && localStorage.getItem(barrier)) localStorage.removeItem(barrier);
+	observed = localStorage.getItem(barrier);
+	policy = setting;
+}
+// Favorite folders are only cached following a successful Jira preference read or publish.
+const retained = new Set(['queue', 'inboxSince', 'views']);
 const minimal = (a: Account) => ({ ...a, user: { id: a.user.id, name: '' } });
 export async function use(account: Account) {
 	const target = scope(account);
 	site = target;
-	const policy = account.oauth ? await minimize() : false;
-	restricted = policy !== false;
+	oauth = !!account.oauth;
+	policy = oauth ? 'unknown' : 'allow';
 	const sql = await database();
 	if (!sql) return;
 	// Migrate the original host-only cache once, to its recorded owner.
 	const key = account.site;
 	await sql.transaction(async (tx) => {
-		await tx.exec`UPDATE OR IGNORE kv SET site = ${site} WHERE site = ${key} AND key != 'me'`;
-		await tx.exec`UPDATE OR IGNORE issues SET site = ${site} WHERE site = ${key}`;
-		await tx.exec`UPDATE OR IGNORE lists SET site = ${site} WHERE site = ${key}`;
-		if (policy) {
-			await tx.exec`DELETE FROM issues WHERE site = ${target}`;
-			await tx.exec`DELETE FROM lists WHERE site = ${target}`;
-			await tx.exec`DELETE FROM kv WHERE site = ${target} AND key NOT IN (SELECT value FROM json_each(${JSON.stringify([...retained])}))`;
-			await tx.exec`UPDATE kv SET value = ${JSON.stringify(minimal(account))} WHERE site = ${key} AND key = 'me'
-				AND json_extract(value, '$.sessionId') = ${account.sessionId ?? ''}`;
+		await tx.exec`UPDATE OR IGNORE kv SET site = ${target} WHERE site = ${key} AND key != 'me'`;
+		await tx.exec`UPDATE OR IGNORE issues SET site = ${target} WHERE site = ${key}`;
+		await tx.exec`UPDATE OR IGNORE lists SET site = ${target} WHERE site = ${key}`;
+	});
+}
+
+// The installation policy covers every OAuth namespace, including inactive sites.
+// Revocation by itself only retires this session. Keep user-authored work.
+export async function minimize(account: Account, installation: boolean) {
+	suspend();
+	if (installation && !localStorage.getItem(barrier)) localStorage.setItem(barrier, crypto.randomUUID());
+	observed = localStorage.getItem(barrier);
+	const sql = await database();
+	if (!sql) throw new Error('Could not update cache protection.');
+	await sql.transaction(async (tx) => {
+		if (!installation) {
+			// A late 401 from another tab cannot retire a newer login, even for the same account.
+			const removed = await tx.select`DELETE FROM kv WHERE site = ${account.site} AND key = 'me'
+				AND json_extract(value, '$.oauth') = 1 AND coalesce(json_extract(value, '$.sessionId'), '') = ${account.sessionId ?? ''}
+				RETURNING site`;
+			if (!removed.length) return;
 		}
+		const targets = new Set([scope(account)]);
+		if (installation) {
+			const rows = await tx.select<{ site: string }>`SELECT site FROM kv UNION SELECT site FROM issues UNION SELECT site FROM lists`;
+			for (const { site } of rows) {
+				if (!site.startsWith('[')) continue;
+				const parts = JSON.parse(site);
+				if (parts.length === 3 && parts[2] === 'oauth') targets.add(site);
+			}
+		}
+		const scopes = JSON.stringify([...targets]);
+		await tx.exec`DELETE FROM issues WHERE site IN (SELECT value FROM json_each(${scopes}))`;
+		await tx.exec`DELETE FROM lists WHERE site IN (SELECT value FROM json_each(${scopes}))`;
+		await tx.exec`DELETE FROM kv WHERE site IN (SELECT value FROM json_each(${scopes}))
+			AND key NOT IN (SELECT value FROM json_each(${JSON.stringify([...retained])}))`;
+		if (installation) await tx.exec`UPDATE kv SET value = json_set(value, '$.user', json_object('id', json_extract(value, '$.user.id'), 'name', ''))
+			WHERE key = 'me' AND json_extract(value, '$.oauth') = 1`;
 	});
 }
 
@@ -103,8 +143,8 @@ export async function load<List>() {
 			sql.select<{ data: string }>`SELECT data FROM issues WHERE site = ${site}`,
 			sql.select<{ view: string; data: string }>`SELECT view, data FROM lists WHERE site = ${site}`
 		]);
-		for (const r of kv) if (!restricted || retained.has(r.key)) out.kv[r.key] = JSON.parse(r.value);
-		if (restricted) return out;
+		for (const r of kv) if (canCache() || (policy === 'minimize' && retained.has(r.key)) || r.key === 'queue') out.kv[r.key] = JSON.parse(r.value);
+		if (!canCache()) return out;
 		out.issues = issues.map((r) => JSON.parse(r.data));
 		for (const r of lists) out.lists[r.view] = JSON.parse(r.data);
 	} catch {}
@@ -115,7 +155,10 @@ export async function load<List>() {
 export async function everySite<T>(key: string): Promise<T[]> {
 	const sql = await database();
 	const rows = sql ? await sql.select<{ value: string }>`SELECT value FROM kv WHERE key = ${key}`.catch(() => []) : [];
-	return rows.map((r) => JSON.parse(r.value));
+	return rows.map((r) => {
+		const item = JSON.parse(r.value);
+		return key === 'me' && item.oauth ? minimal(item) : item;
+	});
 }
 // The caller holds the cross-tab queue lock. A failed read must never be treated as an empty queue.
 export async function writeQueue(entries: unknown[]) {
@@ -129,17 +172,30 @@ export async function readQueue<T>(account?: Account): Promise<T[] | undefined> 
 	const [row] = await sql.select<{ value: string }>`SELECT value FROM kv WHERE site = ${account ? scope(account) : site} AND key = 'queue'`;
 	return row ? JSON.parse(row.value) : [];
 }
-export const set = (key: string, value: unknown) => restricted && !retained.has(key) ? Promise.resolve() : run((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`);
-export const putIssues = (issues: Array<{ key: string }>) => restricted ? Promise.resolve() : run((sql) => upsert(sql, issues));
-export const dropIssues = (keys: string[]) => run((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
-export const putList = (view: string, list: unknown) => restricted ? Promise.resolve() : run((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
-/** Issues and lists only: an Issue that gained fields since they were kept. */
-export const clearIssues = () => run((sql) => sql.transaction(async (tx) => (await tx.exec`DELETE FROM issues WHERE site = ${site}`, await tx.exec`DELETE FROM lists WHERE site = ${site}`)));
+// Recheck at dispatch, too: another tab may have invalidated this policy while SQLite opened.
+function cache(fn: (sql: Database) => Promise<unknown>, key?: string) {
+	const allowed = () => canCache() || (key && policy === 'minimize' && retained.has(key));
+	return allowed() ? run((sql) => allowed() ? fn(sql) : Promise.resolve()) : Promise.resolve();
+}
+
+export const set = (key: string, value: unknown) =>
+	cache((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`, key);
+export const putIssues = (issues: Array<{ key: string }>) => cache((sql) => upsert(sql, issues));
+export const dropIssues = (keys: string[]) =>
+	cache((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
+export const putList = (view: string, list: unknown) =>
+	cache((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
+/** Schema migration only, never a substitute for privacy cleanup. */
+export const clearIssues = () => cache((sql) => sql.transaction(async (tx) => {
+	await tx.exec`DELETE FROM issues WHERE site = ${site}`;
+	await tx.exec`DELETE FROM lists WHERE site = ${site}`;
+}));
+
 // When the user changes, keep the old account's unsent work only. Its queue stays in its own scope
 // even if the next user signs out before the original account returns.
 export async function login(next: Account, previous?: Account) {
 	if (previous && (previous.user.id !== next.user.id || previous.oauth !== next.oauth)) await use(previous);
-	const profile = next.oauth && (await minimize()) !== false ? minimal(next) : next;
+	const profile = next.oauth ? minimal(next) : next;
 	const sql = await database();
 	if (!sql) throw new Error('Could not open local storage. Check your browser settings and try again.');
 	await sql.transaction(async (tx) => {

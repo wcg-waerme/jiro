@@ -3,7 +3,7 @@ import { MediaQuery } from 'svelte/reactivity';
 import { atom, computed, type WritableAtom } from 'nanostores';
 import { and, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
-import { kept } from '#lib/shared/helpers/ui.ts';
+import { localChoice } from '#lib/modules/session/model/local-choice.ts';
 import { displayChecks, validDefaults, type Display, type ViewDefaults } from '#lib/shared/jira/view-defaults.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { currentCloud } from './cloud-preference.ts';
@@ -18,14 +18,13 @@ export { PROPS, type Display, type Mode } from '#lib/shared/jira/view-defaults.t
 export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'status', 'assignee'];
 
 /** Whose issues each view shows (account ids, or UNASSIGNED); a view with none here shows its default. Empty: everyone. */
-const localPeople = kept<Record<string, string[]>>('people', {});
+const localPeople = localChoice<Record<string, string[]>>('people', {}, true);
 /** The rest of Filter, per view: `s:<status>`, `c:<status category>`, `t:<type>`, `l:<label>`, `m:<team>`, `y:<priority>`, `j:<project key>`, `r:<reporter's id>`, `v:<reviewer's id>`. */
-const localFacets = kept<Record<string, string[]>>('facets', {});
-// The old browser preferences are defaults until the view has a Cloud layout. Only Server/DC
-// continues to write the legacy format. A saved Jira filter still contains the query alone.
+const localFacets = localChoice<Record<string, string[]>>('facets', {}, true);
+// Only Server/DC writes browser layouts. Never seed Cloud settings from an unknown previous user.
 const legacyGroups = new Set(['cat', 'status', 'assignee', 'type', 'priority', 'sprint', 'none']);
 const legacyOrders = new Set(['jira', 'updated', 'created', 'key', 'priority', 'status', 'assignee', 'type', 'summary']);
-const remembered = kept<Record<string, Display>>('display', {});
+const remembered = localChoice<Record<string, Display>>('display', {});
 const layouts = atom<Record<string, Display>>({});
 type Preferences = ViewDefaults & { people?: string[] };
 type Change = { patch: Preferences; revision: string | null };
@@ -33,7 +32,10 @@ type Change = { patch: Preferences; revision: string | null };
 export const personalLayouts = atom<Record<string, Preferences>>({});
 export const displayDrafts = atom<Record<string, Change>>({});
 me.listen((_, previous) => {
-	if (!currentCloud(previous)) displayDrafts.set({});
+	if (!currentCloud(previous)) {
+		displayDrafts.set({});
+		layouts.set({});
+	}
 });
 
 function merge(current: Preferences, patch: Preferences) {
@@ -77,9 +79,6 @@ function choices(local: typeof localPeople, key: 'people' | 'facets') {
 }
 export const chosenPeople = choices(localPeople, 'people');
 export const chosenFacets = choices(localFacets, 'facets');
-
-/** The list/board choice from when it lived on its own. */
-export const oldModes = kept<Record<string, 'list' | 'board'>>('modes', {}).get();
 
 // Each view has its own preference. Adding more views never rewrites another layout or
 // exhausts a shared list. Only a view ID can appear in the key, never its JQL or title.
@@ -169,9 +168,8 @@ export function setDisplay(view: string, d: Display, beforeShow?: string[]) {
 export function saveLayout(view: string, d: Display, beforeShow?: string[]) {
 	if (me.get()?.kind === 'cloud') {
 		if (!displayId.test(view)) return;
-		const previous: Display = { ...(oldModes[view] && { mode: oldModes[view] }), ...remembered.get()[view] };
 		displaySetting(view).edit((current) => {
-			const next = { ...(Object.keys(current).length ? current : previous), ...d };
+			const next = { ...current, ...d };
 			if (d.show && beforeShow) next.show = mergeSelection(beforeShow, d.show, current.show);
 			if (d.order && !('direction' in d)) delete next.direction;
 			return next;

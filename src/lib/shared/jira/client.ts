@@ -15,8 +15,10 @@ export class JiraError extends Error {
 // a tab shows one site: set once, before the first call
 let host = "";
 let sessionId: string | undefined;
+let check: (() => Promise<boolean>) | undefined;
 /** The site the calls go to. */
-export function useSite(site: string, session?: string) {
+export function useSite(site: string, session?: string, guard?: () => Promise<boolean>) {
+  check = guard;
   host = new URL(site).host;
   sessionId = session;
 }
@@ -38,6 +40,7 @@ export async function api<T = any>(
 ): Promise<T> {
   const release = method === "GET" || (method === "POST" && /^api\/[23]\/search(?:\/jql)?$/.test(path)) ? undefined : holdUpdate();
   try {
+    if (check && !await check()) throw new JiraError("Waiting to verify the current session and cache policy.", 503);
     return await call<T>(method, path, body, options);
   } finally {
     release?.();

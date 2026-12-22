@@ -20,6 +20,7 @@ Object.assign(process.env, {
 });
 delete process.env.JIRO_READONLY;
 delete process.env.JIRO_DEMO;
+delete process.env.JIRO_PRIVACY_REPORTING;
 const { handler } = await import('../build/handler.js');
 const server = createServer(handler).listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -293,6 +294,17 @@ try {
 	const [unlisted] = await (await team(guest)).json();
 	assert.equal(unlisted.symbol, undefined);
 	assert.deepEqual(unlisted.defaults, defaults);
+	// Hidden defaults remain stored. An existing named criterion needs review.
+	process.env.JIRO_PRIVACY_REPORTING = '1';
+	assert.equal((await team(guest)).status, 422);
+	for (const facet of ['m:Example', 'l:Example', 's:Example', 't:Example', 'j:Example', 'y:Example']) {
+		assert.equal((await team(owner, 'PUT', { ...layout, revision: unlisted.revision,
+			defaults: { facets: [facet] } })).status, 422);
+	}
+	const safe = { mode: 'board', facets: ['s:123', 'c:Done'] };
+	assert.equal((await team(owner, 'PUT', { ...layout, revision: unlisted.revision, defaults: safe })).status, 200);
+	assert.deepEqual((await (await team(guest)).json())[0].defaults, safe);
+	delete process.env.JIRO_PRIVACY_REPORTING;
 	revoked = true;
 	assert.deepEqual(await (await team(guest)).json(), []);
 	revoked = false;

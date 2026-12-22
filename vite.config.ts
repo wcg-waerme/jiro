@@ -23,7 +23,7 @@ export default defineConfig({
 		// pre-bundling breaks the URL of SQLite's WebAssembly file
 		exclude: ['@sqlite.org/sqlite-wasm'],
 		// found at start, not on the first page that imports them: found later, they reload the page mid-test (504)
-		include: ['@nanostores/sql', '@nanostores/sql/wasm']
+		include: ['@nanostores/sql', '@nanostores/sql/wasm', '@nanostores/sql/wasm-worker']
 	},
 	// db-worker.ts imports SQLite as a module
 	worker: { format: 'es' }
