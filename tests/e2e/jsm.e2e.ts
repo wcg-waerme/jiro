@@ -257,6 +257,37 @@ test('files stay with their audience, wait for send and use only temporary JSM u
 	expect(jira.writes).toEqual([]);
 });
 
+test('customer replies paste editable Jira content instead of the clipboard preview and still accept images', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	await start();
+	await page.getByRole('button', { name: 'Reply to customer' }).click();
+	const editor = page.getByRole('textbox', { name: 'Customer reply' });
+	const paste = (format: 'adf' | 'html' | 'image') => editor.evaluate((el, format) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.items.add(new File(['png'], 'image.png', { type: 'image/png' }));
+		if (format === 'html') clipboardData.setData('text/html', '<p><strong>Ready</strong></p>');
+		if (format === 'adf') {
+			clipboardData.setData('application/vnd.atlaskit.adf+json', JSON.stringify({
+				type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ready', marks: [{ type: 'strong' }] }] }]
+			}));
+			clipboardData.setData('text/plain', 'fallback');
+		}
+		el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	}, format);
+	const image = page.getByRole('button', { name: 'Remove image.png' });
+	for (const format of ['adf', 'html'] as const) {
+		await paste(format);
+		await expect(image).toHaveCount(0);
+		await expect(editor.locator('strong')).toHaveText('Ready');
+		await editor.fill('');
+	}
+	await paste('image');
+	await expect(image).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Send reply' })).toBeEnabled();
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
 test('a formatted reply with files cannot send until the conflict is resolved', async ({ page }) => {
 	const { api, jira, start } = await serviceDesk(page);
 	const deliveries: unknown[] = [];

@@ -3,6 +3,7 @@
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import X from '@lucide/svelte/icons/x';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
+	import { clipboardFiles } from '#lib/shared/components/editor/clipboard.ts';
 	import { toAdf, type Pm } from '#lib/shared/jira/adf.ts';
 	import LockKeyhole from '@lucide/svelte/icons/lock-keyhole';
 	import Mail from '@lucide/svelte/icons/mail';
@@ -174,7 +175,7 @@
 	}
 </script>
 
-<form onpastecapture={(e) => stage(e.clipboardData?.files ?? null, e)}
+<form onpastecapture={(e) => stage(clipboardFiles(e.clipboardData), e)}
 	ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
 	ondropcapture={(e) => stage(e.dataTransfer?.files ?? null, e)}
 	bind:this={form} class:order-last={!newest} aria-busy={sending}
