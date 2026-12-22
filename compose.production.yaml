@@ -8,6 +8,7 @@ services:
       ORIGIN: ${ORIGIN:?set public origin}
       JIRO_HOSTS: ${JIRO_HOSTS:?set allowed Jira host}
       JIRO_SECRET: ${JIRO_SECRET:?set stable cookie secret}
+      JIRO_REPORT_ALERT_URL: ${JIRO_REPORT_ALERT_URL:-}
       BODY_SIZE_LIMIT: 25M
     networks:
       gateway:

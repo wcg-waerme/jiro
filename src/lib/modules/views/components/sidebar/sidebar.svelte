@@ -140,7 +140,12 @@
 	let saving = $state(false);
 	let workspaceButton = $state<HTMLButtonElement>();
 	let settings = $state(false);
+	let settingsSpace = $state('');
 	function openSettings() {
+		showSettings('');
+	}
+	function showSettings(id: string) {
+		settingsSpace = id;
 		document.getElementById('workspace')?.hidePopover();
 		settings = true;
 	}
@@ -269,6 +274,8 @@
 			if ($me?.kind === 'cloud' && /^f-\d+$/.test(view.id))
 				items.push({ label: 'Share…', Icon: viewIcons.People,
 					run: () => sharing = { view, anchor } });
+			if ($me?.kind === 'cloud' && view.id.startsWith('p-'))
+				items.push({ label: 'Space settings…', Icon: Settings, run: () => showSettings(view.id) });
 			if (view.board) {
 				const off = hidden.includes(view.id);
 				items.push({ label: off ? 'Show board' : 'Hide board', Icon: off ? Eye : EyeOff, run: () => toggleBoard(view.id) });
@@ -334,7 +341,7 @@
 	{@const target = { name: v.name, view: v, group }}
 	{@const active = selected === v.id && visiblePin(v.id) === (group !== undefined)}
 	{@const builtin = BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
-	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || v.id.startsWith('f-') || !!v.board)}
+	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || ($me?.kind === 'cloud' && v.id.startsWith('p-')) || v.id.startsWith('f-') || !!v.board)}
 	{@const issue = v.id.startsWith('i-')}
 	{@const shared = sharedIcon($viewScopes[v.id], $teamViews[v.id]?.symbol)}
 	{@const Icon = shared ?? ICONS[v.id] ?? (issue ? Ticket : v.id.startsWith('b-') ? Kanban : v.release ? Rocket : PanelsTopLeft)}
@@ -488,7 +495,7 @@
 </nav>
 
 {#if settings && workspaceButton}
-	<PersonalSettings owner={workspaceButton} onclose={() => (settings = false)} />
+	<PersonalSettings initialSpace={settingsSpace} owner={workspaceButton} onclose={() => (settings = false)} />
 {/if}
 
 {#if menu}

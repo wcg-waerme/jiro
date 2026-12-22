@@ -1,10 +1,12 @@
 import type { Cookies } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_SECRET } from '$app/env/private';
-import { listed } from './guard.ts';
+import { listed, reach } from './guard.ts';
 import { seal, unseal } from './seal.ts';
+import { forget, installation } from './oauth.ts';
+import { binding, requiresOAuth } from './upgrades.ts';
 
 /** Where Jira is and how to sign in to it: Cloud takes an email and an API token, Server/DC a personal access token. */
-export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string; oauth?: true };
+export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string; oauth?: true; account?: string };
 
 // httpOnly, same site, and sealed with JIRO_SECRET when it is set (seal.ts). A cookie holds 4 KB: about eight sites.
 const COOKIE = 'jiro';
@@ -24,37 +26,83 @@ export async function all(cookies: Cookies): Promise<Session[]> {
 	try {
 		const raw = cookies.get(COOKIE) ?? '';
 		const s = JSON.parse(await unseal(raw, JIRO_SECRET) || '[]');
-		// the cookie of one site, before there were several
-		return (Array.isArray(s) ? s : [s]).filter((x) => reachable(x?.site) && (!x.oauth || raw.startsWith('v1.')));
+		const sealed = raw.startsWith('v1.');
+		// Old plaintext cookies are never a source of verified identity, even after a later cookie rewrite.
+		return (Array.isArray(s) ? s : [s]).filter((x) => reachable(x?.site) && (!x.oauth || sealed))
+			.map((x) => sealed ? x : { ...x, account: undefined });
 	} catch {
 		return [];
 	}
 }
+
+/** An older device can still upgrade its own connection after another device has switched. */
+export const current = async (cookies: Cookies, site: string) => (await all(cookies)).find((s) => s.site === site);
 
 /**
  * The session of the site on `host`, as the proxy's URLs name it.
  * ponytail: by host, so two Server/DC sites under paths of one host (https://h/a, https://h/b) are one; key by the path
  * too if anyone has that
  */
-export const read = async (cookies: Cookies, host: string) => (await all(cookies)).find((s) => new URL(s.site).host === host) ?? null;
-
-const write = async (cookies: Cookies, list: Session[]) =>
-	list.length
-		? cookies.set(COOKIE, await seal(JSON.stringify(list), JIRO_SECRET), { path: '/', httpOnly: true, sameSite: 'strict', maxAge: 60 * 60 * 24 * 365 })
-		: cookies.delete(COOKIE, { path: '/' });
-
-/** Adds the site, or replaces its credentials. */
-async function replace(cookies: Cookies, site: string, next?: Session) {
-	const old = await all(cookies);
-	const keep = old.filter((x) => x.site !== site);
-	await write(cookies, next ? [...keep, next] : keep);
-	for (const x of old) if (!keep.includes(x) && x.oauth) (await import('./oauth.ts')).forget(x);
+export async function read(cookies: Cookies, host: string) {
+	const session = (await all(cookies)).find((s) => new URL(s.site).host === host);
+	if (!session) return null;
+	const target = installation();
+	if (target && host === new URL(target.site).host && !session.oauth) {
+		if (session.site !== target.site || session.kind !== 'cloud') return null;
+		const account = await tokenAccount(session);
+		if (!account || requiresOAuth(target.dir, session.site, account)) return null;
+	}
+	return session;
 }
 
-export const save = (cookies: Cookies, s: Session) => replace(cookies, s.site, s);
-export const drop = (cookies: Cookies, site: string) => replace(cookies, site);
+/** Stage the complete cookie first. Only the returned function changes the session. */
+export async function prepare(cookies: Cookies, site: string, next?: Session) {
+	const old = await all(cookies);
+	const keep = old.filter((x) => x.site !== site);
+	const list = next ? [...keep, next] : keep;
+	const value = list.length ? await seal(JSON.stringify(list), JIRO_SECRET) : '';
+	if (encodeURIComponent(value).length > 4000) throw new Error('Too many sites');
+	return () => {
+		if (value) cookies.set(COOKIE, value, { path: '/', httpOnly: true, sameSite: 'strict', maxAge: 60 * 60 * 24 * 365 });
+		else cookies.delete(COOKIE, { path: '/' });
+		for (const x of old) if (!keep.includes(x) && x.oauth) forget(x);
+	};
+}
+
+export const drop = async (cookies: Cookies, site: string) => (await prepare(cookies, site))();
 
 const base64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
 
 export const authorization = (s: Session) =>
 	s.kind === 'cloud' ? `Basic ${base64(`${s.email}:${s.token}`)}` : `Bearer ${s.token}`;
+
+// Cookies from before Jiro recorded the account id need one verification with Jira.
+// A token always belongs to the same account. Keep only a bounded set of fingerprints.
+const verified = new Map<string, Promise<string | null>>();
+export async function tokenAccount(s: Session) {
+	if (s.account) return s.account;
+	const id = binding(s)!;
+	const existing = verified.get(id);
+	if (existing) return existing;
+	const verify = async () => {
+		const { res } = await reach(s.site + '/rest/api/2/myself', {
+			redirect: 'manual', signal: AbortSignal.timeout(10_000),
+			headers: { Authorization: authorization(s), Accept: 'application/json' }
+		}, new URL(s.site).host);
+		if (res.status === 401 || res.status === 403) return null;
+		if (!res.ok) throw new Error('Could not verify Jira account');
+		const user = await res.json();
+		return typeof user.accountId === 'string' && user.active !== false ? user.accountId as string : null;
+	};
+	const pending = verify();
+	if (verified.size >= 256) verified.delete(verified.keys().next().value!);
+	verified.set(id, pending);
+	try {
+		const account = await pending;
+		if (!account) verified.delete(id);
+		return account;
+	} catch (error) {
+		verified.delete(id);
+		throw error;
+	}
+}

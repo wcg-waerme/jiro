@@ -4,23 +4,24 @@ import type { DatabaseSync } from 'node:sqlite';
 import { JIRO_HOSTS, JIRO_SECRET } from '$app/env/private';
 import { listed } from './guard.ts';
 import { seal, unseal } from './seal.ts';
+import { CALLBACK, CLOUD_SITE, SCOPES } from '#lib/shared/jira/oauth.ts';
 import type { Session } from './session.ts';
+import { binding, requiresOAuth, upgrade } from './upgrades.ts';
 
-const SCOPES = [
-	'offline_access', 'read:jira-user', 'read:jira-work', 'write:jira-work',
-	'read:user-configuration:jira', 'write:user-configuration:jira', 'delete:user-configuration:jira',
-	'read:servicedesk-request', 'write:servicedesk-request',
-	'read:project:jira', 'read:issue-details:jira', 'read:board-scope:jira-software', 'read:board-scope.admin:jira-software',
-	'write:board-scope:jira-software', 'read:sprint:jira-software', 'write:sprint:jira-software', 'write:issue:jira-software'
-].join(' ');
+// A temporary client configuration error must not reopen an upgraded account to token sign-in.
+export function installation() {
+	const { JIRO_OAUTH_SITE: site, JIRO_DATA_DIR: dir } = env;
+	if (!dir || !isAbsolute(dir) || !site || !CLOUD_SITE.test(site) || !JIRO_HOSTS || !listed(new URL(site).host, JIRO_HOSTS)) return null;
+	return { site, dir };
+}
 
 /** Explicitly opt into one site. Neither the redirect URI nor the site comes from request headers. */
 export function config() {
-	const { ORIGIN: origin, JIRO_OAUTH_SITE: site, JIRO_OAUTH_CLIENT_ID: id, JIRO_OAUTH_CLIENT_SECRET: secret, JIRO_DATA_DIR: dir } = env;
-	if (!origin || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin) || !id || !secret || !dir || !isAbsolute(dir) ||
-		!JIRO_SECRET || JIRO_SECRET.length < 32 || !JIRO_HOSTS || !site || !/^https:\/\/[a-z0-9-]+\.atlassian\.net$/.test(site) ||
-		!listed(new URL(site).host, JIRO_HOSTS)) return null;
-	return { origin, site, id, secret, dir, redirect: origin + '/api/oauth/callback', key: JIRO_SECRET };
+	const { ORIGIN: origin, JIRO_OAUTH_CLIENT_ID: id, JIRO_OAUTH_CLIENT_SECRET: secret } = env;
+	const target = installation();
+	if (!target || !origin || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin) || !id || !secret || !JIRO_SECRET || JIRO_SECRET.length < 32)
+		return null;
+	return { ...target, origin, id, secret, redirect: origin + CALLBACK, key: JIRO_SECRET };
 }
 type Config = NonNullable<ReturnType<typeof config>>;
 
@@ -40,9 +41,9 @@ const gateway = (cloud: string) => 'https://api.atlassian.com/ex/jira/' + cloud;
 const auth = 'https://auth.atlassian.com';
 const flowTTL = 600_000;
 
-export async function begin(c: Config) {
+export async function begin(c: Config, current?: Session, account?: string, reconnect = false) {
 	const state = crypto.randomUUID();
-	const challenge = await seal(JSON.stringify({ state, site: c.site, until: Date.now() + flowTTL }), c.key);
+	const challenge = await seal(JSON.stringify({ state, site: c.site, previous: binding(current), account, reconnect, until: Date.now() + flowTTL }), c.key);
 	const query = new URLSearchParams({
 		audience: 'api.atlassian.com', client_id: c.id, scope: SCOPES, redirect_uri: c.redirect,
 		state, response_type: 'code', prompt: 'consent'
@@ -80,29 +81,38 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 	const cloud = sites.find((item: { url: string; scopes: string[] }) => item.url === c.site && item.scopes?.includes('read:jira-work'))?.id;
 	if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(cloud)) return null;
 	const me = await get(gateway(cloud) + '/rest/api/3/myself', tokens.access);
-	if (!me.accountId || !me.displayName || me.active === false) return null;
+	if (!me.accountId || !me.displayName || me.active === false || (flow.account && me.accountId !== flow.account)) return null;
+	// A revoked legacy token no longer proves its owner's identity. Only reconnect an
+	// independently verified OAuth account whose switch was already recorded elsewhere.
+	if (flow.reconnect && !requiresOAuth(c.dir, c.site, me.accountId)) return null;
 	const user = { id: me.accountId, name: me.displayName, avatar: me.avatarUrls?.['48x48'] };
 	const grant: Grant = { ...tokens, site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
 	const pending = crypto.randomUUID();
 	const db = grants(c);
 	db.prepare('DELETE FROM grants WHERE expires <= ?').run(Date.now());
-	const data = await seal(JSON.stringify({ grant, user }), c.key);
+	const data = await seal(JSON.stringify({ grant, user, previous: flow.previous, account: flow.account }), c.key);
 	db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(pending, Date.now() + flowTTL, data);
-	return pending;
+	return { pending, upgrading: !!flow.account };
 }
 
 // Finish on a same-origin POST. The existing Strict multi-site cookie isn't available on Atlassian's redirect.
-export async function finish(c: Config, pending: string) {
+export async function finish(c: Config, pending: string, current?: Session, account?: string) {
 	const db = grants(c);
 	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data').get(pending, Date.now());
 	if (!row) return null;
-	const { grant, user } = JSON.parse(await unseal(String(row.data), c.key) || '{}');
-	if (!grant || grant.site !== c.site) return null;
+	const { grant, user, previous, account: expected } = JSON.parse(await unseal(String(row.data), c.key) || '{}');
+	if (!grant || grant.site !== c.site || previous !== binding(current) || expected !== account ||
+		(expected && (!current || current.oauth || expected !== grant.account))) return null;
 	const token = crypto.randomUUID();
 	const session: Session = { site: c.site, kind: 'cloud', oauth: true, sessionId: grant.session, token };
 	const data = await seal(JSON.stringify(grant), c.key);
-	db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, Date.now() + 30 * 86_400_000, data);
-	return { session, user };
+	// Prepare the replacement cookie before committing the one-way switch. A failed
+	// grant or marker write leaves the old session usable and sends no new cookie.
+	function commit() {
+		db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, Date.now() + 30 * 86_400_000, data);
+		if (expected) upgrade(c.dir, c.site, expected);
+	}
+	return { session, user, commit };
 }
 
 export function forget(s: Session) {

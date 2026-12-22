@@ -1,0 +1,129 @@
+<script lang="ts">
+	import { getAbortSignal } from 'svelte';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import UserRound from '@lucide/svelte/icons/user-round';
+	import Users from '@lucide/svelte/icons/users';
+	import Undo2 from '@lucide/svelte/icons/undo-2';
+	import { me } from '#lib/modules/session/model/index.ts';
+	import { discardDisplay, displayDrafts, loadSharing, saveForEveryone, saveForMe, sharedChanges, teamError, type Access } from '#lib/modules/views/model/index.ts';
+	import { GROUPS, ORDERS } from '#lib/shared/jira/view-defaults.ts';
+	import { sharingScope } from '#lib/shared/jira/team-view.ts';
+	import { Popover } from '#lib/shared/components/popover/index.ts';
+
+	let { view }: { view: string } = $props();
+	let menu = $state.raw<{ view: string; owner: Element; anchor: DOMRect }>();
+	let popover = $state<{ close: () => void }>();
+	let access = $state.raw<Access>();
+	let error = $state('');
+	let confirming = $state(false);
+	let saving = $state(false);
+	const change = $derived($displayDrafts[view]);
+	const patch = $derived(change && sharedChanges(change));
+	const allowed = $derived(access && $me?.user.id && access.owner?.accountId === $me.user.id && sharingScope(access) === 'Shared');
+
+	$effect(() => {
+		const account = $me;
+		const id = menu?.view;
+		access = undefined;
+		error = '';
+		confirming = false;
+		if (id && (id !== view || !change)) return close();
+		if (!id || !account?.oauth || !patch) return;
+		const signal = getAbortSignal();
+		loadSharing(account, id).then(
+			(f) => { if (!signal.aborted) access = f; },
+			() => { if (!signal.aborted) error = 'Could not verify access in Jira. Reopen this menu to try again.'; }
+		);
+	});
+
+	function close() {
+		menu = undefined;
+	}
+	function keydown(event: KeyboardEvent) {
+		if (!menu || event.key !== 'Escape' || event.defaultPrevented) return;
+		event.preventDefault();
+		popover?.close();
+	}
+
+	async function publish() {
+		if (!access || !allowed || saving || !change || menu?.view !== view) return;
+		saving = true;
+		try {
+			await saveForEveryone(view, change, access);
+			close();
+		} catch (e) {
+			error = (e as Error).message;
+			confirming = false;
+		} finally {
+			saving = false;
+		}
+	}
+</script>
+
+<svelte:document onkeydown={keydown} />
+
+{#if change}
+	<div class="inline-flex shrink-0 items-center rounded-md bg-accent text-on-accent">
+		<button class="grid min-h-control min-w-control place-items-center rounded-l-md px-2 text-small font-medium hover:opacity-90"
+			aria-label="Save for me" title="Temporary changes · Save for me" disabled={saving} onclick={() => { close(); saveForMe(view); }}>
+			<UserRound class="size-icon md:hidden" /><span class="max-md:sr-only">Save for me</span>
+		</button>
+		<button class="grid size-control place-items-center rounded-r-md border-l border-current/30 hover:opacity-90"
+			aria-label="More save options" title="More save options" aria-haspopup="dialog" aria-expanded={!!menu} disabled={saving}
+			onclick={(e) => menu = menu ? undefined : { view, owner: e.currentTarget, anchor: e.currentTarget.getBoundingClientRect() }}>
+			<ChevronDown class="size-icon-sm" />
+		</button>
+	</div>
+	{#if menu?.view === view}
+		<Popover bind:this={popover} anchor={menu.anchor} owner={menu.owner} label="Save view settings" class="w-80" onclose={close}>
+			<div class="flex flex-col gap-2 p-3 text-small">
+				{#if confirming && patch}
+					<h3 class="font-medium wrap-anywhere">Change defaults for {access?.name}?</h3>
+					<p class="text-text-muted">Everyone with access will use these defaults in Jiro unless they saved their own. Personal choices, the Jira query and permissions stay unchanged.</p>
+					<div class="max-h-32 overflow-y-auto wrap-anywhere">
+						{#if patch.mode}<p>Layout · <span class="capitalize">{patch.mode}</span></p>{/if}
+						{#if patch.group}<p>Grouping · {GROUPS[patch.group]}</p>{/if}
+						{#if patch.subgroup}<p>Subgroup · {GROUPS[patch.subgroup]}</p>{/if}
+						{#if patch.boardSubgroup}<p>Board subgroup · {GROUPS[patch.boardSubgroup]}</p>{/if}
+						{#if patch.order}<p>Ordering · {ORDERS[patch.order]}</p>{/if}
+						{#if patch.direction}<p>Direction · {patch.direction === 'asc' ? 'Ascending' : 'Descending'}</p>{/if}
+						{#if patch.show}<p>Properties · {patch.show.join(', ') || 'None'}</p>{/if}
+						{#if patch.mrs !== undefined}<p>Merge requests · {patch.mrs ? 'On' : 'Off'}</p>{/if}
+						{#if patch.hierarchy !== undefined}<p>Hierarchy · {patch.hierarchy ? 'On' : 'Off'}</p>{/if}
+						{#if patch.outside !== undefined}<p>Parents outside the view · {patch.outside ? 'On' : 'Off'}</p>{/if}
+						{#if patch.facets}<p>{patch.facets.length ? 'Filters · ' + patch.facets.map((f) => f.slice(2)).join(', ') : 'Clear shared filters'}</p>{/if}
+					</div>
+					<div class="flex items-center justify-between gap-2">
+						<button class="min-h-control px-2 text-text-muted" disabled={saving} onclick={() => confirming = false}>Cancel</button>
+						<button class="min-h-control rounded-md bg-accent px-3 text-on-accent" disabled={saving || !allowed} onclick={publish}>
+							{saving ? 'Saving…' : 'Save shared defaults'}
+						</button>
+					</div>
+				{:else}
+					<h3 class="font-medium">Temporary changes</h3>
+					<p class="text-text-muted">Your layout and quick filters reset when you leave this view.</p>
+					{#if error}
+						<p role="alert" class="text-danger">{error}</p>
+					{:else if !$me?.oauth}
+						<p class="text-text-muted">Shared defaults need Atlassian sign-in.</p>
+					{:else if !patch}
+						<p class="text-text-muted">People filters and large selections can only be saved for you.</p>
+					{:else if $teamError}
+						<p role="alert" class="text-danger">{$teamError}</p>
+					{:else if !access}
+						<p class="text-text-muted">Checking Jira access…</p>
+					{:else if allowed}
+						<button class="flex min-h-control items-center gap-2 rounded-md px-1 text-left hover:bg-hover" onclick={() => confirming = true}>
+							<Users class="size-icon-sm shrink-0" />Save for everyone with access
+						</button>
+					{:else}
+						<p class="text-text-muted">Only the owner can set defaults for a view shared with specific people, groups or spaces.</p>
+					{/if}
+					<button class="flex min-h-control items-center gap-2 rounded-md px-1 text-left text-text-muted hover:bg-hover" onclick={() => { close(); discardDisplay(view); }}>
+						<Undo2 class="size-icon-sm" />Discard changes
+					</button>
+				{/if}
+			</div>
+		</Popover>
+	{/if}
+{/if}

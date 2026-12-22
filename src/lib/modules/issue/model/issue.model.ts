@@ -82,6 +82,8 @@ export async function mediaIdOf(id: string): Promise<string | undefined> {
 }
 
 const opening = new Map<string, Promise<void>>();
+// A newer permission check takes precedence over detail requests still in flight.
+export function invalidateIssueRead(key: string) { opening.delete(key); }
 me.listen((_, previous) => { if (previous && !sameSession(previous)) opening.clear(); });
 
 /**

@@ -105,3 +105,6 @@ export function dropBefore(e: DragEvent, box: Element, skip?: string): string | 
 	}
 	return null;
 }
+
+// a date field's value is a day; a datetime's has a time too
+export const when = (at: string) => (at.length <= 10 ? new Date(`${at}T00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : day(at));

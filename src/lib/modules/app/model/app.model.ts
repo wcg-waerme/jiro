@@ -1,4 +1,5 @@
 // The app as a whole: starting from the cache, and signing in and out, which touch every model's state.
+import { watchUpgrade } from './upgrade.model.ts';
 import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { useSite, type Me, type View } from '#lib/shared/jira/api.ts';
@@ -32,9 +33,16 @@ export async function load() {
 	if (shown) {
 		await db.use(shown);
 		useSite(shown.site, shown.sessionId);
-		window.addEventListener('storage', (event) => {
-			if (event.key === loginKey(shown.site)) me.set(null);
-		});
+		watchUpgrade(shown);
+		const key = loginKey(shown.site);
+		const marker = localStorage.getItem(key);
+		const retire = () => {
+			if (marker === localStorage.getItem(key)) return;
+			me.set(null);
+			location.replace('/login');
+		};
+		window.addEventListener('storage', (event) => { if (event.key === key) retire(); });
+		window.addEventListener('pageshow', retire);
 	}
 	const { kv, issues: kept, lists: l } = await db.load<List>();
 	const current = kv.schema === SCHEMA;
@@ -97,7 +105,7 @@ function show(site: string, page = '/') {
 const loginKey = (site: string) => `jiro.session.${site}`;
 export async function signIn(m: Me) {
 	const previous = (await db.everySite<Me>('me')).find((a) => a.site === m.site);
-	if (previous && previous.user.id !== m.user.id) await globalThis.caches?.delete('jiro-files');
+	if (previous ? previous.user.id !== m.user.id || previous.oauth !== m.oauth : m.oauth) await forgetPictures(m.site);
 	await db.login(m, previous);
 	localStorage.setItem(loginKey(m.site), crypto.randomUUID());
 	show(m.site);
@@ -122,9 +130,17 @@ export async function signOut() {
 	if (me.get() === active) requestFiles.set({});
 	await db.clear(active);
 	localStorage.setItem(loginKey(site), crypto.randomUUID());
-	// ponytail: the pictures the service worker keeps go for every site; per site, by the proxy's /api/jira/<host>/, if
-	// refetching the others' ever matters
-	await globalThis.caches?.delete('jiro-files');
+	await forgetPictures(site);
 	const next = accounts.get().find((a) => a.site !== site);
 	show(next?.site ?? '', next ? '/' : '/login');
+}
+
+// Only this site's protected media changes with the session. Other sites remain usable offline.
+async function forgetPictures(site: string) {
+	const host = new URL(site).host;
+	navigator.serviceWorker?.controller?.postMessage({ type: 'JIRO_FORGET_SITE', host });
+	const cache = await globalThis.caches?.open('jiro-files');
+	if (!cache) return;
+	const prefix = location.origin + '/api/jira/' + host + '/';
+	await Promise.all((await cache.keys()).filter((r) => r.url.startsWith(prefix)).map((r) => cache.delete(r)));
 }

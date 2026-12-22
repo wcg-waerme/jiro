@@ -16,8 +16,11 @@ self.addEventListener('install', (e) =>
 	e.waitUntil(caches.open(CACHE).then((c) => Promise.all([c.addAll(ASSETS), c.add(new Request('/', { cache: 'reload' })).catch(() => {})])))
 );
 
+// A fetch started before sign-out or a scope change must not revive the discarded entry.
+const retired = new Map<string, number>();
 // Only a user who chose Reload asks a waiting worker to activate. Other tabs keep running.
 self.addEventListener('message', (e) => {
+	if (e.data?.type === 'JIRO_FORGET_SITE') retired.set(e.data.host, (retired.get(e.data.host) ?? 0) + 1);
 	if (e.data?.type === 'JIRO_ACTIVATE') e.waitUntil(self.skipWaiting());
 });
 
@@ -48,6 +51,8 @@ async function prune(cache: Cache) {
 async function picture(req: Request) {
 	const url = new URL(req.url);
 	const own = url.origin === location.origin;
+	const host = own ? url.pathname.match(/^\/api\/jira\/([^/]+)\//)?.[1] : undefined;
+	const generation = host && retired.get(host);
 	const attachment = own && /^\/api\/jira\/[^/]+\/api\/3\/attachment\/(content|thumbnail)\//.test(url.pathname);
 	// A viewer retry bypasses both caches. A good replacement belongs under the original key.
 	const retry = attachment && url.searchParams.has('jiro-retry');
@@ -61,7 +66,7 @@ async function picture(req: Request) {
 		? await fetch(req, retry || hit ? { cache: 'reload' } : {})
 		: await fetch(new Request(req.url, { mode: 'cors', credentials: 'omit' })).catch(() => fetch(req));
 	// Older workers also cached HTML login pages and JSON errors returned with status 200.
-	if (cache && pictureBytes(res)) void cache.put(url.href, res.clone()).then(() => ++puts % PRUNE || prune(cache)).catch(() => {});
+	if (cache && pictureBytes(res) && (!host || generation === retired.get(host))) void cache.put(url.href, res.clone()).then(() => ++puts % PRUNE || prune(cache)).catch(() => {});
 	return res;
 }
 
