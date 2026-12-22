@@ -18,9 +18,10 @@ async function start(page: Page, preferences = new Map<string, string>()) {
 	await page.clock.setFixedTime(new Date('2026-12-05T12:00:00Z'));
 	const jira = await fakeJira(page);
 	jira.settings = preferences;
+	// Explicitly private Cloud filters keep syncing personal changes immediately.
 	jira.filters = [
 		{ id: '7', name: 'Zulu', jql: 'project = DEMO' }, { id: '8', name: 'Alpha', jql: 'project = DEMO' }
-	];
+	].map((f) => ({ ...f, sharePermissions: [], editPermissions: [] }));
 	jira.favoriteFilters = new Set(['7', '8']);
 	jira.favoritePreferences.set(site, '[["","*","f-7","f-8"]]');
 	await signIn(page);

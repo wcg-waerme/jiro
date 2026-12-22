@@ -178,7 +178,12 @@ test('a direct Cloud view with no access expansion still needs an explicit perso
 	await page.goto('/f-81');
 	await expect(heading(page)).toBeVisible();
 	await changeGroup(page);
+	await chooseStatus(page);
 	expect(jira.settings.has(key)).toBe(false);
 	await button(page, 'Save for me').click();
-	await expect.poll(() => jira.settings.get(key)).toContain('reporter');
+	await expect.poll(() => jira.settings.get(key)).toBe(JSON.stringify({ group: 'reporter', facets: ['s:In Development'] }));
+	await expect(button(page, 'Remove In Development filter')).toBeVisible();
+	await page.reload();
+	await expect(heading(page)).toBeVisible();
+	await expect(button(page, 'Remove In Development filter')).toBeVisible();
 });

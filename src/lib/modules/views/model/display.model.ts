@@ -62,13 +62,16 @@ export const displays = computed([remembered, layouts, me, effective], (previous
 	return merged;
 });
 
+const savedFilter = /^f-\d+$/;
+
 function choices(local: typeof localPeople, key: 'people' | 'facets') {
-	return computed([local, effective, sharedFilters, displayDrafts], (saved, cloud, shared, drafts) => {
+	return computed([local, effective, me], (saved, cloud, account) => {
+		if (account?.kind !== 'cloud') return saved;
+		// Filter IDs repeat across sites. Read only this account's choices, even before
+		// Jira identifies the audience or when a previously shared filter becomes private.
 		const result = { ...saved };
-		for (const view of new Set([...shared, ...Object.keys(drafts)])) {
-			// A browser's old choices may have been made on another account or site.
-			result[view] = cloud[view]?.[key] ?? [];
-		}
+		for (const id of Object.keys(saved)) if (savedFilter.test(id)) delete result[id];
+		for (const [view, layout] of Object.entries(cloud)) if (savedFilter.test(view)) result[view] = layout[key] ?? [];
 		return result;
 	});
 }
@@ -106,7 +109,7 @@ export function loadDisplay(view: string) {
 const save = <T>(store: WritableAtom<Record<string, T>>, view: string, value: T) => store.set({ ...store.get(), [view]: value });
 
 function temporary(view: string, patch: Preferences) {
-	if (me.get()?.kind !== 'cloud' || !/^f-\d+$/.test(view)) return false;
+	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view)) return false;
 	const current = displayDrafts.get()[view];
 	// A cached or deep-linked filter can arrive before Jira reports its audience.
 	if (!current && viewScopes.get()[view] === 'Private' && !sharedFilters.get().has(view)) return false;
@@ -150,12 +153,14 @@ export async function saveForEveryone(view: string, change: Change, access: Acce
 	if (displayDrafts.get()[view] === change) discardDisplay(view);
 }
 
-export function choose(view: string, ids: string[]) {
-	if (!temporary(view, { people: ids })) save(localPeople, view, ids);
+function setChoice(view: string, key: 'people' | 'facets', values: string[]) {
+	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view))
+		return save(key === 'people' ? localPeople : localFacets, view, values);
+	const patch = { [key]: values };
+	if (!temporary(view, patch)) displaySetting(view).edit((current) => merge(current, patch));
 }
-export function setFacets(view: string, facets: string[]) {
-	if (!temporary(view, { facets })) save(localFacets, view, facets);
-}
+export const choose = (view: string, ids: string[]) => setChoice(view, 'people', ids);
+export const setFacets = (view: string, facets: string[]) => setChoice(view, 'facets', facets);
 
 export function setDisplay(view: string, d: Display, beforeShow?: string[]) {
 	if (!temporary(view, d)) saveLayout(view, d, beforeShow);

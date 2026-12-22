@@ -366,7 +366,7 @@ export async function fakeJira(page: Page) {
 			const f = jira.filters.find((entry) => entry.id === path.split('/').pop());
 			if (f) return json(route, { sharePermissions: [], editPermissions: [], ...f });
 		}
-		if (path === 'api/2/filter/my') return json(route, jira.filters.map((f) => ({ sharePermissions: [], editPermissions: [], ...f, favourite: jira.favoriteFilters.has(f.id) })));
+		if (path === 'api/2/filter/my') return json(route, jira.filters.map((f) => ({ ...f, favourite: jira.favoriteFilters.has(f.id) })));
 		if (path === 'api/2/filter/favourite') return json(route, jira.filters.filter((f) => jira.favoriteFilters.has(f.id)));
 		if (path === 'agile/1.0/board') return json(route, { values: jira.scrum ? [{ id: 7, name: 'DEMO board', type: 'scrum' }] : [] });
 		if (path === 'agile/1.0/board/7/configuration')
