@@ -20,11 +20,12 @@
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
+	import { UserPicker, LabelPicker } from '#lib/modules/issue/components/field-pickers/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
 	import { clipboardFiles } from '#lib/shared/components/editor/clipboard.ts';
 	import { change, type Opt } from '#lib/shared/jira/fields.ts';
-	import { attach, create, createFields, findPeople, issues, issueTypes, people, projectKind, sameSession, searchPeople, seen, type ScreenField } from '#lib/modules/issue/model/index.ts';
+	import { attach, create, createFields, findPeople, linkedIssue, issues, issueTypes, projectKind, sameSession, seen, type ScreenField } from '#lib/modules/issue/model/index.ts';
 	import { FieldForm } from '#lib/modules/issue/components/field-form/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { catalog, loadCatalog, projects } from '#lib/modules/views/model/index.ts';
@@ -96,7 +97,6 @@
 	const selectedType = $derived(types.find((t) => t.id === type));
 	const icons = $derived(new Map(Object.values($issues).map((i) => [i.type, i.typeIcon])));
 	const toggleLabel = (l: string) => (labels = labels.includes(l) ? labels.filter((x) => x !== l) : [...labels, l]);
-	const knownLabels = $derived([...new Set([...labels, ...Object.values($issues).flatMap((i) => i.labels)])].sort());
 	let error = $state('');
 	let busy = $state(false);
 	let more = $state(false);
@@ -325,7 +325,7 @@
 			<div inert={busy} class="flex shrink-0 flex-col gap-1">
 				{#key created}
 					{#if rich}
-						<Editor class="min-h-24 py-1" content={{ type: 'doc', content: [{ type: 'paragraph' }] }} bind:doc people={findPeople} placeholder="Add description…" onsubmit={submit} />
+						<Editor class="min-h-24 py-1" content={{ type: 'doc', content: [{ type: 'paragraph' }] }} bind:doc people={findPeople} {linkedIssue} placeholder="Add description…" onsubmit={submit} />
 					{:else}
 						<textarea
 							class="field-sizing-content min-h-24 resize-none bg-transparent py-1 outline-none placeholder:text-text-faint"
@@ -427,32 +427,23 @@
 			{#snippet icon(t: Opt)}{@render typeIcon(t)}{/snippet}
 		</Picker>
 	{:else if picking?.what === 'assignee'}
-		<Picker
+		<UserPicker
 			anchor={picking.anchor}
 			owner={picking.owner}
 			current={assignee?.id ?? '-'}
-			options={[{ id: '-', label: 'No assignee', value: null as User | null }, ...$people.map((u) => ({ id: u.id, label: u.name, value: u as User | null }))]}
-			placeholder="Assign to…"
-			onquery={searchPeople}
-			onpick={(u: User | null) => (assignee = u)}
+			onpick={(u) => (assignee = u)}
 			onclose={() => (picking = null)}
-		>
-			{#snippet icon(u: User | null)}<Avatar user={u} />{/snippet}
-		</Picker>
+		/>
 	{:else if picking?.what === 'priority'}
 		<Picker anchor={picking.anchor} owner={picking.owner} current={priority?.id} options={(fields.priority?.options ?? []).map((o) => ({ id: o.id, label: o.name, value: o }))} placeholder="Priority…" onpick={(o: Opt) => (priority = o)} onclose={() => (picking = null)}>
 			{#snippet icon(o: Opt)}<JiraIcon url={o.icon} title="" />{/snippet}
 		</Picker>
 	{:else if picking?.what === 'labels'}
-		<Picker
+		<LabelPicker
 			anchor={picking.anchor}
 			owner={picking.owner}
-			multi
 			current={labels}
-			options={knownLabels.map((l) => ({ id: l, label: l, value: l }))}
-			placeholder="Labels…"
-			create={(q) => ({ id: q, label: `Add “${q.replace(/\s+/g, '-')}”`, value: q.replace(/\s+/g, '-') })}
-			onpick={(l: string) => toggleLabel(l)}
+			onpick={toggleLabel}
 			onclose={() => (picking = null)}
 		/>
 	{/if}

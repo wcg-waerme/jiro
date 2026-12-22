@@ -288,7 +288,50 @@ test('customer replies paste editable Jira content instead of the clipboard prev
 	expect(jira.writes).toEqual([]);
 });
 
-test('a formatted reply with files cannot send until the conflict is resolved', async ({ page }) => {
+test('formatted replies refuse files at the picker, paste and drop without flattening the draft', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	await start();
+	await page.getByRole('button', { name: 'Reply to customer' }).click();
+	const editor = page.getByRole('textbox', { name: 'Customer reply' });
+	await editor.fill('Service restored');
+	await editor.press('ControlOrMeta+a');
+	await editor.press('ControlOrMeta+b');
+	const attach = page.getByRole('button', { name: 'Attach files' });
+	await expect(attach).toBeDisabled();
+	await expect(page.getByLabel('Request attachments')).toBeDisabled();
+	const send = page.getByRole('button', { name: 'Send reply' });
+	for (const type of ['paste', 'drop']) {
+		const cancelled = await editor.evaluate((el, type) => {
+			const data = new DataTransfer();
+			data.items.add(new File(['png'], 'file.png', { type: 'image/png' }));
+			const event = type === 'paste'
+				? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+				: new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true });
+			return !el.dispatchEvent(event);
+		}, type);
+		expect(cancelled).toBe(true);
+		await expect(page.getByText(/No files added/)).toBeVisible();
+		await expect(send).toBeDisabled();
+		await editor.press('Control+Enter');
+		await expect(page.getByRole('button', { name: 'Remove file.png' })).toHaveCount(0);
+		if (type === 'paste') {
+			await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
+			await expect(send).toBeEnabled();
+		}
+		await expect(editor.locator('strong')).toHaveText('Service restored');
+	}
+	await editor.press('ControlOrMeta+a');
+	await editor.press('ControlOrMeta+b');
+	await expect(attach).toBeEnabled();
+	await expect(page.getByText(/No files added/)).toHaveCount(0);
+	await expect(send).toBeEnabled();
+	await expect(editor).toHaveText('Service restored');
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('attachments accept only plain replies and removing the last file restores the editor', async ({ page }) => {
+	await page.setViewportSize({ width: 382, height: 580 });
 	const { api, jira, start } = await serviceDesk(page);
 	const deliveries: unknown[] = [];
 	let uploads = 0;
@@ -306,28 +349,56 @@ test('a formatted reply with files cannot send until the conflict is resolved', 
 	await page.getByRole('button', { name: 'Reply to customer' }).click();
 	const editor = page.getByRole('textbox', { name: 'Customer reply' });
 	await editor.fill('Service restored');
+	const picker = page.getByLabel('Request attachments');
+	const file = { name: 'answer.txt', buffer: Buffer.from('ok'), mimeType: 'text/plain' };
+	await picker.setInputFiles(file);
+	await expect(editor).toHaveValue('Service restored');
+	await expect(page.getByText(/Replies with files use plain text/)).toBeVisible();
 	await editor.press('ControlOrMeta+a');
 	await editor.press('ControlOrMeta+b');
-	await expect(editor.locator('strong')).toHaveText('Service restored');
-	await page.getByLabel('Request attachments').setInputFiles({ name: 'answer.txt', buffer: Buffer.from('ok'), mimeType: 'text/plain' });
-	const send = page.getByRole('button', { name: 'Send reply' });
-	await expect(send).toBeDisabled();
-	await expect(page.getByRole('alert').filter({ hasText: 'Remove the files or formatting' })).toBeVisible();
-	await editor.press('Control+Enter');
-	await expect(editor.locator('strong')).toHaveText('Service restored');
-	await expect(page.getByRole('button', { name: 'Remove answer.txt' })).toBeVisible();
-	expect(uploads).toBe(0);
-	await editor.press('ControlOrMeta+a');
-	await editor.press('ControlOrMeta+b');
-	await expect(editor.locator('strong')).toHaveCount(0);
-	await expect(editor).toHaveText('Service restored');
+	await expect(editor).toHaveValue('Service restored');
 	await editor.press('ArrowRight');
 	await editor.press('Shift+Enter');
 	await page.keyboard.type('See attachment');
-	await send.click();
+	await page.getByRole('button', { name: 'Internal note', exact: true }).click();
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('');
+	await page.getByRole('button', { name: 'Reply to customer' }).click();
+	await expect(editor).toHaveValue('Service restored\nSee attachment');
+	await page.getByRole('button', { name: 'Remove answer.txt' }).click();
+	await expect(editor).toHaveAttribute('contenteditable', 'true');
+	await expect(editor.locator('p')).toHaveText(['Service restored', 'See attachment']);
+	await picker.setInputFiles(file);
+	await expect(editor).toHaveValue('Service restored\nSee attachment');
+	expect(uploads).toBe(0);
+	await editor.press('Control+Enter');
 	await expect(page.getByRole('textbox', { name: 'Internal note' })).toBeVisible();
 	expect(uploads).toBe(1);
 	expect(deliveries).toEqual([{ public: true, temporaryAttachmentIds: ['tmp'], additionalComment: { body: 'Service restored\nSee attachment' } }]);
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('a draft formatted elsewhere cannot silently send with locally staged files', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	await start();
+	const reply = page.getByRole('button', { name: 'Reply to customer' });
+	await reply.click();
+	await page.getByLabel('Request attachments').setInputFiles({ name: 'answer.txt', buffer: Buffer.from('ok'), mimeType: 'text/plain' });
+	await page.getByRole('button', { name: 'Internal note', exact: true }).click();
+	await page.evaluate(() => {
+		localStorage.setItem('jiro.drafts.["https://demo.atlassian.net","me"].DEMO-1:jsm:formatted', JSON.stringify({
+			type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'New draft', marks: [{ type: 'bold' }] }] }]
+		}));
+	});
+	await reply.click();
+	const editor = page.getByRole('textbox', { name: 'Customer reply' });
+	const send = page.getByRole('button', { name: 'Send reply' });
+	await expect(send).toBeDisabled();
+	await editor.press('Control+Enter');
+	await expect(editor.locator('strong')).toHaveText('New draft');
+	await page.getByRole('button', { name: 'Remove answer.txt' }).click();
+	await expect(send).toBeEnabled();
+	await expect(editor.locator('strong')).toHaveText('New draft');
 	expect(api.posts).toEqual([]);
 	expect(jira.writes).toEqual([]);
 });

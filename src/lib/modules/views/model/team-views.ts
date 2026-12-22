@@ -21,13 +21,13 @@ export async function refreshTeamViews() {
 	} catch {
 		if (ticket !== request || me.get()?.sessionId !== login.sessionId) return;
 		teamViews.set({});
-		teamError.set('Team views unavailable. Sync to retry.');
+		teamError.set('Shared sidebar items unavailable. Sync to retry.');
 	}
 }
 
 export async function updateTeamView(id: string, revision: string | null, symbol: SymbolName | null) {
 	const session = me.get()?.sessionId;
-	if (!session || !me.get()?.oauth) throw new Error('Sign in with Atlassian to manage team views.');
+	if (!session || !me.get()?.oauth) throw new Error('Sign in with Atlassian to manage shared sidebar items.');
 	const response = await fetch('/api/team-views', {
 		method: symbol ? 'PUT' : 'DELETE', headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': session },
 		body: JSON.stringify({ id: id.slice(2), revision, symbol })
@@ -36,5 +36,5 @@ export async function updateTeamView(id: string, revision: string | null, symbol
 	if (response.ok || response.status === 409) await refreshTeamViews();
 	if (response.status === 409) throw new Error('This view changed. Reopen the menu to use the latest version.');
 	if (response.status === 403) throw new Error('Only the owner of a view already shared in Jira can do this.');
-	if (!response.ok) throw new Error('Could not update this team view. Sync and try again.');
+	if (!response.ok) throw new Error('Could not update this sidebar item. Sync and try again.');
 }

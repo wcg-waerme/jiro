@@ -48,11 +48,12 @@
 	import { wiki } from '#lib/shared/jira/wiki.ts';
 	import { dur, rest, secs, type Attachment, type Comment, type Issue, type Item, type LinkType, type Ref, type Rich, type User } from '#lib/shared/jira/api.ts';
 	import { commentFeed, type CommentDraft } from '#lib/modules/issue/model/index.ts';
-	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, beginDraft, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, findSprints, people, searchPeople, findTeams, issues, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, type Editable } from '#lib/modules/issue/model/index.ts';
+	import { assign, attach, comment, deleteComment, describe, detach, draftsFor, beginDraft, registerComposer, restoreDraft, editComment, editable, estimate, fieldMeta, findIssues, findPeople, linkedIssue, findSprints, findTeams, link, linkTypes, logWork, metaKey, mrs, mrUrl, open, prioritize, rename, retype, setField, setLabels, unlink, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, day, rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import { CreateIssue } from '#lib/modules/issue/components/create-issue/index.ts';
 	import { ImageViewer } from '#lib/modules/issue/components/image-viewer/index.ts';
+	import { UserPicker, LabelPicker } from '#lib/modules/issue/components/field-pickers/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { Resizer } from '#lib/shared/components/resizer/index.ts';
@@ -408,7 +409,7 @@
 		);
 	});
 
-	// editing a property: a picker under its value (choices, people, labels), or typed in its place (a date, a number, text)
+	// editing a property: a picker under its value (choices, labels), or typed in its place (a date, a number, text)
 	type What = { id: string; name: string; kind: Kind };
 	type Picked = { opt?: Opt; user?: User | null; label?: string };
 	let picking = $state<{ what: What; anchor: Box; owner: Element } | null>(null);
@@ -435,15 +436,6 @@
 		const now = texts(id);
 		const choices = kind === 'team' || kind === 'sprint' ? teams : (can[id]?.options ?? []);
 		const none = { id: '-', label: id === 'assignee' ? 'No assignee' : 'Empty', value: {} as Picked };
-		if (kind === 'user') {
-			const who = id === 'assignee' ? issue.assignee : rowOf(id)?.items[0]?.user;
-			return { name, multi: false, current: [who?.id ?? '-'], options: [none, ...$people.map((u) => ({ id: u.id, label: u.name, value: { user: u } as Picked }))] };
-		}
-		if (kind === 'labels') {
-			// the issue's and, for Jira's own labels, the ones other cached issues have
-			const known = [...new Set([...now, ...(id === 'labels' ? Object.values($issues).flatMap((i) => i.labels) : [])])].sort();
-			return { name, multi: true, current: now, options: known.map((l) => ({ id: l, label: l, value: { label: l } as Picked })) };
-		}
 		const options = choices.map((o) => ({ id: o.id, label: o.name, value: { opt: o } as Picked }));
 		// a priority and a type can't be empty
 		const empty = (kind === 'option' || kind === 'team' || kind === 'sprint') && id !== 'priority' && id !== 'issuetype';
@@ -793,7 +785,7 @@
 				{#if !loaded}
 					{@render skeleton(4)}
 				{:else if description}
-					<Editor class="-mx-2 rounded-md px-2 py-1" content={description} placeholder="Add description…" people={findPeople} upload={ordinary ? upload : undefined} onsave={(d) => describe(issue.key, toAdf(d)).then(() => true, (e) => (onerror(e), false))} />
+					<Editor class="-mx-2 rounded-md px-2 py-1" content={description} placeholder="Add description…" people={findPeople} {linkedIssue} upload={ordinary ? upload : undefined} onsave={(d) => describe(issue.key, toAdf(d)).then(() => true, (e) => (onerror(e), false))} />
 				{:else if issue.description}
 					<!-- Server/DC's wiki markup; wiki.ts escapes it and links only http(s) -->
 					<div class="tiptap">{@html wiki(text(issue.description))}</div>
@@ -1040,7 +1032,7 @@
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions: Esc from the editor inside it -->
 								<form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), saveEdit())} onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && (e.stopPropagation(), !editUploads && !savingEdit && (editing = null))}>
 									{#if rich}
-										<div class="rounded-md border px-1 ring-within"><Editor class="min-h-12" content={editing.initial} bind:doc={editing.doc} bind:uploading={editUploads} people={findPeople} upload={ordinary ? upload : undefined} onsubmit={saveEdit} /></div>
+										<div class="rounded-md border px-1 ring-within"><Editor class="min-h-12" content={editing.initial} bind:doc={editing.doc} bind:uploading={editUploads} people={findPeople} {linkedIssue} upload={ordinary ? upload : undefined} onsubmit={saveEdit} /></div>
 									{:else}
 										<!-- svelte-ignore a11y_autofocus -->
 										<textarea class="field-sizing-content min-h-12 resize-none rounded-md border bg-transparent px-1 text-text" aria-label="Comment" autofocus bind:value={editing.draft} onkeydown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), saveEdit())}></textarea>
@@ -1135,7 +1127,7 @@
 		{/snippet}
 		{#if rich}
 			{#key sent}
-				<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {upload} placeholder="Leave a comment…" onsubmit={send} {submit} />
+				<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" content={back} bind:doc bind:uploading={replyUploads} people={findPeople} {linkedIssue} {upload} placeholder="Leave a comment…" onsubmit={send} {submit} />
 			{/key}
 		{:else}
 			<textarea rows="1"
@@ -1150,29 +1142,36 @@
 {/snippet}
 
 {#if picking && picker}
-	{@const kind = picking.what.kind}
-	<Picker
-		anchor={picking.anchor}
-		owner={picking.owner}
-		multi={picker.multi}
-		options={picker.options}
-		current={picker.current}
-		placeholder="{picker.name}…"
-		create={kind === 'labels' ? (q) => ({ id: q, label: `Add “${q.replace(/\s+/g, '-')}”`, value: { label: q.replace(/\s+/g, '-') } }) : undefined}
-		onquery={kind === 'user'
-			? searchPeople
-			: kind === 'team'
+	{@const { id, kind } = picking.what}
+	{@const { anchor, owner } = picking}
+	{@const onclose = () => (picking = null)}
+	{#if kind === 'user'}
+		{@const who = id === 'assignee' ? issue.assignee : rowOf(id)?.items[0]?.user}
+		<UserPicker {anchor} {owner} current={who?.id ?? '-'} clear={id === 'assignee' ? 'No assignee' : 'Empty'}
+			placeholder="{picker.name}…" onpick={(user) => pick({ user })} {onclose} />
+	{:else if kind === 'labels'}
+		<LabelPicker {anchor} {owner} current={texts(id)} suggest={id === 'labels'}
+			placeholder="{picker.name}…" onpick={(label) => pick({ label })} {onclose} />
+	{:else}
+		<Picker
+			{anchor} {owner}
+			multi={picker.multi}
+			options={picker.options}
+			current={picker.current}
+			placeholder="{picker.name}…"
+			onquery={kind === 'team'
 				? (q) => findTeams(picking!.what.id, q, (r) => (teams = r)).then((r) => (teams = r), onerror)
 				: kind === 'sprint'
 					? (q) => findSprints(picking!.what.id, q).then((r) => (teams = r), onerror)
 					: undefined}
-		onpick={pick}
-		onclose={() => (picking = null)}
-	>
-		{#snippet icon(v: Picked)}
-			{#if v.user}<Avatar user={v.user} />{:else if v.opt?.icon}<JiraIcon url={v.opt.icon} title="" />{:else if kind === 'team' && v.opt}<UsersRound class="size-icon shrink-0 text-text-faint" />{/if}
-		{/snippet}
-	</Picker>
+			onpick={pick}
+			{onclose}
+		>
+			{#snippet icon(v: Picked)}
+				{#if v.opt?.icon}<JiraIcon url={v.opt.icon} title="" />{:else if kind === 'team' && v.opt}<UsersRound class="size-icon shrink-0 text-text-faint" />{/if}
+			{/snippet}
+		</Picker>
+	{/if}
 {/if}
 
 {#if linking}

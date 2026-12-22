@@ -324,3 +324,146 @@ test('Escape from a formatting button keeps an unsaved comment edit', async ({ p
 	await expect(editor).toHaveText('Before and after');
 	expect(jira.writes).toHaveLength(1);
 });
+
+test('selecting a published comment cannot copy private issue previews into a plain reply', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const url = 'https://demo.atlassian.net/browse/DEMO-2';
+	const { body } = jira.issues[0].fields.comment.comments[0];
+	Object.assign(body, { content: [
+		{ type: 'paragraph', content: [{ type: 'text', text: 'See ' }, { type: 'inlineCard', attrs: { url } }] },
+		{ type: 'blockCard', attrs: { url } }
+	] });
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-1"]').click();
+	const comment = page.locator('article[data-comment-id="c1"] .tiptap');
+	await expect(comment.locator('.adf-card')).toHaveCount(2);
+	const copied = await comment.evaluate((el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		const div = document.createElement('div');
+		div.append(range.cloneContents());
+		return [selection.toString(), div.innerHTML];
+	});
+	expect(copied[0].trim().split(/\s+/)).toEqual(['See', url, url]);
+	for (const content of copied) {
+		expect(content).toContain(url);
+		expect(content).not.toContain(jira.issues[1].fields.summary);
+		expect(content).not.toContain('adf-card-status');
+	}
+});
+
+test('a pasted smart link uses local Jira context without sharing it when copied or posted', async ({ page }) => {
+	const { editor, form, jira } = await comment(page);
+	const url = 'https://demo.atlassian.net/browse/DEMO-1';
+	const title = jira.issues[0].fields.summary;
+	await page.keyboard.type('Before ');
+	await editor.evaluate((el, url) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/plain', url);
+		el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	}, url);
+	const link = editor.locator('.adf-card');
+	await expect(link).toContainText(title);
+	await expect(link.locator('.adf-card-status')).toHaveText(jira.issues[0].fields.status.name);
+	await page.keyboard.type(' after');
+	await page.keyboard.press('ControlOrMeta+a');
+	const copied = await editor.evaluate((el) => {
+		const clipboardData = new DataTransfer();
+		el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+		return [clipboardData.getData('text/html'), clipboardData.getData('text/plain')];
+	});
+	for (const content of copied) {
+		expect(content).toContain(url);
+		expect(content).not.toContain(title);
+	}
+	await page.keyboard.press('ArrowRight');
+	for (const mode of ['Card', 'Embed', 'URL']) {
+		await form.getByRole('button', { name: 'More formatting' }).click();
+		await page.getByRole('option', { name: 'Edit smart link' }).click();
+		await page.getByRole('button', { name: mode, exact: true }).click();
+		await page.getByRole('button', { name: 'Apply', exact: true }).click();
+		if (mode !== 'URL') {
+			await expect(link).toHaveAttribute('data-node-type', mode === 'Card' ? 'blockCard' : 'embedCard');
+			await expect(link.locator('.adf-card-source')).toHaveText('demo.atlassian.net');
+		}
+	}
+	await expect(link).toHaveCount(0);
+	await expect(editor.getByRole('link')).toHaveText(url);
+	await expect(editor).toBeFocused();
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('ControlOrMeta+k');
+	await expect(page.getByRole('textbox', { name: 'Smart link URL' })).toHaveValue(url);
+	await page.getByRole('button', { name: 'Inline', exact: true }).click();
+	await page.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(link).toHaveAttribute('data-node-type', 'inlineCard');
+	await expect(editor).toBeFocused();
+	await page.keyboard.press('ControlOrMeta+z');
+	await expect(editor.getByRole('link')).toHaveText(url);
+	await expect(editor).toContainText('Before');
+	await expect(editor).toContainText('after');
+	await expect(editor).toBeFocused();
+	await page.keyboard.press('ControlOrMeta+Enter');
+	await expect.poll(() => jira.writes.at(-1)?.body.body.content).toEqual([
+		{ type: 'paragraph', content: [{ type: 'text', text: 'Before ' }] },
+		{ type: 'paragraph', content: [{ type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] }] },
+		{ type: 'paragraph', content: [{ type: 'text', text: ' after' }] }
+	]);
+	expect(JSON.stringify(jira.writes.at(-1)?.body)).not.toContain(title);
+});
+
+test('smart link display changes preserve Jira provider data, protect list queries and ignore foreign issues', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const url = 'https://foreign.invalid/browse/DEMO-1';
+	let requested = false;
+	await page.route('https://foreign.invalid/**', (route) => { requested = true; return route.abort(); });
+	const data = { data: { name: 'External report', summary: '<b>Report</b>', url: [{ href: url }] }, meta: { access: 'original' } };
+	const block = { type: 'blockCard', attrs: { data } };
+	const list = { type: 'blockCard', attrs: { url, datasource: { id: 'list', parameters: { query: 'example' } } } };
+	const description = jira.issues[1].fields.description;
+	const original = [...description.content];
+	description.content = [...original, block, list] as typeof description.content;
+	await signIn(page);
+	await page.locator('main [data-key="DEMO-2"]').click();
+	const editor = page.locator('aside .tiptap').first();
+	const card = editor.locator('.adf-card').first();
+	await expect(card).toContainText('External report');
+	await expect(card).toContainText('<b>Report</b>');
+	await expect(card).not.toContainText(jira.issues[0].fields.summary);
+	await editor.locator('p').first().click();
+	await page.locator('aside').getByRole('button', { name: 'More formatting' }).first().click();
+	await page.getByRole('option', { name: 'Edit smart link' }).click();
+	await expect(page.getByRole('combobox', { name: 'Smart link' })).toHaveCount(0);
+	await expect(page.getByRole('textbox', { name: 'Smart link URL' })).toHaveAttribute('readonly');
+	await expect(page.getByRole('group', { name: 'Link display' }).getByRole('button')).toHaveCount(2);
+	await page.getByRole('button', { name: 'Inline', exact: true }).click();
+	await page.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect.poll(() => jira.writes.at(-1)?.body.fields?.description?.content).toEqual([
+		...original, { type: 'paragraph', content: [{ type: 'inlineCard', attrs: { data } }] }, list
+	]);
+	await page.reload();
+	await expect(card).toHaveAttribute('data-node-type', 'inlineCard');
+	await expect(card).toContainText('External report');
+	expect(requested).toBe(false);
+});
+
+test('pasting Jira smart link HTML keeps card types and ordinary named links separate', async ({ page }) => {
+	const { editor, jira } = await comment(page);
+	await editor.evaluate((el) => {
+		const clipboardData = new DataTransfer();
+		clipboardData.setData('text/html', '<p><a data-card-appearance="inline" href="https://example.org/a">Preview</a> <a href="https://example.org/b">Docs</a></p>' +
+			'<div data-node-type="blockCard" data-card-url="https://example.org/c">Card</div>' +
+			'<a data-node-type="embedCard" data-card-url="https://example.org/d" href="https://example.org/d">Embed</a>');
+		el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+	});
+	await expect(editor.locator('.adf-card')).toHaveCount(3);
+	await expect(editor.getByRole('link', { name: 'Docs' })).toBeVisible();
+	await page.keyboard.press('ControlOrMeta+Enter');
+	await expect.poll(() => jira.writes.at(-1)?.body.body.content).toMatchObject([
+		{ type: 'paragraph', content: [{ type: 'inlineCard', attrs: { url: 'https://example.org/a' } }, { text: ' ' }, { text: 'Docs', marks: [{ type: 'link' }] }] },
+		{ type: 'blockCard', attrs: { url: 'https://example.org/c' } },
+		{ type: 'embedCard', attrs: { url: 'https://example.org/d', layout: 'center' } }
+	]);
+});

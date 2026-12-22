@@ -1,5 +1,7 @@
 export * from './views.model.ts';
 export * from './team-views.ts';
+export * from './view-sharing.ts';
+export { currentCloud } from './cloud-preference.ts';
 export * from './display.model.ts';
 export * from './releases.model.ts';
 export * from './sprints.model.ts';

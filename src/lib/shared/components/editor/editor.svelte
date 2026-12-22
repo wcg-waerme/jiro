@@ -2,18 +2,20 @@
 	import { Editor, generateHTML } from '@tiptap/core';
 	import type { SuggestionProps } from '@tiptap/suggestion';
 	import { toPm, type Adf, type File as Attached, type Pm } from '#lib/shared/jira/adf.ts';
-	import { extensions, type Person } from './schema.ts';
+	import { clipboardSerializer, extensions, type Person } from './schema.ts';
 	import './editor.css';
 
-	const SCHEMA = extensions();
-
-	/** A comment to show, not edit; `files`: the issue's attachments its media show. */
-	export const html = (adf: Adf | null, files?: Attached[], missingHref?: string) => generateHTML(toPm(adf, files, missingHref), SCHEMA);
+	// A browser can copy selectable comment HTML directly, bypassing the editor serializer.
+	// Keep local issue previews out of this DOM, including collapsed drafts.
+	const schema = extensions();
+	export const html = (adf: Adf | null, files?: Attached[], missingHref?: string) =>
+		generateHTML(toPm(adf, files, missingHref), schema);
 </script>
 
 <script lang="ts">
 	import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
 	import type { Transaction } from '@tiptap/pm/state';
+	import type { LinkedIssue } from './smart-link.ts';
 	import Formatting from './formatting.svelte';
 	import { clipboardFiles, clipboardHTML, pasteAdf } from './clipboard.ts';
 	import type { User } from '#lib/shared/jira/api.ts';
@@ -30,6 +32,7 @@
 		placeholder = '',
 		label,
 		people,
+		linkedIssue,
 		upload,
 		uploading = $bindable(0),
 		onsave,
@@ -42,6 +45,7 @@
 		doc?: Pm;
 		placeholder?: string;
 		label?: string;
+		linkedIssue?: LinkedIssue;
 		people?: (query: string, early?: (cached: User[]) => void) => Promise<User[]>;
 		/** Attaches pasted or dropped files and answers the nodes that show them, put in at the cursor. */
 		upload?: (files: File[]) => Promise<Pm[]>;
@@ -169,7 +173,8 @@
 							return true;
 						}
 					})
-				}
+				},
+				linkedIssue
 			),
 			content,
 			editorProps: {
@@ -185,6 +190,7 @@
 					}
 					return formatting?.keydown(e) ?? false;
 				},
+				clipboardSerializer: clipboardSerializer(),
 				transformPastedHTML: clipboardHTML,
 				handlePaste: (v, e) => pasteAdf(v, e.clipboardData) || files(clipboardFiles(e.clipboardData)),
 				handleDrop: (v, e) => files(e.dataTransfer?.files ?? null, v.posAtCoords({ left: e.clientX, top: e.clientY })?.pos)

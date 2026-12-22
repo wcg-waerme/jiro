@@ -12,6 +12,7 @@
 		current,
 		multi = false,
 		placeholder,
+		empty = 'No results',
 		level,
 		icon,
 		trail,
@@ -30,6 +31,7 @@
 		/** Picking toggles and keeps it open. */
 		multi?: boolean;
 		placeholder: string;
+		empty?: string;
 		/** A menu's level, where one picker walks several: a new one starts the query and the highlight over. */
 		level?: unknown;
 		icon?: Snippet<[T]>;
@@ -116,7 +118,7 @@
 				{#if i < 9 && shortcuts}<span class="w-3 text-right text-small text-text-faint tabular-nums">{i + 1}</span>{/if}
 			</button>
 		{:else}
-			<p class="px-2 py-1.5 text-text-faint max-md:px-3">No results</p>
+			<p class="px-2 py-1.5 text-text-faint max-md:px-3" role="status">{empty}</p>
 		{/each}
 	</div>
 </Popover>

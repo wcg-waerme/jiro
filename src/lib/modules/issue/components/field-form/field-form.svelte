@@ -4,10 +4,10 @@
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import type { User } from '#lib/shared/jira/api.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
-	import { Picker } from '#lib/shared/components/picker/index.ts';
+	import { UserPicker, LabelPicker } from '#lib/modules/issue/components/field-pickers/index.ts';
 	import { change, editor } from '#lib/shared/jira/fields.ts';
-	import { toAdf } from '#lib/shared/jira/adf.ts';
-	import { issues, people, searchPeople, type ScreenField } from '#lib/modules/issue/model/index.ts';
+	import { plainDocument, toAdf } from '#lib/shared/jira/adf.ts';
+	import type { ScreenField } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 
 	let { fields, prefix, documents = false, class: cls = '' }: { fields: Array<[string, ScreenField]>; /** Starts the controls' ids. */ prefix: string; /** Cloud creates use v3. Transitions and Server use plain strings. */ documents?: boolean; class?: string } = $props();
@@ -28,7 +28,6 @@
 	const userOf = (id: string) => (picked[id] as User | null) ?? null;
 	const labelsOf = (id: string) => (picked[id] as string[]) ?? [];
 	const toggleLabel = (l: string, id: string) => (picked[id] = labelsOf(id).includes(l) ? labelsOf(id).filter((x) => x !== l) : [...labelsOf(id), l]);
-	const knownLabels = $derived([...new Set([...Object.values(picked).flatMap((v) => (Array.isArray(v) ? v : [])), ...Object.values($issues).flatMap((i) => i.labels)])].sort());
 
 	/** The fields' values as Jira takes them, by field id. */
 	export function body(): Record<string, unknown> {
@@ -47,9 +46,7 @@
 				out[id] = sub ? { id: v, child: { id: sub.id } } : change.option(opt).body;
 			}
 			else if (kind === 'options') out[id] = change.options((f.options ?? []).filter((o) => multiple[id].includes(o.id))).body;
-			else if (documents && kind === 'text' && multiline(id, f)) out[id] = toAdf({
-				type: 'doc', content: v.split(/\r?\n/).map((text) => ({ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] }))
-			});
+			else if (documents && kind === 'text' && multiline(id, f)) out[id] = toAdf(plainDocument(v));
 			else if (kind === 'date' || kind === 'number' || kind === 'text') out[id] = change[kind](v).body;
 		}
 		return out;
@@ -106,29 +103,22 @@
 
 {#if picking?.what === 'user'}
 	{@const id = picking.id}
-	<Picker
+	<UserPicker
 		anchor={picking.anchor}
 		owner={picking.owner}
 		current={userOf(id)?.id ?? '-'}
-		options={[{ id: '-', label: 'Nobody', value: null as User | null }, ...$people.map((u) => ({ id: u.id, label: u.name, value: u as User | null }))]}
-		placeholder="Pick someone…"
-		onquery={searchPeople}
-		onpick={(u: User | null) => (picked[id] = u)}
+		clear="Nobody" placeholder="Pick someone…"
+		onpick={(u) => (picked[id] = u)}
 		onclose={() => (picking = null)}
-	>
-		{#snippet icon(u: User | null)}<Avatar user={u} />{/snippet}
-	</Picker>
+	/>
 {:else if picking?.what === 'labels'}
 	{@const id = picking.id}
-	<Picker
+	<LabelPicker
 		anchor={picking.anchor}
 		owner={picking.owner}
-		multi
+		extra={Object.values(picked).flatMap((v) => (Array.isArray(v) ? v : []))}
 		current={labelsOf(id)}
-		options={knownLabels.map((l) => ({ id: l, label: l, value: l }))}
-		placeholder="Labels…"
-		create={(q) => ({ id: q, label: `Add “${q.replace(/\s+/g, '-')}”`, value: q.replace(/\s+/g, '-') })}
-		onpick={(l: string) => toggleLabel(l, id)}
+		onpick={(l) => toggleLabel(l, id)}
 		onclose={() => (picking = null)}
 	/>
 {/if}

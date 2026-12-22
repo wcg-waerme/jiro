@@ -1,18 +1,11 @@
+import { destination as parseDestination } from '#lib/shared/helpers/links.ts';
 import { api, JiraError } from '#lib/shared/jira/api.ts';
 import { path } from './issue.model.ts';
 
 export type WebLink = { id: string; url: string; title: string; managed: boolean };
 
 // Jira may return application links as well as web links. Never render remote markup, icons or arbitrary protocols.
-export function destination(value: string) {
-	if (!/^(?:https?|linear|jira|confluence|slack|msteams):\/\//i.test(value) || /[\u0000-\u0020\\]/.test(value)) return null;
-	try {
-		const url = new URL(value);
-		return url.host && !url.username && !url.password ? url : null;
-	} catch {
-		return null;
-	}
-}
+export const destination = (value: string) => parseDestination(value, true);
 
 const endpoint = (key: string) => path(key) + '/remotelink';
 

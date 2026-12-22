@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { config, credentials } from '#lib/server/oauth.ts';
 import { read } from '#lib/server/session.ts';
-import { symbols, type TeamView } from '#lib/shared/jira/team-view.ts';
+import { symbols, sharingScope, type FilterSharing, type TeamView } from '#lib/shared/jira/team-view.ts';
 import type { RequestHandler } from './$types';
 
 // Keep portable team definitions separate from short-lived grants. No names, queries, issue data or ACLs on disk.
@@ -18,13 +18,15 @@ function store(dir: string) {
 	return db;
 }
 
-type Filter = {
+type Filter = FilterSharing & {
 	id: string; name: string; jql: string; favourite?: boolean; owner?: { accountId?: string };
-	sharePermissions?: { type: string }[];
 };
-const shared = (f: Filter) => f.sharePermissions?.some((p) => ['group', 'project', 'projectRole', 'user', 'authenticated', 'loggedin', 'global'].includes(p.type));
+const shared = (f: Filter) => {
+	const scope = sharingScope(f);
+	return scope && scope !== 'Private';
+};
 const reply = (data: unknown, status = 200) => json(data, { status, headers: { 'Cache-Control': 'no-store' } });
-const expand = 'expand=owner,sharePermissions,jql,favourite';
+const expand = 'expand=owner,sharePermissions,editPermissions,jql,favourite';
 
 const handle: RequestHandler = async ({ request, cookies }) => {
 	const c = config();

@@ -58,9 +58,11 @@ globalThis.fetch = async (target, init) => {
 	const path = url.pathname.slice(prefix.length);
 	if (path === 'api/3/myself') return Response.json({ displayName: who, accountId: who });
 	if (path.startsWith('api/3/filter/')) {
-		const value = { ...filter, sharePermissions: shared ? [{ type: 'group' }] : [] };
+		const value = { ...filter, sharePermissions: shared === true ? [{ type: 'group' }] : [],
+			editPermissions: shared === 'edit' ? [{ type: 'user' }] : [] };
 		if (path.endsWith('/search')) {
 			assert.ok(url.searchParams.getAll('id').includes(filter.id));
+			assert.ok(url.searchParams.get('expand').split(',').includes('editPermissions'));
 			return Response.json({ values: revoked ? [] : [value] });
 		}
 		return revoked ? new Response(null, { status: 404 }) : Response.json(value);
@@ -122,7 +124,9 @@ try {
 	assert.equal((await team(owner, 'PUT', view)).status, 200);
 	assert.equal((await team(owner, 'PUT', view)).status, 409);
 	assert.deepEqual(await (await team(await login('second'))).json(), []);
+	shared = 'edit';
 	const [item] = await (await team(guest)).json();
+	shared = true;
 	assert.equal(item.symbol, 'Flag');
 	assert.equal(item.owner, false);
 	view.revision = item.revision;

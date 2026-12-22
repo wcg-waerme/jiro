@@ -1,7 +1,7 @@
 import { api, type Me } from '#lib/shared/jira/api.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 
-export type JiraSpace = { key: string; name: string; avatarUrls?: Record<string, string>; favourite?: boolean };
+export type JiraSpace = { id?: string; key: string; name: string; avatarUrls?: Record<string, string>; favourite?: boolean };
 export type JiraBoard = { id: number; name: string; type: string; location?: { avatarURI?: string }; favourite?: boolean };
 
 type Page<T> = { values: T[]; isLast?: boolean; total?: number; startAt?: number };

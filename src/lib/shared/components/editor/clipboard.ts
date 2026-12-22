@@ -1,9 +1,24 @@
 import { Slice } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
+import { webUrl } from '#lib/shared/helpers/links.ts';
+import { portableCard } from '#lib/shared/jira/smart-link.ts';
 import { safe, toPm, type Adf } from '#lib/shared/jira/adf.ts';
 
-const link = (href: unknown): href is string => safe(href) && URL.canParse(href);
 const tags = new Set('div p span a b strong i em s strike del u code pre br hr blockquote h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tr th td'.split(' '));
+
+function cardTarget(el: Element) {
+	const explicit = el.getAttribute('data-card-url');
+	const href = el.getAttribute('href');
+	if (explicit !== null && href !== null && explicit !== href) return;
+	const type = el.getAttribute('data-node-type') ?? el.getAttribute('data-type');
+	const appearance = el.getAttribute('data-card-appearance') ?? type;
+	if (explicit === null && !['inline', 'block', 'embed', 'inlineCard', 'blockCard', 'embedCard'].includes(appearance ?? '')) return;
+	const url = explicit ?? href;
+	if (!webUrl(url)) return;
+	const embed = appearance === 'embed' || appearance === 'embedCard';
+	const block = embed || appearance === 'block' || appearance === 'blockCard';
+	return { url, block, type: embed ? 'embedCard' : block ? 'blockCard' : 'inlineCard' };
+}
 
 // Parse in inert template content. Only copy semantic markup into a fresh tree.
 // In particular no media URLs, event handlers, raw CSS or serialized ProseMirror
@@ -20,11 +35,19 @@ export function clipboardHTML(html: string) {
 		const kind = attr('data-node-type') ?? attr('data-type');
 		const tasks = kind === 'taskList' || node.hasAttribute('data-task-list');
 		const item = kind === 'taskItem' || node.hasAttribute('data-task-state');
-		const href = attr('href') ?? attr('data-card-url');
-		const tag = tasks ? 'ul' : item ? 'li' : link(href) ? 'a' : node.localName;
+		const card = cardTarget(node);
+		if (card) {
+			const atom = document.createElement(card.block ? 'div' : 'span');
+			atom.dataset.cardUrl = card.url;
+			atom.dataset.nodeType = card.type;
+			atom.textContent = card.url;
+			return parent.append(atom);
+		}
+		const href = attr('href');
+		const tag = tasks ? 'ul' : item ? 'li' : safe(href) ? 'a' : node.localName;
 		if (tag === 'img') return parent.append(attr('alt') ?? '');
 		const out = document.createElement(tags.has(tag) ? tag : 'span');
-		if (tag === 'a' && link(href)) out.setAttribute('href', href);
+		if (tag === 'a' && safe(href)) out.setAttribute('href', href);
 		if (tasks) out.dataset.type = 'taskList';
 		if (item) {
 			out.dataset.type = 'taskItem';
@@ -46,7 +69,7 @@ export function clipboardHTML(html: string) {
 		if (style.fontStyle === 'italic') out.style.fontStyle = 'italic';
 		if (/^(underline|line-through)$/.test(style.textDecorationLine)) out.style.textDecoration = style.textDecorationLine;
 		node.childNodes.forEach((child) => copy(child, out, depth + 1));
-		if (tag === 'a' && link(href) && !out.textContent) out.textContent = href;
+		if (tag === 'a' && safe(href) && !out.textContent) out.textContent = href;
 		parent.append(out);
 	}
 	source.content.childNodes.forEach((node) => copy(node, clean, 0));
@@ -64,7 +87,7 @@ export function clipboardAdf(raw: string) {
 			case 'text': {
 				if (!n.text || typeof n.text !== 'string') throw new Error();
 				const marks = (n.marks ?? []).flatMap((m): NonNullable<Adf['marks']> => {
-					if (m.type === 'link' && link(m.attrs?.href)) return [{ type: 'link', attrs: { href: m.attrs!.href } }];
+					if (m.type === 'link' && safe(m.attrs?.href)) return [{ type: 'link', attrs: { href: m.attrs!.href } }];
 					if (['strong', 'em', 'strike', 'underline', 'code'].includes(m.type)) return [{ type: m.type }];
 					return [];
 				});
@@ -72,8 +95,11 @@ export function clipboardAdf(raw: string) {
 			}
 			case 'inlineCard':
 			case 'blockCard':
-				if (!link(attrs?.url)) throw new Error();
-				return { type, attrs: { url: attrs!.url } };
+			case 'embedCard': {
+				const card = portableCard(n);
+				if (!card) throw new Error();
+				return card;
+			}
 			case 'mention':
 				if (typeof attrs?.id !== 'string' || typeof attrs.text !== 'string') throw new Error();
 				return { type, attrs: { id: attrs.id, text: attrs.text } };
@@ -129,7 +155,8 @@ export function clipboardFiles(data: DataTransfer | null) {
 		const source = document.createElement('template');
 		source.innerHTML = html;
 		source.content.querySelectorAll('script,style,template,noscript').forEach((el) => el.remove());
-		if (source.content.textContent?.trim() || source.content.querySelector('table')) return null;
+		if (source.content.textContent?.trim() || source.content.querySelector('table') ||
+			Array.from(source.content.querySelectorAll('[data-card-url],a[href]')).some(cardTarget)) return null;
 		// Copy Image can include a URL as plain text alongside the actual file.
 		if (source.content.querySelector('img')) return data.files;
 	}
@@ -139,7 +166,14 @@ export function clipboardFiles(data: DataTransfer | null) {
 export function pasteAdf(view: EditorView, data?: DataTransfer | null) {
 	if (!data || view.state.selection.$from.parent.type.spec.code) return false;
 	const raw = adfData(data);
-	const value = raw && clipboardAdf(raw);
+	let value = raw ? clipboardAdf(raw) : undefined;
+	// A bare URL pasted at a caret becomes an inline card. Named hyperlinks, code, selected
+	// text and the text alternative of a copied file stay with the native paste path.
+	if (!value && !raw && !data.files.length && !data.getData('text/html') && view.state.selection.empty &&
+		!(view.state.storedMarks ?? view.state.selection.$from.marks()).some((m) => ['code', 'link'].includes(m.type.name))) {
+		const url = data.getData('text/plain').trim();
+		if (webUrl(url)) value = toPm({ type: 'doc', content: [{ type: 'inlineCard', attrs: { url } }] });
+	}
 	if (!value) return false;
 	try {
 		const doc = view.state.schema.nodeFromJSON(value);

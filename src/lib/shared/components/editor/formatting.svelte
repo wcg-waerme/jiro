@@ -18,7 +18,10 @@
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { rem, type Box } from '#lib/shared/helpers/ui.ts';
 	import ImageOptions from './image-options.svelte';
-	import { actions, apply, editSmartLink, initial, listItem, smartLinks, smartUrl, type Action, type Field } from './commands.ts';
+	import { displays, putSmartLink, smartLinks, editableCard, urlAtCaret } from './smart-link.ts';
+	import { webUrl } from '#lib/shared/helpers/links.ts';
+	import type { Display } from '#lib/shared/jira/smart-link.ts';
+	import { actions, apply, initial, listItem, type Action, type Field } from './commands.ts';
 
 	const { editor, attach, choosing }: { editor: Editor; attach?: () => void; choosing: boolean } = $props();
 	const touch = matchMedia('(pointer: coarse)').matches;
@@ -43,15 +46,20 @@
 	let index = $state(0);
 	let list = $state<HTMLElement>();
 	let links = $state.raw<ReturnType<typeof smartLinks>>([]);
+	let hyperlink = $state.raw<ReturnType<typeof urlAtCaret>>();
 	let stale = $state(false);
+	let display = $state<Display>('Inline');
 	const matches = $derived(items.filter((item) => (item.label + ' ' + (item.keywords ?? '')).toLowerCase().includes(query.trim().toLowerCase())));
 	const field = $derived(panel?.field);
 	const smart = $derived(field === 'Smart link URL' || field === 'Edit smart link');
+	const selected = $derived(field === 'Edit smart link' ? links[index] : undefined);
+	const modes = $derived(smart && !stale ? displays(editor, selected) : []);
 	const valid = $derived.by(() => {
 		const value = query.trim();
-		if (field === 'Link URL') return safe(value) && URL.canParse(value);
-		if (field === 'Edit smart link') return !stale && value !== links[index]?.url && smartUrl(value);
-		if (smart) return smartUrl(value);
+		if (field === 'Link URL') return safe(value);
+		if (smart) return !stale && webUrl(value) && modes.includes(display) &&
+			(!selected || value !== selected.url || display !== selected.kind) &&
+			(!hyperlink || value !== hyperlink.url || display !== 'URL');
 		return !!value || field === 'Code language';
 	});
 
@@ -146,8 +154,14 @@
 	function open(anchor: Box, field?: Field) {
 		selection = undefined;
 		slash = undefined;
+		const { $from: caret, empty } = editor.state.selection;
+		if (field === 'Link URL' && editableCard((empty ? caret.nodeBefore : caret.nodeAfter)?.attrs.adf)) field = 'Edit smart link';
+		hyperlink = field === 'Link URL' || field === 'Smart link URL' ? urlAtCaret(editor) : undefined;
+		if (hyperlink) field = 'Smart link URL';
 		panel = { anchor, field };
-		query = field ? initial(editor, field) : '';
+		display = hyperlink ? 'URL' : 'Inline';
+		stale = false;
+		query = hyperlink?.url ?? (field ? initial(editor, field) : '');
 		index = 0;
 		items = field ? [] : actions(editor);
 		if (field === 'Edit smart link') {
@@ -156,6 +170,7 @@
 			const { from, empty } = editor.state.selection;
 			index = Math.max(0, links.findIndex(({ pos, node }) => pos === from || (empty && pos + node.nodeSize === from)));
 			query = links[index]?.url ?? '';
+			display = links[index]?.kind ?? 'Inline';
 			stale = !links.length;
 		}
 		tick().then(() => {
@@ -178,8 +193,8 @@
 
 	function confirm() {
 		if (!field || !valid) return;
-		if (field === 'Edit smart link') {
-			if (!editSmartLink(editor, links[index], query.trim())) {
+		if (smart) {
+			if (!putSmartLink(editor, query.trim(), display, selected, hyperlink)) {
 				stale = true;
 				return;
 			}
@@ -289,23 +304,35 @@
 					{#if field === 'Edit smart link'}
 						{#if links.length > 1}
 							<select aria-label="Smart link" class="h-control min-w-0 truncate rounded-md border bg-card px-2"
-								value={index} onchange={(e) => { index = e.currentTarget.selectedIndex; query = links[index].url; }}>
+								value={index} onchange={(e) => { index = e.currentTarget.selectedIndex; query = links[index].url; display = links[index].kind; }}>
 								{#each links as link, i (link.pos)}
 									<option value={i}>{i + 1} · {link.kind} · {link.url}</option>
 								{/each}
 							</select>
 						{/if}
-						{#if stale}<p role="alert" class="text-small text-danger">The link changed. Reopen the picker.</p>{/if}
 					{/if}
 					<input bind:this={input} type={field === 'Date' ? 'date' : 'text'} autocomplete="off" autocapitalize="off"
-						inputmode={smart ? 'url' : undefined}
+						inputmode={smart ? 'url' : undefined} readonly={selected?.structured}
 						class="h-control min-w-0 rounded-md border px-2 outline-none focus:border-accent"
 						aria-label={smart ? 'Smart link URL' : field ?? 'Search formatting'} placeholder={smart ? 'Smart link URL' : field ?? 'Search formatting…'} bind:value={query}
 						onkeydown={navigate} oninput={() => { if (!field) index = 0; }} />
+					{#if smart}
+						{#if selected?.structured}
+							<p class="text-small text-text-muted">Jira manages this address. Changing its display keeps the original data.</p>
+						{/if}
+						<div class="flex gap-0.5 rounded-md bg-hover p-0.5" role="group" aria-label="Link display">
+							{#each modes as mode (mode)}
+								<button type="button" class="h-control min-w-0 flex-1 rounded-inner text-small text-text-muted hover:text-text aria-pressed:bg-card aria-pressed:text-text pointer-coarse:min-h-11"
+									aria-pressed={mode === display} onclick={() => display = mode}>{mode}</button>
+							{/each}
+						</div>
+						{#if display === 'Embed'}<p class="text-small text-text-muted">Jiro shows a preview. Open the link to interact.</p>{/if}
+						{#if stale}<p role="alert" class="text-small text-danger">The link changed. Reopen the picker.</p>{/if}
+					{/if}
 					{#if field}
 						<div class="flex items-center justify-end gap-2">
-							{#if field === 'Link URL' && active.includes('link')}
-								<button type="button" class="mr-auto h-control rounded-md px-2 hover:bg-hover" onclick={() => { editor.commands.unsetLink(); close(); }}>Remove link</button>
+							{#if hyperlink || (field === 'Link URL' && active.includes('link'))}
+								<button type="button" class="mr-auto h-control rounded-md px-2 hover:bg-hover" onclick={() => { editor.chain().extendMarkRange('link').unsetLink().run(); close(); }}>Remove link</button>
 							{/if}
 							<button type="button" class="h-control rounded-md px-2 hover:bg-hover" onclick={close}>Cancel</button>
 							<button type="button" class="h-control rounded-md bg-accent px-3 text-on-accent disabled:opacity-50" disabled={!valid} onclick={confirm}>Apply</button>
