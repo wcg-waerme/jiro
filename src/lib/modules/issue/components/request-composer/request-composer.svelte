@@ -4,10 +4,10 @@
 	import X from '@lucide/svelte/icons/x';
 	import { Editor } from '#lib/shared/components/editor/index.ts';
 	import { clipboardFiles } from '#lib/shared/components/editor/clipboard.ts';
-	import { toAdf, type Pm } from '#lib/shared/jira/adf.ts';
+	import { plainDocument, toAdf, type Pm } from '#lib/shared/jira/adf.ts';
 	import LockKeyhole from '@lucide/svelte/icons/lock-keyhole';
 	import Mail from '@lucide/svelte/icons/mail';
-	import { beginDraft, draftsFor, findPeople, open, sendCustomerDocument, postRequestComment, registerComposer, requestFiles, setRequestFiles, sameSession, type RequestAudience } from '#lib/modules/issue/model/index.ts';
+	import { beginDraft, draftsFor, findPeople, linkedIssue, open, sendCustomerDocument, postRequestComment, registerComposer, requestFiles, setRequestFiles, sameSession, type RequestAudience } from '#lib/modules/issue/model/index.ts';
 	import type { Issue, Me } from '#lib/shared/jira/api.ts';
 
 	let { issue, account, newest, form = $bindable(), hasDraft = $bindable(false), onerror }: {
@@ -35,17 +35,12 @@
 	const saved = drafts?.get()[slot('formatted')];
 	const empty = (): Pm => ({ type: 'doc', content: [{ type: 'paragraph' }] });
 	let doc = $state<Pm>(typeof saved === 'object' ? saved : empty());
-	// New Cloud replies use one editor. Plain drafts from older versions and
-	// failed transitions retain their own slot until the agent edits or sends them.
+	// Older drafts and failed transitions keep a separate plain text slot.
 	const cloudReply = $derived(audience === 'public' && owner.kind === 'cloud');
 	let fromText = $state(false);
 	let revision = $state(0);
 	const documentBody = $derived(toAdf(doc));
-	const content = $derived<Pm>(fromText ? {
-		type: 'doc', content: bodies.public.split('\n').map((text) => ({
-			type: 'paragraph', content: text ? [{ type: 'text', text }] : []
-		}))
-	} : doc);
+	const content = $derived(fromText ? plainDocument(bodies.public) : doc);
 
 	// Only plain paragraphs and explicit line breaks round-trip through JSM's
 	// text field. Keep links, mentions, lists and other formatting in ADF.
@@ -71,7 +66,13 @@
 	const staged = $derived(files.internal.length + files.public.length);
 	let sending = $state(false);
 	let expanded = $state(false);
-	const conflict = $derived(message === undefined && files.public.length > 0);
+	const formatted = $derived(message === undefined);
+	const attachmentHint = 'Use plain text to attach files to a customer reply.';
+	let blockedFile = $state(false);
+	// A tab can reopen a draft formatted elsewhere with files still staged here.
+	// Keep both visible in that case, and never flatten the restored document.
+	const conflict = $derived(formatted && files.public.length > 0);
+	const richEditor = $derived(cloudReply && (!files.public.length || conflict));
 	let mounted = true;
 	onDestroy(() => (mounted = false));
 	for (const target of ['internal', 'public'] as const) {
@@ -92,6 +93,7 @@
 	}));
 	function editDocument(value: Pm) {
 		doc = value;
+		if (!formatted) blockedFile = false;
 		if (!sameSession(owner)) return;
 		drafts?.setKey(slot('formatted'), toAdf(value) ? value : undefined);
 		if (fromText) {
@@ -116,6 +118,7 @@
 		if (sending || !sameSession(owner)) return;
 		expanded = true;
 		if (target !== audience) {
+			blockedFile = false;
 			if (target === 'public') {
 				refreshReply();
 				fromText = !documentBody && !!bodies.public;
@@ -126,19 +129,31 @@
 		form?.querySelector<HTMLElement>('[contenteditable=true], textarea')?.focus({ preventScroll: true });
 	}
 	const hasText = $derived(message === undefined ? !!documentBody : !!message.trim());
+	const canSend = $derived(!sending && !conflict && !(formatted && blockedFile) && (hasText || files[audience].length > 0));
 	const compact = $derived(!expanded && audience === 'internal' && !sending && !errors.internal && !hasDraft);
 	$effect(() => {
 		hasDraft = !!staged || !!documentBody || !!bodies.public || !!bodies.internal;
 	});
 
-	function stage(list: FileList | null, event?: Event) {
+	async function stage(list: FileList | null, event?: Event) {
 		if (!list?.length) return;
 		event?.preventDefault();
 		event?.stopPropagation();
 		if (sending) return;
+		if (formatted) {
+			blockedFile = true;
+			return;
+		}
+		const switching = richEditor;
 		setRequestFiles(owner, key, audience, [...files[audience], ...list]);
+		if (switching) {
+			await tick();
+			if (cloudReply) form?.querySelector('textarea')?.focus({ preventScroll: true });
+		}
 	}
 	function write(value: string) {
+		// Editing with attachments changes the input, never the active draft slot.
+		if (useDocument) return editDocument(plainDocument(value));
 		bodies[audience] = value;
 		if (sameSession(owner)) drafts?.setKey(slot(audience), value.trim() ? value : undefined);
 	}
@@ -147,7 +162,7 @@
 		const target = audience;
 		const text = message;
 		const attachments = [...files[target]];
-		if (sending || conflict || (!hasText && !attachments.length) || !sameSession(owner) || issue.key !== key) return;
+		if (!canSend || !sameSession(owner) || issue.key !== key) return;
 		const finish = beginDraft(owner.site, owner.user.id, slot(useDocument ? 'formatted' : target), useDocument ? doc : bodies[target]);
 		if (!finish) return;
 		sending = true;
@@ -197,20 +212,20 @@
 		{/each}
 	</div>
 	{#snippet attach()}
-		<button type="button" aria-label="Attach files" title="Attach files" disabled={sending}
-			class="grid size-7 shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover pointer-coarse:size-11" onclick={() => picker?.click()}>
+		<button type="button" aria-label="Attach files" title={formatted ? attachmentHint : 'Attach files'} disabled={sending || formatted}
+			class="grid size-7 shrink-0 place-items-center rounded-md text-text-muted enabled:hover:bg-hover disabled:opacity-40 pointer-coarse:size-11" onclick={() => picker?.click()}>
 			<Paperclip class="size-icon-sm" />
 		</button>
 	{/snippet}
 	{#snippet sendButton()}
-		<button type="submit" class="min-h-control shrink-0 rounded-md bg-accent px-2.5 text-small font-medium text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={sending || conflict || (!hasText && !files[audience].length)}>
+		<button type="submit" class="min-h-control shrink-0 rounded-md bg-accent px-2.5 text-small font-medium text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={!canSend}>
 			{sending ? 'Sending…' : audience === 'internal' ? 'Save internal note' : 'Send reply'}
 		</button>
 	{/snippet}
-	{#if cloudReply}
+	{#if richEditor}
 		<div class="min-w-0" inert={sending}>
 			{#key revision}
-				<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" {content} onchange={editDocument} people={findPeople} label="Customer reply" placeholder="Write a customer reply…" onsubmit={send}>
+				<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" {content} onchange={editDocument} people={findPeople} {linkedIssue} label="Customer reply" placeholder="Write a customer reply…" onsubmit={send}>
 					{#snippet submit()}
 						{@render attach()}
 						{@render sendButton()}
@@ -218,12 +233,6 @@
 				</Editor>
 			{/key}
 		</div>
-		{#if !fromText && bodies.public}
-			<p class="px-1 text-small text-text-muted" role="status">
-				{#if documentBody}Another unsent reply is saved separately.
-				{:else}<button type="button" class="text-link hover:underline" disabled={sending} onclick={() => { fromText = true; revision++; }}>Resume other unsent reply</button>{/if}
-			</p>
-		{/if}
 	{:else}
 		<textarea rows="1"
 			class="field-sizing-content min-h-control w-full min-w-0 resize-none bg-transparent px-1 py-1 text-text outline-none placeholder:text-text-faint pointer-coarse:py-2.5"
@@ -231,11 +240,17 @@
 			aria-label={audience === 'internal' ? 'Internal note' : 'Customer reply'}
 			readonly={sending}
 			onfocus={() => (expanded = true)}
-			value={bodies[audience]} oninput={(e) => write(e.currentTarget.value)}
+			value={message} oninput={(e) => write(e.currentTarget.value)}
 			onkeydown={(e) => !e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), send())}
 		></textarea>
 	{/if}
-	<input hidden type="file" multiple bind:this={picker} aria-label="Request attachments"
+	{#if cloudReply && !fromText && bodies.public}
+		<p class="px-1 text-small text-text-muted" role="status">
+			{#if documentBody}Another unsent reply is saved separately.
+			{:else}<button type="button" class="text-link hover:underline" disabled={sending} onclick={() => { fromText = true; revision++; }}>Resume other unsent reply</button>{/if}
+		</p>
+	{/if}
+	<input hidden type="file" multiple bind:this={picker} aria-label="Request attachments" disabled={sending || formatted}
 		onchange={(e) => { stage(e.currentTarget.files); e.currentTarget.value = ''; }} />
 	{#each files[audience] as file, i}
 		<div class="flex min-w-0 items-center gap-1 rounded-md border px-2 text-small">
@@ -247,14 +262,21 @@
 			</button>
 		</div>
 	{/each}
-	{#if files[audience].length}<p class="px-1 text-small text-text-muted">Files stay in this tab until sent.</p>{/if}
+	{#if files[audience].length}
+		<p class="px-1 text-small text-text-muted">{#if cloudReply && !conflict}Replies with files use plain text. {/if}Files stay in this tab until sent.</p>
+	{/if}
 	{#if conflict}
 		<p class="px-1 text-small text-warning" role="alert">
 			Remove the files or formatting, or <a class="underline" href="{owner.site}/browse/{key}" target="_blank" rel="noreferrer">write this reply in Jira</a> to send both.
 		</p>
+	{:else if formatted && blockedFile}
+		<p class="px-1 text-small text-warning" role="alert">
+			No files added. {attachmentHint}
+			<button type="button" class="min-h-control underline pointer-coarse:min-h-11" onclick={() => (blockedFile = false)}>Dismiss</button>
+		</p>
 	{/if}
 	{#if errors[audience]}<p class="px-1 text-small text-danger" role="alert">{errors[audience]}</p>{/if}
-	{#if !compact && !cloudReply}
+	{#if !compact && !richEditor}
 		<div class="flex min-w-0 items-center justify-between gap-1">
 			{@render attach()}
 			{@render sendButton()}

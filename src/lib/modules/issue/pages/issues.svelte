@@ -12,8 +12,10 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { SvelteSet } from 'svelte/reactivity';
 	import Star from '@lucide/svelte/icons/star';
+	import Share2 from '@lucide/svelte/icons/share-2';
+	import { ViewSharing } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
-	import { canPin, favoriteIds, jiraStars, favoriteAction, refreshFavorites, toggleFavorite } from '#lib/modules/views/model/index.ts';
+	import { canPin, favoriteIds, jiraStars, favoriteAction, refreshFavorites, toggleFavorite, viewScopes } from '#lib/modules/views/model/index.ts';
 	import Command from '@lucide/svelte/icons/command';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
@@ -357,7 +359,7 @@
 	setContext('sheet-actions', sideActions);
 	function closeMenus() {
 		drawer = false;
-		displayMenu = filterPicker = null;
+		shareMenu = displayMenu = filterPicker = null;
 		searchFields?.dismiss();
 		inboxList?.dismiss();
 	}
@@ -599,7 +601,7 @@
 		const el = (target as Element).closest<HTMLElement>('[data-key]');
 		const issue = el && $issues[el.dataset.key!];
 		if (!issue) return false;
-		picker = filterPicker = displayMenu = null;
+		picker = filterPicker = shareMenu = displayMenu = null;
 		hovered = null;
 		cursor = issue.key;
 		menu = { anchor: { left: x, top: y, right: x, bottom: y }, owner: el, issue };
@@ -657,6 +659,7 @@
 	}
 
 	let filterPicker = $state<{ anchor: Box; owner: Element } | null>(null);
+	let shareMenu = $state<{ anchor: Box; owner: Element } | null>(null);
 	let displayMenu = $state<{ anchor: Box; owner: Element } | null>(null);
 	const toggleFrom = (cur: { owner: Element } | null, e: MouseEvent) => (cur?.owner === e.currentTarget ? null : { anchor: (e.currentTarget as Element).getBoundingClientRect(), owner: e.currentTarget as Element });
 
@@ -826,7 +829,7 @@
 	onNavigate(({ from, to, complete, shallow }) => {
 		if (shallow) return;
 		drawer = false;
-		rowProp = moving = menu = completing = picker = filterPicker = displayMenu = null;
+		rowProp = moving = menu = completing = picker = filterPicker = shareMenu = displayMenu = null;
 		typed = naming = null;
 		if (to?.params?.view === 'search' && !to.params.key && from?.params?.view !== 'search') {
 			complete.then(() => document.querySelector<HTMLInputElement>('main input[name=q]')?.focus({ preventScroll: true }), () => {});
@@ -1261,6 +1264,14 @@
 									<button class="grid size-control place-items-center" aria-label="Find in view" onclick={findInView}><TextSearch class="size-icon" /></button>
 								{/if}
 								{#if filterView && !(narrow && localOpen)}
+									{#if $me.kind === 'cloud'}
+										{@const scope = $viewScopes[base.id]}
+										<button class="flex min-h-control min-w-control shrink-0 items-center justify-center gap-1 rounded-md px-2 text-small text-text-muted hover:bg-hover hover:text-text" aria-label="Share view"
+											title={scope ? 'Share view · ' + scope : 'Share view'} onclick={(e) => shareMenu = toggleFrom(shareMenu, e)}>
+											<Share2 class="size-icon-sm" />
+											{#if scope && !narrow && !compact}<span>{scope}</span>{/if}
+										</button>
+									{/if}
 									<button class="min-h-control rounded-md px-2 text-small text-text-muted aria-pressed:text-accent" aria-label="Edit view query" aria-pressed={editQuery} onclick={() => {
 										if (editQuery) { editQuery = false; typed = null; }
 										else editJql();
@@ -1441,6 +1452,11 @@
 		<FilterPicker anchor={filterPicker.anchor} owner={filterPicker.owner} onpeople={selectPeople} onfacets={selectFacets} {all} {persons} {chosen} {facets} onrules={view.jql ? editRules : undefined} rulesLabel={filterView ? 'Edit view rules' : 'Rules'} onclear={clearFilter} hasRules={!!rules} onclose={() => (filterPicker = null)} />
 	{/if}
 
+	{#if shareMenu && filterView}
+		{#key base.id}
+			<ViewSharing {...shareMenu} view={base} onclose={() => shareMenu = null} />
+		{/key}
+	{/if}
 	{#if displayMenu}
 		<DisplayMenu anchor={displayMenu.anchor} owner={displayMenu.owner} view={view.id} {mode} group={groupOf(view)} onsave={saveAs} {saving} onrefresh={syncNow} onmore={capped ? () => more(results).catch(report) : undefined} {count} onclose={() => (displayMenu = null)} />
 	{/if}

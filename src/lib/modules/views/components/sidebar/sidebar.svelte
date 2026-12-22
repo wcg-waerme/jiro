@@ -48,10 +48,8 @@
 	import { SECTIONS, sidebarSettings, sortOf, type Section } from '#lib/modules/views/model/index.ts';
 	import { byActivity, lastChanges } from '#lib/modules/views/model/sidebar.ts';
 	import PersonalSettings from './personal-settings.svelte';
-	import { boards, BUILTIN, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, unreadInbox, teamError, teamViews } from '#lib/modules/views/model/index.ts';
-	import { teamIcons } from './team-icons.ts';
-	import TeamViewMenu from './team-view.svelte';
-	import type { TeamView } from '#lib/shared/jira/team-view.ts';
+	import { boards, BUILTIN, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, unreadInbox, teamError, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
+	import { sharedIcon, viewIcons, ViewSharing } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { accounts, error, fail, me, offline } from '#lib/modules/session/model/index.ts';
 	import { switchTo } from '#lib/modules/app/model/index.ts';
@@ -136,7 +134,7 @@
 	type Target = { name: string; view?: View; group?: string | null };
 	type Menu = Target & { anchor: Box; owner: HTMLElement };
 	let menu = $state<Menu | null>(null);
-	let team = $state.raw<{ view: View; initial?: TeamView; anchor: Box }>();
+	let sharing = $state.raw<{ view: View; anchor: Box }>();
 	let problem = $state('');
 	let naming = $state<{ anchor: Box; from: string | null; name: string } | null>(null);
 	let saving = $state(false);
@@ -268,9 +266,9 @@
 				for (const f of folders) if (!placedIds(f).includes(view.id))
 					items.push({ label: `Move to ${f.name}`, Icon: Folder, run: () => action(moveFavorite(view.id, f.name)) });
 			}
-			if ($me?.oauth && view.id.startsWith('f-') && $teamViews[view.id]?.owner !== false)
-				items.push({ label: 'Team view…', Icon: teamIcons.People,
-					run: () => team = { view, initial: $teamViews[view.id], anchor } });
+			if ($me?.kind === 'cloud' && /^f-\d+$/.test(view.id))
+				items.push({ label: 'Share…', Icon: viewIcons.People,
+					run: () => sharing = { view, anchor } });
 			if (view.board) {
 				const off = hidden.includes(view.id);
 				items.push({ label: off ? 'Show board' : 'Hide board', Icon: off ? Eye : EyeOff, run: () => toggleBoard(view.id) });
@@ -338,8 +336,8 @@
 	{@const builtin = BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
 	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || v.id.startsWith('f-') || !!v.board)}
 	{@const issue = v.id.startsWith('i-')}
-	{@const shared = $teamViews[v.id]}
-	{@const Icon = shared ? teamIcons[shared.symbol] : ICONS[v.id] ?? (issue ? Ticket : v.id.startsWith('b-') ? Kanban : v.release ? Rocket : PanelsTopLeft)}
+	{@const shared = sharedIcon($viewScopes[v.id], $teamViews[v.id]?.symbol)}
+	{@const Icon = shared ?? ICONS[v.id] ?? (issue ? Ticket : v.id.startsWith('b-') ? Kanban : v.release ? Rocket : PanelsTopLeft)}
 	{@const count = fresh(v)}
 	<div role="group" aria-label={v.name} data-rank={group === undefined ? undefined : v.id} data-group={group}
 		class="{row} {indicator(target)} {active ? 'bg-selected text-text' : 'text-text-muted max-md:text-text hover:text-text'}"
@@ -350,7 +348,7 @@
 			{#if v.id.startsWith('p-')}<span class="grid size-icon shrink-0 place-items-center"><ProjectIcon name={v.name} avatar={v.avatar} /></span>
 			{:else}<Icon class="size-icon shrink-0 text-text-muted" />{/if}
 			<span class="flex-1 truncate">{v.name}</span>
-			{#if shared}<span class="sr-only">Team view</span>{/if}
+			{#if shared}<span class="sr-only">Shared</span>{/if}
 			{#if count}<span class="shrink-0 rounded-full bg-selected px-1.5 text-tiny font-medium text-accent tabular-nums" aria-label="{count} unread" title="{count} unread">{count > 99 ? '99+' : count}</span>{/if}
 		</button>
 		{#if hasMenu}{@render actions(target)}{/if}
@@ -499,8 +497,10 @@
 	</Picker>
 {/if}
 
-{#if team}
-	<TeamViewMenu {...team} onclose={() => team = undefined} />
+{#if sharing}
+	{#key sharing.view.id}
+		<ViewSharing {...sharing} onclose={() => sharing = undefined} />
+	{/key}
 {/if}
 
 {#if naming}

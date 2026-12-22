@@ -2,13 +2,16 @@
 	import { Editor, generateHTML } from '@tiptap/core';
 	import type { SuggestionProps } from '@tiptap/suggestion';
 	import { toPm, type Adf, type File as Attached, type Pm } from '#lib/shared/jira/adf.ts';
-	import { extensions, type Person } from './schema.ts';
+	import { clipboardSerializer, extensions, type Person } from './schema.ts';
 	import './editor.css';
 
-	const SCHEMA = extensions();
+	import type { LinkedIssue } from './smart-link.ts';
 
-	/** A comment to show, not edit; `files`: the issue's attachments its media show. */
-	export const html = (adf: Adf | null, files?: Attached[], missingHref?: string) => generateHTML(toPm(adf, files, missingHref), SCHEMA);
+	/** Static comments use the same schema and site-bound previews as editable content. */
+	export function commentRenderer(lookup: LinkedIssue) {
+		const schema = extensions('', undefined, lookup);
+		return (adf: Adf | null, files?: Attached[], missingHref?: string) => generateHTML(toPm(adf, files, missingHref), schema);
+	}
 </script>
 
 <script lang="ts">
@@ -30,6 +33,7 @@
 		placeholder = '',
 		label,
 		people,
+		linkedIssue,
 		upload,
 		uploading = $bindable(0),
 		onsave,
@@ -42,6 +46,7 @@
 		doc?: Pm;
 		placeholder?: string;
 		label?: string;
+		linkedIssue?: LinkedIssue;
 		people?: (query: string, early?: (cached: User[]) => void) => Promise<User[]>;
 		/** Attaches pasted or dropped files and answers the nodes that show them, put in at the cursor. */
 		upload?: (files: File[]) => Promise<Pm[]>;
@@ -169,7 +174,8 @@
 							return true;
 						}
 					})
-				}
+				},
+				linkedIssue
 			),
 			content,
 			editorProps: {
@@ -185,6 +191,7 @@
 					}
 					return formatting?.keydown(e) ?? false;
 				},
+				clipboardSerializer: clipboardSerializer(),
 				transformPastedHTML: clipboardHTML,
 				handlePaste: (v, e) => pasteAdf(v, e.clipboardData) || files(clipboardFiles(e.clipboardData)),
 				handleDrop: (v, e) => files(e.dataTransfer?.files ?? null, v.posAtCoords({ left: e.clientX, top: e.clientY })?.pos)

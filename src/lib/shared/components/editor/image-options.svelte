@@ -3,20 +3,17 @@
 	import Link from '@lucide/svelte/icons/link';
 	import { Editor } from '@tiptap/core';
 	import type { Node } from '@tiptap/pm/model';
-	import { captionDoc, safe, withCaption, type Adf, type View } from '#lib/shared/jira/adf.ts';
+	import { captionDoc, safe, withCaption } from '#lib/shared/jira/adf.ts';
 	import { clipboardHTML } from './clipboard.ts';
+	import { occurrences, unchanged } from './atoms.ts';
 	import { apply } from './commands.ts';
 	import { inline } from './inline-tools.ts';
 	import { captionExtensions } from './schema.ts';
 
 	const { editor, close }: { editor: Editor; close: () => void } = $props();
 
-	// Pick by position, since a single screenshot may be used twice with different captions.
-	const images: { node: Node; pos: number; view: View; adf: Adf }[] = [];
-	untrack(() => editor.state.doc.descendants((node, pos) => {
-		const { adf, view } = node.attrs;
-		if (adf?.type === 'mediaSingle' && view?.files?.[0]?.mime.startsWith('image/')) images.push({ node, pos, adf, view });
-	}));
+	const images = untrack(() => occurrences(editor, (item) =>
+		item.adf.type === 'mediaSingle' && item.view.files?.[0]?.mime.startsWith('image/') ? item : undefined));
 	let index = $state(0);
 	const image = $derived(images[index]);
 	let width = $state('');
@@ -27,7 +24,7 @@
 	let active = $state<string[]>([]);
 	let url = $state<string>();
 	let input = $state<HTMLInputElement>();
-	const valid = $derived(url === undefined || (safe(url.trim()) && URL.canParse(url.trim())));
+	const valid = $derived(url === undefined || safe(url.trim()));
 	const button = 'grid size-control shrink-0 place-items-center rounded-md hover:bg-hover aria-pressed:bg-accent-tint aria-pressed:text-accent pointer-coarse:size-11';
 
 	// Draft edits stay here until Apply. Changing the selected occurrence also resets undo.
@@ -75,7 +72,7 @@
 		if (url !== undefined) setLink();
 		const { node, pos, adf, view } = image;
 		const { doc, tr } = editor.state;
-		if (pos >= doc.content.size || doc.nodeAt(pos) !== node) return (error = true);
+		if (!unchanged(doc, image)) return (error = true);
 		const changed = !caption.state.doc.eq(original);
 		const next = changed ? withCaption(adf, caption.getJSON()) : { ...adf };
 		const display = { ...view };

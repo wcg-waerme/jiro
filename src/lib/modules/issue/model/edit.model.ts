@@ -3,6 +3,7 @@ import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { api, attachment, dur, JiraError, type Attachment, type Comment, type Issue, type Item, type Link, type LinkType, type Ref, type Rich, type Sprint, type Transition, type User } from '#lib/shared/jira/api.ts';
+import { plainDocument } from '#lib/shared/jira/adf.ts';
 import { change, editor, rebuild, type Change, type Opt } from '#lib/shared/jira/fields.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { editable, editableOf, issues, mediaIdOf, open, path, put, sprintChange, sprintField, type Editable } from './issue.model.ts';
@@ -311,11 +312,7 @@ export async function transition(key: string, t: Transition, fields?: Record<str
 		if (!message || !sameSession(account)) return;
 		const ordinary = message.audience === 'ordinary';
 		const slot = ordinary ? key : `${key}:jsm:${message.audience}`;
-		restoreDraft(account.site, account.user.id, slot, ordinary && account.kind === 'cloud' ? {
-			type: 'doc', content: message.text.split(/\r?\n/).map((text) => ({
-				type: 'paragraph', content: text ? [{ type: 'text', text }] : []
-			}))
-		} : message.text);
+		restoreDraft(account.site, account.user.id, slot, ordinary && account.kind === 'cloud' ? plainDocument(message.text) : message.text);
 	};
 	let retried = false;
 	for (;;) {

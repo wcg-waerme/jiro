@@ -1,48 +1,12 @@
 // Shared by the slash menu and the touch-friendly formatting picker.
 import type { Editor } from '@tiptap/core';
-import type { Node } from '@tiptap/pm/model';
+import { editableCard } from './smart-link.ts';
 import { toPm, type Adf } from '#lib/shared/jira/adf.ts';
 
 export type Field = 'Link URL' | 'Smart link URL' | 'Edit smart link' | 'Section title' | 'Code language' | 'Status text' | 'Date' | 'Image options';
 export type Action = { label: string; keywords?: string; field?: Field; run?: (e: Editor) => void };
 
 export const listItem = (e: Editor) => e.isActive('taskItem') ? 'taskItem' : e.isActive('listItem') ? 'listItem' : null;
-
-export function smartUrl(value: unknown): value is string {
-	if (typeof value !== 'string' || !/^https?:\/\/[^\s\\]+$/i.test(value) || !URL.canParse(value)) return false;
-	const url = new URL(value);
-	return !url.username && !url.password;
-}
-
-// Cards carrying structured data are opaque. Changing just their URL could leave two different targets.
-function cardKind(adf?: Adf) {
-	if (!adf?.attrs || typeof adf.attrs !== 'object' || 'data' in adf.attrs || !smartUrl(adf.attrs.url)) return;
-	if (adf.type === 'inlineCard') return 'Inline';
-	if (adf.type === 'blockCard') return 'Card';
-	if (adf.type === 'embedCard') return 'Embed';
-}
-
-type SmartLink = { node: Node; pos: number; kind: string; url: string };
-
-export function smartLinks(e: Editor) {
-	const links: SmartLink[] = [];
-	e.state.doc.descendants((node, pos) => {
-		const kind = cardKind(node.attrs.adf);
-		if (kind) links.push({ node, pos, kind, url: node.attrs.adf.attrs.url });
-	});
-	return links;
-}
-
-export function editSmartLink(e: Editor, { node, pos }: SmartLink, url: string) {
-	const { doc, tr } = e.state;
-	// A pending upload can move a card while the picker is open, even onto an identical link.
-	if (pos >= doc.content.size || doc.nodeAt(pos) !== node || !smartUrl(url)) return false;
-	const { adf, view } = node.attrs;
-	e.view.dispatch(tr.setNodeMarkup(pos, undefined, {
-		...node.attrs, adf: { ...adf, attrs: { ...adf.attrs, url } }, view: { ...view, href: url, text: url }
-	}));
-	return true;
-}
 
 const table: Action[] = [
 	{ label: 'Add row below', run: (e) => e.commands.addRowAfter() },
@@ -63,7 +27,7 @@ export function actions(e: Editor): Action[] {
 	let hasCard = false;
 	e.state.doc.descendants(({ attrs }) => {
 		if (attrs.adf?.type === 'mediaSingle' && attrs.view?.files?.[0]?.mime.startsWith('image/')) hasImage = true;
-		if (!hasCard && cardKind(attrs.adf)) hasCard = true;
+		if (!hasCard && editableCard(attrs.adf)) hasCard = true;
 		return !hasImage || !hasCard;
 	});
 	if (hasImage) items.push({ label: 'Image options', keywords: 'size width caption', field: 'Image options' });
@@ -140,9 +104,6 @@ export function apply(e: Editor, field: Field, value: string) {
 			}
 			break;
 		}
-		case 'Smart link URL':
-			insert(e, { type: 'inlineCard', attrs: { url: value } });
-			break;
 		case 'Status text':
 			insert(e, { type: 'status', attrs: { text: value, color: 'neutral', localId: crypto.randomUUID() } });
 			break;

@@ -1,7 +1,8 @@
 // bun test: Jira Cloud's ADF through Tiptap and back
 import { expect, test } from 'bun:test';
 import { getSchema } from '@tiptap/core';
-import { captionDoc, mediaNode, toAdf, toPm, withCaption, type Adf, type File } from '#lib/shared/jira/adf.ts';
+import { portableCard, smartCard } from '#lib/shared/jira/smart-link.ts';
+import { plainDocument, captionDoc, mediaNode, toAdf, toPm, withCaption, type Adf, type File } from '#lib/shared/jira/adf.ts';
 import { captionExtensions, extensions } from '#lib/shared/components/editor/schema.ts';
 import { clipboardAdf } from '#lib/shared/components/editor/clipboard.ts';
 
@@ -235,4 +236,30 @@ test('a partially resolved media group keeps the working preview and a route to 
 	const href = 'https://jira.invalid/browse/DEMO-1';
 	expect(toPm(source, [file], href).content![0].attrs?.view).toMatchObject({ files: [file], href });
 	expect(roundTrip(source, [file])).toEqual(source);
+});
+
+test('plain drafts keep empty lines when switching editors', () => {
+	const value = plainDocument('One\r\n\r\nTwo\n');
+	expect(value.content?.map((row) => row.content)).toEqual([[t('One')], [], [t('Two')], []]);
+});
+
+test('Smart Links preserve provider data on edit and only carry safe, portable links across documents', () => {
+	const url = 'https://docs.example.org/a?x=1#notes';
+	const data = { data: { name: 'Design', summary: 'Plan', url: [{ href: url }] }, meta: { auth: 'private' } };
+	const block = { type: 'blockCard', attrs: { data, localId: 'original' } };
+	const list = { type: 'blockCard', attrs: { url, datasource: { id: 'list', parameters: { query: 'example' } } } };
+	const embed = { type: 'embedCard', attrs: { url, layout: 'wide', width: 75, originalHeight: 900 } };
+	expect(smartCard(block)).toMatchObject({ title: 'Design', summary: 'Plan', url, structured: true });
+	expect(smartCard(list)?.list).toBe(true);
+	expect(roundTrip(doc(block, list, embed))).toEqual(doc(block, list, embed));
+	expect(toAdf(clipboardAdf(JSON.stringify(doc(block, embed)))!)).toEqual(doc(
+		{ type: 'blockCard', attrs: { url } }, { type: 'embedCard', attrs: { url, layout: 'wide', width: 75 } }
+	));
+	expect(portableCard({ type: 'embedCard', attrs: { url, layout: 'unexpected', width: 120 } })?.attrs).toEqual({ url, layout: 'center' });
+	for (const bad of ['javascript:alert(1)', 'https://user@site.test', 'https://a.test/\nb', 'https://a.test\\host', ['https://a.test', 'https://b.test']]) {
+		const opaque = { type: 'inlineCard', attrs: { data: { name: 'Title', url: bad } } };
+		expect(smartCard(opaque)?.url).toBeUndefined();
+		expect(clipboardAdf(JSON.stringify(doc(p(opaque))))).toBeUndefined();
+		expect(roundTrip(doc(p(opaque)))).toEqual(doc(p(opaque)));
+	}
 });

@@ -4,13 +4,13 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { assign, each, editable, issues, moveAllToStatus, people, prioritize, searchPeople, setLabels, transitionsOf } from '#lib/modules/issue/model/index.ts';
-	import { Avatar } from '#lib/shared/components/avatar/index.ts';
+	import { assign, each, editable, issues, moveAllToStatus, prioritize, setLabels, transitionsOf } from '#lib/modules/issue/model/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
+	import { UserPicker, LabelPicker } from '#lib/modules/issue/components/field-pickers/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
-	import type { Status, User } from '#lib/shared/jira/api.ts';
+	import type { Status } from '#lib/shared/jira/api.ts';
 	import type { Opt } from '#lib/shared/jira/fields.ts';
 
 	// one property of one issue or several (a row's, the marked rows'): a picker, and the change made to each
@@ -40,8 +40,7 @@
 	const run = (fn: (key: string) => Promise<unknown>) => each([...keys], fn).then(report, onerror);
 
 	// a label is on when every one of them has it
-	const labels = $derived([...new Set(Object.values($issues).flatMap((i) => i.labels))].sort());
-	const common = $derived(labels.filter((l) => all.every((i) => i.labels.includes(l))));
+	const common = $derived((all[0]?.labels ?? []).filter((l) => all.every((i) => i.labels.includes(l))));
 	function toggleLabel(l: string) {
 		const on = common.includes(l);
 		run((k) => {
@@ -65,18 +64,14 @@
 		{#snippet icon(s: Status)}<StatusIcon cat={s.cat} name={s.name} />{/snippet}
 	</Picker>
 {:else if what === 'assignee'}
-	<Picker
+	<UserPicker
 		{anchor}
 		{owner}
 		current={same((i) => i.assignee?.id ?? '-')}
-		options={[{ id: '-', label: 'No assignee', value: null as User | null }, ...$people.map((u) => ({ id: u.id, label: u.name, value: u as User | null }))]}
 		placeholder="Assign{many} to…"
-		onquery={searchPeople}
-		onpick={(u: User | null) => run((k) => ($issues[k]?.assignee?.id === u?.id ? Promise.resolve() : assign(k, u)))}
+		onpick={(u) => run((k) => ($issues[k]?.assignee?.id === u?.id ? Promise.resolve() : assign(k, u)))}
 		{onclose}
-	>
-		{#snippet icon(u: User | null)}<Avatar user={u} />{/snippet}
-	</Picker>
+	/>
 {:else if what === 'priority'}
 	<Picker
 		{anchor}
@@ -90,14 +85,11 @@
 		{#snippet icon(p: Opt)}<JiraIcon url={p.icon} title="" />{/snippet}
 	</Picker>
 {:else}
-	<Picker
+	<LabelPicker
 		{anchor}
 		{owner}
-		multi
 		current={common}
-		options={labels.map((l) => ({ id: l, label: l, value: l }))}
 		placeholder="Add or remove labels…"
-		create={(q) => ({ id: q, label: `Add “${q.replace(/\s+/g, '-')}”`, value: q.replace(/\s+/g, '-') })}
 		onpick={toggleLabel}
 		{onclose}
 	/>

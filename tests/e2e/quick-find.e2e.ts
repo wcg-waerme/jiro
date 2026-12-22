@@ -25,7 +25,7 @@ test('Quick find separates spaces, views, boards, releases and navigation even w
 	await page.route('**/api/2/avatar/123', (route) => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' }));
 	await page.route('**/api/2/project/DEMO/versions', (route) => route.fulfill({ json: [{ id: '20', name: 'Demo 2.0' }] }));
 	await page.route('**/api/2/filter/search?*', (route) => route.fulfill({
-		json: { values: [jira.filters[0], { id: '900', name: 'Demo planning', jql: 'project = DEMO' }] }
+		json: { values: [jira.filters[0], { id: '900', name: 'Demo planning', jql: 'project = DEMO', sharePermissions: [{ type: 'group' }] }] }
 	}));
 	const { box, group, selected } = await quickFind(page);
 	await expect(group('Actions').getByRole('option', { name: /New issue/ }).locator('svg')).toBeVisible();

@@ -2,6 +2,8 @@
 // renders from the cache at once and syncs with Jira behind it.
 import { atom, computed } from 'nanostores';
 import { teamViews, refreshTeamViews } from './team-views.ts';
+import { observeSharing, viewScopes } from './view-sharing.ts';
+import type { FilterSharing } from '#lib/shared/jira/team-view.ts';
 import * as db from '#lib/shared/db/db.ts';
 import { and, splitQuery, api, FIELDS, JiraError, normalize, search, stale, status, user, type Issue, type Me, type Status, type View } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
@@ -392,7 +394,7 @@ export function searchFor(q = searched.get(), c = criteria.get(), advanced = isJ
  * What Search's fields offer: the site's projects, types, statuses and priorities, fetched once per page load and kept,
  * so they're offered offline too.
  */
-export type Catalog = { projects: (Issue['project'] & { favourite?: boolean })[]; types: Array<{ name: string; icon?: string }>; statuses: Status[]; priorities: Array<{ name: string; icon?: string }> };
+export type Catalog = { projects: (Issue['project'] & { id?: string; favourite?: boolean })[]; types: Array<{ name: string; icon?: string }>; statuses: Status[]; priorities: Array<{ name: string; icon?: string }> };
 export const catalog = atom<Catalog | null>(null);
 // Quick find can open a space before a single one of its issues is cached. Keep the
 // background board and release sync scoped to the user's active spaces (projects).
@@ -416,7 +418,7 @@ function loadSpaces(force = false) {
 	return spaceList ??= (async () => {
 		const rows = account.kind === 'cloud' ? directory<JiraSpace>('api/2/project/search', account) : await api<JiraSpace[]>('GET', 'api/2/project');
 		const projects: Catalog['projects'] = [];
-		for await (const p of rows) projects.push({ key: p.key, name: p.name, avatar: p.avatarUrls?.['32x32'], favourite: p.favourite });
+		for await (const p of rows) projects.push({ id: p.id, key: p.key, name: p.name, avatar: p.avatarUrls?.['32x32'], favourite: p.favourite });
 		if (!sameSession(account)) return;
 		catalog.set({ types: [], statuses: [], priorities: [], ...catalog.get(), projects });
 		db.set('catalog', catalog.get());
@@ -610,7 +612,10 @@ export const favoriteIds = computed([filters, jiraStars, favoriteGroups], (saved
 });
 
 export async function saveFilter(name: string, jql: string, favorite = false): Promise<View> {
+	const account = me.get();
 	const f = await api('POST', 'api/2/filter', { name, jql, favourite: favorite });
+	if (!sameSession(account)) throw new Error('Your session changed.');
+	observeSharing(account, [f]);
 	const v = { id: `f-${f.id}`, name: f.name ?? name, jql: f.jql ?? jql, favourite: f.favourite ?? favorite };
 	rememberFilter(v);
 	return v;
@@ -623,7 +628,12 @@ export function openFilter(v: View) {
 
 /** Jira's filters with that in their name: the user's and those shared with them, favourite or not. */
 export async function findFilters(name: string): Promise<View[]> {
-	const r = await api('GET', `api/2/filter/search?filterName=${encodeURIComponent(name)}&expand=jql&maxResults=10`);
+	const account = me.get();
+	const snapshot = viewScopes.get();
+	const expand = account?.kind === 'cloud' ? 'jql,sharePermissions,editPermissions' : 'jql';
+	const r = await api('GET', `api/2/filter/search?filterName=${encodeURIComponent(name)}&expand=${expand}&maxResults=10`);
+	if (!sameSession(account)) return [];
+	observeSharing(account, r.values, snapshot);
 	return r.values.map((f: any) => ({ id: `f-${f.id}`, name: f.name, jql: f.jql ?? '' }));
 }
 
@@ -643,8 +653,10 @@ export const toggleIssueFavorite = (key: string) => toggleFavorite({ id: `i-${ke
 
 async function discoverFilters() {
 	const before = filters.get();
-	const cloud = me.get()?.kind === 'cloud';
-	type Filter = { id: string; name: string; jql?: string; favourite?: boolean };
+	const account = me.get();
+	const cloud = account?.kind === 'cloud';
+	const snapshot = viewScopes.get();
+	type Filter = FilterSharing & { id: string; name: string; jql?: string; favourite?: boolean };
 	let all: Filter[] | undefined;
 	try {
 		if (cloud) all = await api('GET', 'api/2/filter/my?includeFavourites=true&expand=jql,favourite');
@@ -653,7 +665,7 @@ async function discoverFilters() {
 	}
 	// Older Server/DC versions can only list favorites. Keep the cached Jira filters created in this app.
 	const result: Filter[] = all ?? await api('GET', 'api/2/filter/favourite');
-	if (!me.get() || before !== filters.get()) return;
+	if (!sameSession(account) || before !== filters.get()) return;
 	const found: SavedFilter[] = result.map((f) => ({ id: `f-${f.id}`, name: f.name, jql: f.jql ?? '', favourite: all ? !!f.favourite : true }));
 	if (!all) found.push(...before.filter((f) => f.favourite === false && !found.some((x) => x.id === f.id)));
 	// Jira omits unstarred shared filters from "my". Check the open route before replacing its list.
@@ -661,12 +673,16 @@ async function discoverFilters() {
 	if (all && id && !found.some((f) => f.id === id)) {
 		try {
 			const f = await api<Filter>('GET', 'api/2/filter/' + id.slice(2) + '?expand=jql,favourite');
-			if ('f-' + f.id === id && f.jql) found.push({ id, name: f.name, jql: f.jql, favourite: !!f.favourite });
+			if ('f-' + f.id === id && f.jql) {
+				result.push(f);
+				found.push({ id, name: f.name, jql: f.jql, favourite: !!f.favourite });
+			}
 		} catch (e) {
 			if (!(e instanceof JiraError && [403, 404].includes(e.status))) throw e;
 		}
-		if (!me.get() || before !== filters.get()) return;
+		if (!sameSession(account) || before !== filters.get()) return;
 	}
+	observeSharing(account, result, snapshot);
 	keepFilters(found);
 }
 

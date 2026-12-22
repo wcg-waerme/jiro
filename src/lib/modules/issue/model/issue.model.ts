@@ -11,6 +11,14 @@ import { projectKind, sameSession } from './service-request.ts';
 import { cloudComments } from './comments.ts';
 
 export const issues = atom<Record<string, Issue>>({});
+
+/** Resolve only the current site's issue links, without fetching or copying issue data into the document. */
+export function linkedIssue(url: URL) {
+	if (url.origin !== me.get()?.site) return;
+	const key = /^\/browse\/([a-z]\w*-\d+)\/?$/i.exec(url.pathname)?.[1];
+	return key ? issues.get()[key.toUpperCase()] : undefined;
+}
+
 /** Per `project/type` (see metaKey): the fields its edit screen has and how its issues fill them. */
 export const fieldMeta = atom<Record<string, Meta>>({});
 /**
@@ -335,6 +343,14 @@ export const people = computed([issues, known, me], (all, k, m) => {
 	return [...(m ? [m.user] : []), ...[...by.values()].sort((a, b) => a.name.localeCompare(b.name))];
 });
 
+// Sharing looks up active accounts directly. Keep issue participants and offline
+// suggestions out of that permission picker.
+export async function directoryUsers(q: string): Promise<User[]> {
+	const cloud = me.get()?.kind === 'cloud';
+	const r: any[] = await api('GET', cloud ? `api/3/user/search?query=${encodeURIComponent(q)}&maxResults=20` : `api/2/user/search?username=${encodeURIComponent(q)}&maxResults=20`);
+	return r.filter((u) => (!u.accountType || u.accountType === 'atlassian') && u.active !== false && (!cloud || u.accountId)).map((u) => user(u)!).filter((u) => u.id && u.name);
+}
+
 let searching: ReturnType<typeof setTimeout> | undefined;
 let waiting: (() => void) | undefined;
 const searched = new Set<string>();
@@ -354,9 +370,10 @@ export function searchPeople(query: string): Promise<void> {
 		searching = setTimeout(async () => {
 			waiting = undefined;
 			try {
-				const cloud = me.get()!.kind === 'cloud';
-				const r: any[] = await api('GET', cloud ? `api/3/user/search?query=${encodeURIComponent(q)}&maxResults=20` : `api/2/user/search?username=${encodeURIComponent(q)}&maxResults=20`);
-				const found = r.filter((u) => (!u.accountType || u.accountType === 'atlassian') && u.active !== false).map((u) => user(u)!);
+				const account = me.get();
+				if (!account) return done();
+				const found = await directoryUsers(q);
+				if (!sameSession(account)) return done();
 				searched.add(q);
 				if (found.some((u) => !known.get()[u.id] || known.get()[u.id].avatar !== u.avatar)) {
 					known.set({ ...known.get(), ...Object.fromEntries(found.map((u) => [u.id, u])) });

@@ -4,6 +4,9 @@
 // back exactly as it came, so editing the text around it loses nothing in Jira. Its `view` is only how it shows.
 // A table's, cell's or paragraph's extras Tiptap has no use for (layout, background, alignment) ride along in `adf` too.
 
+import { smartCard } from './smart-link.ts';
+import { webUrl } from '#lib/shared/helpers/links.ts';
+
 export type Adf = { type: string; attrs?: Record<string, any>; content?: Adf[]; marks?: Mark[]; text?: string; version?: number };
 type Mark = { type: string; attrs?: Record<string, any> };
 export type Pm = { type: string; attrs?: Record<string, any>; content?: Pm[]; marks?: Mark[]; text?: string };
@@ -50,7 +53,7 @@ const BACK_MARKS = flip(MARKS);
 const INLINE = new Set(['emoji', 'inlineCard', 'status', 'date', 'mediaInline', 'placeholder', 'inlineExtension']);
 
 /** Only web and mail links: a `javascript:` href never reaches the page. */
-export const safe = (href: unknown): href is string => typeof href === 'string' && /^(https?:|mailto:)/i.test(href);
+export const safe = (href: unknown): href is string => webUrl(href) || (typeof href === 'string' && /^mailto:/i.test(href) && URL.canParse(href));
 
 const text = (t: string, marks?: Mark[]): Pm => ({ type: 'text', text: t, ...(marks?.length ? { marks } : {}) });
 const para = (content: Pm[]): Pm => ({ type: 'paragraph', ...(content.length ? { content } : {}) });
@@ -58,6 +61,13 @@ const para = (content: Pm[]): Pm => ({ type: 'paragraph', ...(content.length ? {
 /** The text an ADF subtree reads as: what an opaque atom shows of a panel or an expand. */
 const plain = (n: Adf): string =>
 	n.type === 'text' ? (n.text ?? '') : n.type === 'hardBreak' ? '\n' : [n.attrs?.title, ...(n.content ?? []).map(plain)].filter(Boolean).join(n.content?.some((c) => c.content) ? '\n' : '');
+
+/** Keep explicit lines, including empty ones, when turning a plain Jira field or draft into editable content. */
+export function plainDocument(value: string): Pm {
+	return { type: 'doc', content: value.split(/\r?\n/).map((text) => ({
+		type: 'paragraph', content: text ? [{ type: 'text', text }] : []
+	})) };
+}
 
 /** ADF to Tiptap JSON; `files` are the issue's attachments, which the document's media are shown from. */
 export function toPm(adf: Adf | null | undefined, files: File[] = [], missingHref?: string): Pm {
@@ -81,7 +91,8 @@ export function toPm(adf: Adf | null | undefined, files: File[] = [], missingHre
 			const missing = matches.length > found.length && safe(missingHref) ? { href: missingHref, text: 'Open missing attachments in Jira' } : {};
 			return { files: found, ...missing, ...(caption && { caption: plain(caption) }), ...(width > 0 && width <= 100 && { width }) };
 		}
-		if (n.type === 'inlineCard' || n.type === 'blockCard' || n.type === 'embedCard') return safe(n.attrs?.url) ? { href: n.attrs!.url, text: n.attrs!.url } : { text: '' };
+		const card = smartCard(n);
+		if (card) return { href: card.url, text: card.title || card.url || 'Smart link' };
 		if (n.type === 'date') return { text: new Date(Number(n.attrs?.timestamp)).toLocaleDateString(undefined, { timeZone: 'UTC' }) };
 		if (n.type === 'emoji') return { text: n.attrs?.text || n.attrs?.shortName || '' };
 		if (n.type === 'status') return { text: n.attrs?.text ?? '', kind: 'status' };

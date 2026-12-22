@@ -1,6 +1,6 @@
 // The editor's schema: what ADF has a node or mark for (src/lib/adf.ts), plus opaque atoms for the rest, so nothing in a
 // Jira document is lost by editing it here.
-import { Extension, Mark, Node } from '@tiptap/core';
+import { Extension, getSchema, Mark, Node } from '@tiptap/core';
 import { DOMSerializer, type DOMOutputSpec, type Node as PmNode } from '@tiptap/pm/model';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import Mention from '@tiptap/extension-mention';
@@ -8,7 +8,9 @@ import { TableKit } from '@tiptap/extension-table';
 import { Placeholder } from '@tiptap/extensions';
 import StarterKit from '@tiptap/starter-kit';
 import type { SuggestionOptions } from '@tiptap/suggestion';
+import { portableCard, smartCard } from '#lib/shared/jira/smart-link.ts';
 import { captionDoc, type File, type View } from '#lib/shared/jira/adf.ts';
+import { cardNode, showCard, type LinkedIssue } from './smart-link.ts';
 import { rest } from '#lib/shared/jira/api.ts';
 
 /** An attachment's bytes, through the proxy (Jira serves them signed in). */
@@ -22,7 +24,9 @@ function file(f: File): DOMOutputSpec {
 }
 
 /** How an opaque atom shows (`view`, made by toPm). Its `adf` is what goes back to Jira. */
-function show(node: PmNode, inline: boolean): DOMOutputSpec {
+function show(node: PmNode, inline: boolean, lookup?: LinkedIssue): DOMOutputSpec {
+	const card = showCard(node.attrs.adf, lookup);
+	if (card) return card;
 	const v: View | null = node.attrs.view;
 	const tag = inline ? 'span' : 'div';
 	if (v?.files?.length) {
@@ -43,7 +47,7 @@ function show(node: PmNode, inline: boolean): DOMOutputSpec {
 	return [tag, { class: `adf-opaque adf-${v?.kind ?? 'text'}`, contenteditable: 'false', title: inline ? null : 'Edit this in Jira' }, v?.text || (v?.kind ?? '')];
 }
 
-const opaque = (name: string, inline: boolean, selectable = true) =>
+const opaque = (name: string, inline: boolean, selectable = true, lookup?: LinkedIssue) =>
 	Node.create({
 		name,
 		group: inline ? 'inline' : 'block',
@@ -51,7 +55,18 @@ const opaque = (name: string, inline: boolean, selectable = true) =>
 		atom: true,
 		selectable,
 		addAttributes: () => ({ adf: { default: null, rendered: false }, view: { default: null, rendered: false } }),
-		renderHTML: ({ node }) => show(node, inline)
+		parseHTML: () => [{
+			tag: (inline ? 'span' : 'div') + '[data-card-url]',
+			getAttrs: (el) => {
+				const type = (el as HTMLElement).dataset.nodeType ?? '';
+				if (inline ? type !== 'inlineCard' : type !== 'blockCard' && type !== 'embedCard') return false;
+				const card = portableCard({ type, attrs: { url: (el as HTMLElement).dataset.cardUrl } });
+				if (!card) return false;
+				return cardNode(card).attrs ?? false;
+			}
+		}],
+		renderText: ({ node }) => smartCard(node.attrs.adf)?.url ?? node.attrs.view?.text ?? '',
+		renderHTML: ({ node }) => show(node, inline, lookup)
 	});
 
 /** Text marks Tiptap has no mark for (colour, sub/superscript…), carried as they are; a text colour shows. */
@@ -124,9 +139,9 @@ const Expand = Node.create({
 export type Person = { id: string; label: string };
 
 const link = { autolink: true, openOnClick: false, defaultProtocol: 'https' };
-const inline = (people?: Partial<SuggestionOptions<Person>>, selectable = true) => [
+const inline = (people?: Partial<SuggestionOptions<Person>>, selectable = true, lookup?: LinkedIssue) => [
 	Mention.configure({ HTMLAttributes: { class: 'mention' }, ...(people && { suggestion: people }) }),
-	opaque('adfInline', true, selectable),
+	opaque('adfInline', true, selectable, lookup),
 	AdfMarks,
 	AdfAttrs
 ];
@@ -140,7 +155,7 @@ export const captionExtensions = () => [
 ];
 
 /** `people`: the `@` suggestion's search and menu; without it mentions show but can't be typed. */
-export const extensions = (placeholder = '', people?: Partial<SuggestionOptions<Person>>) => [
+export const extensions = (placeholder = '', people?: Partial<SuggestionOptions<Person>>, lookup?: LinkedIssue) => [
 	StarterKit.configure({ link, trailingNode: false }),
 	TableKit.configure({ table: { renderWrapper: true } }),
 	TaskList,
@@ -149,7 +164,11 @@ export const extensions = (placeholder = '', people?: Partial<SuggestionOptions<
 	TaskItem.extend({ content: () => 'paragraph+ taskList*' }).configure({ nested: true, HTMLAttributes: { 'data-type': 'taskItem' } }),
 	Panel,
 	Expand,
-	opaque('adfBlock', false),
-	...inline(people),
+	opaque('adfBlock', false, true, lookup),
+	...inline(people, true, lookup),
 	Placeholder.configure({ placeholder })
 ];
+
+// Never export another issue's locally resolved title, status or assignee to the clipboard.
+let clipboard: DOMSerializer;
+export const clipboardSerializer = () => clipboard ??= DOMSerializer.fromSchema(getSchema(extensions()));
