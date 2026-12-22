@@ -65,7 +65,7 @@ for (const status of ['closed', 'updated']) test(status + ' erases matching live
 	const other = await add('two');
 	const foreign = await add('one', { site: 'https://other.atlassian.net' });
 	fixture.response = () => Response.json({ accounts: [{ accountId: 'one', status }] });
-	await run(now, async handle => handle === other ? undefined : 'Bearer synthetic');
+	await assert.rejects(run(now, async handle => handle === other ? undefined : 'Bearer synthetic'), /incomplete/);
 	assert.deepEqual(handles().sort(), [other, foreign].sort());
 	assert.equal(privacyGeneration(), version + 1);
 });
@@ -97,4 +97,13 @@ test('permission failures, redirects, network errors and unrelated actions do no
 		assert.deepEqual(handles(), [handle]);
 	}
 	assert.equal(calls.length, 4);
+});
+
+test('a retained grant without authorization is retried and never marked reported', async t => {
+	const { add, calls, run, db } = fixture(t);
+	await add('one');
+	await assert.rejects(run(now, async () => undefined), /incomplete/);
+	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM privacy').get().n, 0);
+	await run(now + 1000);
+	assert.equal(calls.length, 1);
 });

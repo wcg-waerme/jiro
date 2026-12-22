@@ -1,3 +1,4 @@
+import { minimize } from '../lib/shared/cache-policy.ts';
 // The app's own files from the cache, so it opens offline and at once; and every picture shown (avatars, icons,
 // attachments), kept for good. Jira's data is SQLite's (db.ts), never cached here.
 import { self } from '$app/service-worker';
@@ -48,12 +49,26 @@ async function prune(cache: Cache) {
 	await Promise.all(keys.slice(0, Math.max(0, keys.length - KEEP)).map((k) => cache.delete(k)));
 }
 
+// Shared media cannot reliably be attributed to a single account. On a reporting
+// installation bypass the whole picture cache, including avatar CDNs.
+async function mediaPolicy() {
+	const limit = await minimize();
+	if (limit) await caches.delete(FILES);
+	return limit;
+}
+let policy: ReturnType<typeof mediaPolicy> | undefined;
 async function picture(req: Request) {
+	const limit = await (policy ??= mediaPolicy());
+	if (limit === undefined) policy = undefined;
+	if (limit !== false) {
+		return { response: await fetch(req, { cache: 'no-store' }) };
+	}
 	const url = new URL(req.url);
 	const own = url.origin === location.origin;
 	const host = own ? url.pathname.match(/^\/api\/jira\/([^/]+)\//)?.[1] : undefined;
 	const generation = host && retired.get(host);
-	const retiredSession = () => host && generation !== retired.get(host);
+	const snapshot = policy;
+	const retiredSession = () => snapshot !== policy || (host && generation !== retired.get(host));
 	const attachment = own && /^\/api\/jira\/[^/]+\/api\/3\/attachment\/(content|thumbnail)\//.test(url.pathname);
 	// A viewer retry bypasses both caches. A good replacement belongs under the original key.
 	const retry = attachment && url.searchParams.has('jiro-retry');
@@ -80,6 +95,7 @@ async function picture(req: Request) {
 self.addEventListener('fetch', (e) => {
 	const url = new URL(e.request.url);
 	if (e.request.method !== 'GET') return;
+	if (e.request.mode === 'navigate') e.waitUntil(policy = mediaPolicy());
 	if (e.request.destination === 'image') {
 		const image = picture(e.request);
 		e.waitUntil(image.then((result) => result.saving));

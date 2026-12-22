@@ -1,3 +1,4 @@
+import { minimize } from '../cache-policy.ts';
 // The cache: SQLite in OPFS, in a worker (db-worker.ts), through @nanostores/sql. An issue is a row, so changing one
 // writes one row. It can be missing (bun test, the server, a failed open): reads then come back empty and writes do
 // nothing, so the app still works, only without its cache.
@@ -48,11 +49,17 @@ async function migrate(sql: Database) {
 }
 
 // Only the active login is indexed by host. A stale tab cannot overwrite another user's queue or cache.
-type Account = { site: string; user: { id: string }; oauth?: boolean };
+type Account = { site: string; user: { id: string }; oauth?: boolean; sessionId?: string };
 const scope = (a: Account) => JSON.stringify(a.oauth ? [a.site, a.user.id, 'oauth'] : [a.site, a.user.id]);
 let site = '';
+let restricted = false;
+const retained = new Set(['queue', 'favorites', 'inboxSince', 'views']);
+const minimal = (a: Account) => ({ ...a, user: { id: a.user.id, name: '' } });
 export async function use(account: Account) {
-	site = scope(account);
+	const target = scope(account);
+	site = target;
+	const policy = account.oauth ? await minimize() : false;
+	restricted = policy !== false;
 	const sql = await database();
 	if (!sql) return;
 	// Migrate the original host-only cache once, to its recorded owner.
@@ -61,6 +68,13 @@ export async function use(account: Account) {
 		await tx.exec`UPDATE OR IGNORE kv SET site = ${site} WHERE site = ${key} AND key != 'me'`;
 		await tx.exec`UPDATE OR IGNORE issues SET site = ${site} WHERE site = ${key}`;
 		await tx.exec`UPDATE OR IGNORE lists SET site = ${site} WHERE site = ${key}`;
+		if (policy) {
+			await tx.exec`DELETE FROM issues WHERE site = ${target}`;
+			await tx.exec`DELETE FROM lists WHERE site = ${target}`;
+			await tx.exec`DELETE FROM kv WHERE site = ${target} AND key NOT IN (SELECT value FROM json_each(${JSON.stringify([...retained])}))`;
+			await tx.exec`UPDATE kv SET value = ${JSON.stringify(minimal(account))} WHERE site = ${key} AND key = 'me'
+				AND json_extract(value, '$.sessionId') = ${account.sessionId ?? ''}`;
+		}
 	});
 }
 
@@ -89,7 +103,8 @@ export async function load<List>() {
 			sql.select<{ data: string }>`SELECT data FROM issues WHERE site = ${site}`,
 			sql.select<{ view: string; data: string }>`SELECT view, data FROM lists WHERE site = ${site}`
 		]);
-		for (const r of kv) out.kv[r.key] = JSON.parse(r.value);
+		for (const r of kv) if (!restricted || retained.has(r.key)) out.kv[r.key] = JSON.parse(r.value);
+		if (restricted) return out;
 		out.issues = issues.map((r) => JSON.parse(r.data));
 		for (const r of lists) out.lists[r.view] = JSON.parse(r.data);
 	} catch {}
@@ -114,16 +129,17 @@ export async function readQueue<T>(account?: Account): Promise<T[] | undefined> 
 	const [row] = await sql.select<{ value: string }>`SELECT value FROM kv WHERE site = ${account ? scope(account) : site} AND key = 'queue'`;
 	return row ? JSON.parse(row.value) : [];
 }
-export const set = (key: string, value: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`);
-export const putIssues = (issues: Array<{ key: string }>) => run((sql) => upsert(sql, issues));
+export const set = (key: string, value: unknown) => restricted && !retained.has(key) ? Promise.resolve() : run((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`);
+export const putIssues = (issues: Array<{ key: string }>) => restricted ? Promise.resolve() : run((sql) => upsert(sql, issues));
 export const dropIssues = (keys: string[]) => run((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
-export const putList = (view: string, list: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
+export const putList = (view: string, list: unknown) => restricted ? Promise.resolve() : run((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
 /** Issues and lists only: an Issue that gained fields since they were kept. */
 export const clearIssues = () => run((sql) => sql.transaction(async (tx) => (await tx.exec`DELETE FROM issues WHERE site = ${site}`, await tx.exec`DELETE FROM lists WHERE site = ${site}`)));
 // When the user changes, keep the old account's unsent work only. Its queue stays in its own scope
 // even if the next user signs out before the original account returns.
 export async function login(next: Account, previous?: Account) {
 	if (previous && (previous.user.id !== next.user.id || previous.oauth !== next.oauth)) await use(previous);
+	const profile = next.oauth && (await minimize()) !== false ? minimal(next) : next;
 	const sql = await database();
 	if (!sql) throw new Error('Could not open local storage. Check your browser settings and try again.');
 	await sql.transaction(async (tx) => {
@@ -156,7 +172,7 @@ export async function login(next: Account, previous?: Account) {
 			await tx.exec`DELETE FROM issues WHERE site = ${old}`;
 			await tx.exec`DELETE FROM lists WHERE site = ${old}`;
 		}
-		await tx.exec`INSERT OR REPLACE INTO kv VALUES (${next.site}, 'me', ${JSON.stringify(next)})`;
+		await tx.exec`INSERT OR REPLACE INTO kv VALUES (${next.site}, 'me', ${JSON.stringify(profile)})`;
 	});
 }
 

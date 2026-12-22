@@ -65,7 +65,12 @@ export async function report(db: DatabaseSync, c: Settings, authorize: Authorize
 				authorization = await authorize(s.handle, s.session);
 				if (authorization) break;
 			}
-			if (!authorization) continue;
+			if (!authorization) {
+				// A revoked refresh can remove the last copy. A retained grant still needs attention.
+				const exists = db.prepare('SELECT 1 FROM grants WHERE handle = ?');
+				if (entry.sessions.some(s => exists.get(s.handle))) failed = true;
+				continue;
+			}
 			const accounts = [{ accountId: account, updatedAt: new Date(entry.oldest).toISOString() }];
 			const response = await fetch(endpoint, {
 				method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),

@@ -118,6 +118,7 @@ test('same-account upgrade retires other tabs and cached issues, keeping drafts 
 });
 
 test('pending changes stop migration, but another device can reconnect and resume its own queue', async ({ page }) => {
+	await page.route('**/api/privacy', (route) => route.fulfill({ json: { minimize: true } }));
 	const jira = await fakeJira(page);
 	await signIn(page);
 	await row(page).click();
@@ -175,4 +176,25 @@ test('an expired inherited cookie without a profile can only reconnect through t
 	await page.goto('/login');
 	await button(page, 'Continue with Atlassian').click();
 	await expect(row(page)).toBeVisible();
+});
+
+test('reporting mode reloads OAuth issues from Jira and keeps local drafts', async ({ page }) => {
+	await page.route('**/api/privacy', (route) => route.fulfill({ json: { minimize: true } }));
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await provider(page, () => jira.sessionId = 'new-session');
+	await account(page);
+	await button(page, 'Switch to Atlassian sign-in').click();
+	await button(page, 'Confirm and continue with Atlassian').click();
+	await row(page).click();
+	await composer(page).fill('Local draft');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	jira.offline = true;
+	await page.reload();
+	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	await expect(row(page)).toHaveCount(0);
+	jira.offline = false;
+	await page.reload();
+	await row(page).click();
+	await expect(composer(page)).toHaveText('Local draft');
 });

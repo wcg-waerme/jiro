@@ -19,3 +19,16 @@ For closed and updated accounts, the worker removes matching active and pending 
 ## Local verification
 
 Run `bun run check`, `bun test`, `bun run build`, `node tests/oauth.mjs`, `node --test tests/privacy.mjs` and `node tests/privacy-startup.mjs`. The reporting tests replace network calls with a synthetic provider and use disposable SQLite databases.
+
+## Browser storage and release gates
+
+The same opt-in minimizes the active OAuth namespace when the app opens. Issue rows, lists, search history, people and other downloaded metadata are cleared on a confirmed policy and subsequent writes are suppressed. The local login record keeps account and session identifiers without the profile name or avatar. Normal discovery retrieves the profile again. The worker checks policy on navigation and bypasses and clears the shared picture cache for the entire origin, including token sessions. The proxy disables its one-day media cache. An unknown policy restricts OAuth cache reads and writes and picture caching without authorizing deletion. Offline browsing may be unavailable.
+
+Local drafts, queued writes, favorites, inbox timestamp and saved views survive. These can contain personal data, including mentions and JQL. Old tabs, old workers, inactive namespaces, HTTP caches and disconnected devices cannot be purged by the server. Removing the opt-in cannot restore discarded caches.
+
+Keep distribution private until the provider test and the following review pass:
+
+1. Identify retained accounts beyond live grants, including inactive sessions and referenced people. Demonstrate reporting coverage or remove unnecessary data. A revoked grant cannot authorize subsequent reporting.
+2. Define how to locate, update or erase affected records on devices and in saved content. Verify cleanup with synthetic data on each browser and installed app, including an offline device that reconnects. Reconcile unsent work with its owner before any cleanup.
+3. Snapshot both views.sqlite and upgrades.sqlite consistently per database before migration. Encrypt off-host, exclude grants.sqlite and verify isolated recovery. Keep the latest migration decisions on rollback. Restoring a stale upgrades database could reopen token access. Define retention, restore-time erasure and a recovery key owner.
+4. Check both clients separately, monitor incomplete passes and test throttling, retries and erasure. Use synthetic accounts. The first successful upgrade permanently disables token sign-in for that account.

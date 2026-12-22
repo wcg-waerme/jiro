@@ -1,3 +1,4 @@
+import { env } from 'node:process';
 import { json } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_READONLY } from '$app/env/private';
 import { inert, reach } from '#lib/server/guard.ts';
@@ -87,7 +88,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		const headers = new Headers({
 			'Content-Type': type,
 			// Jira preferences are account data even when returned as plain text.
-			'Cache-Control': !file && !chart && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
+			'Cache-Control': env.JIRO_PRIVACY_REPORTING !== '1' && !file && !chart && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
 			// an attachment opens under Jiro's address: an HTML or SVG one must run nothing here
 			...inert(type)
 		});
