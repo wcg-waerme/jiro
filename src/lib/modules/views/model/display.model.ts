@@ -4,57 +4,100 @@ import { atom, computed, type WritableAtom } from 'nanostores';
 import { and, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
-import { GROUPS, ORDERS, type Grouping, type Layout } from '#lib/modules/issue/model/grouping.ts';
+import { displayChecks, validDefaults, type Display, type ViewDefaults } from '#lib/shared/jira/view-defaults.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { flag, listOf, mergeSelection, oneOf, options } from './personal-setting.ts';
+import { currentCloud } from './cloud-preference.ts';
+import { listOf, mergeSelection, options } from './personal-setting.ts';
+import { viewScopes } from './view-sharing.ts';
+import { sharedFilters, teamCatalog, publishDefaults } from './team-views.ts';
+import type { Access } from './view-sharing.ts';
 
-/** `mrs`: the issue's merge requests and their pipelines; on by default but on a phone, apart from `show` so a saved choice keeps it. */
-export type Mode = 'list' | 'board' | 'insights' | 'timeline';
-export type Display = Layout & { mode?: Mode; group?: Grouping; show?: string[]; mrs?: boolean };
-/** The properties a row or card can show. */
-export const PROPS = ['priority', 'key', 'type', 'labels', 'status', 'assignee', 'reporter', 'due', 'created', 'updated'] as const;
+export { PROPS, type Display, type Mode } from '#lib/shared/jira/view-defaults.ts';
 
 /** The ones a timeline's row has room for, beside its title. */
 export const TIMELINE_PROPS: readonly string[] = ['priority', 'key', 'type', 'status', 'assignee'];
 
 /** Whose issues each view shows (account ids, or UNASSIGNED); a view with none here shows its default. Empty: everyone. */
-export const chosenPeople = kept<Record<string, string[]>>('people', {});
+const localPeople = kept<Record<string, string[]>>('people', {});
 /** The rest of Filter, per view: `s:<status>`, `c:<status category>`, `t:<type>`, `l:<label>`, `m:<team>`, `y:<priority>`, `j:<project key>`, `r:<reporter's id>`, `v:<reviewer's id>`. */
-export const chosenFacets = kept<Record<string, string[]>>('facets', {});
+const localFacets = kept<Record<string, string[]>>('facets', {});
 // The old browser preferences are defaults until the view has a Cloud layout. Only Server/DC
 // continues to write the legacy format. A saved Jira filter still contains the query alone.
 const legacyGroups = new Set(['cat', 'status', 'assignee', 'type', 'priority', 'sprint', 'none']);
 const legacyOrders = new Set(['jira', 'updated', 'created', 'key', 'priority', 'status', 'assignee', 'type', 'summary']);
 const remembered = kept<Record<string, Display>>('display', {});
 const layouts = atom<Record<string, Display>>({});
-const cloudLayouts = atom<Record<string, Display>>({});
-export const displays = computed([remembered, layouts, me, cloudLayouts], (previous, current, account, cloud) => {
-	if (account?.kind === 'cloud') return { ...previous, ...cloud };
+type Preferences = ViewDefaults & { people?: string[] };
+type Change = { patch: Preferences; revision: string | null };
+
+export const personalLayouts = atom<Record<string, Preferences>>({});
+export const displayDrafts = atom<Record<string, Change>>({});
+me.listen((_, previous) => {
+	if (!currentCloud(previous)) displayDrafts.set({});
+});
+
+function merge(current: Preferences, patch: Preferences) {
+	const next = { ...current, ...patch };
+	if (patch.order && !('direction' in patch)) delete next.direction;
+	return next;
+}
+
+// Personal overrides win one field at a time. A temporary change only shadows its own
+// fields until this visit ends. Keep the people and facets out of Display and Save as view.
+const effective = computed([teamCatalog, personalLayouts, displayDrafts], (team, personal, drafts) => {
+	const all: Record<string, Preferences> = {};
+	for (const [view, row] of Object.entries(team)) if (row.defaults) all[view] = row.defaults;
+	for (const [view, settings] of Object.entries(personal)) all[view] = merge(all[view] ?? {}, settings);
+	for (const [view, change] of Object.entries(drafts)) all[view] = merge(all[view] ?? {}, change.patch);
+	return all;
+});
+
+export const displays = computed([remembered, layouts, me, effective], (previous, current, account, cloud) => {
 	const merged = { ...previous };
-	for (const [view, layout] of Object.entries(current)) merged[view] = { ...previous[view], ...layout };
+	if (account?.kind === 'cloud') {
+		for (const [view, { people, facets, ...display }] of Object.entries(cloud)) merged[view] = display;
+	} else {
+		for (const [view, layout] of Object.entries(current)) merged[view] = { ...previous[view], ...layout };
+	}
 	return merged;
 });
+
+const savedFilter = /^f-\d+$/;
+
+function choices(local: typeof localPeople, key: 'people' | 'facets') {
+	return computed([local, effective, me], (saved, cloud, account) => {
+		if (account?.kind !== 'cloud') return saved;
+		// Filter IDs repeat across sites. Read only this account's choices, even before
+		// Jira identifies the audience or when a previously shared filter becomes private.
+		const result = { ...saved };
+		for (const id of Object.keys(saved)) if (savedFilter.test(id)) delete result[id];
+		for (const [view, layout] of Object.entries(cloud)) if (savedFilter.test(view)) result[view] = layout[key] ?? [];
+		return result;
+	});
+}
+export const chosenPeople = choices(localPeople, 'people');
+export const chosenFacets = choices(localFacets, 'facets');
+
 /** The list/board choice from when it lived on its own. */
 export const oldModes = kept<Record<string, 'list' | 'board'>>('modes', {}).get();
 
 // Each view has its own preference. Adding more views never rewrites another layout or
 // exhausts a shared list. Only a view ID can appear in the key, never its JQL or title.
 const displayId = /^(?:mine|reported|recent|search|[fbr]-\d+|p-[a-zA-Z]\w*)$/;
-const group = oneOf(Object.keys(GROUPS));
-const settings = new Map<string, ReturnType<typeof options<Display>>>();
+const settings = new Map<string, ReturnType<typeof options<Preferences>>>();
 function displaySetting(view: string) {
 	const known = settings.get(view);
 	if (known) return known;
-	const setting = options<Display>('view.' + view, {
-		mode: oneOf(['list', 'board', 'insights', 'timeline']), group, subgroup: group, boardSubgroup: group,
-		order: oneOf(Object.keys(ORDERS)), direction: oneOf(['asc', 'desc']), hierarchy: flag, outside: flag,
-		show: listOf(oneOf(PROPS)), mrs: flag
+	const setting = options<Preferences>('view.' + view, {
+		...displayChecks,
+		people: listOf((id) => typeof id === 'string' && id.length > 0 && id.length <= 255),
+		facets: listOf((id) => typeof id === 'string' && /^[sctlmyjrv]:.+$/u.test(id))
 	});
 	setting.value.listen((layout) => {
-		const next = { ...cloudLayouts.get() };
+		const next = { ...personalLayouts.get() };
 		if (Object.keys(layout).length) next[view] = layout;
 		else delete next[view];
-		cloudLayouts.set(next);
+		personalLayouts.set(next);
 	});
 	settings.set(view, setting);
 	return setting;
@@ -65,9 +108,65 @@ export function loadDisplay(view: string) {
 
 const save = <T>(store: WritableAtom<Record<string, T>>, view: string, value: T) => store.set({ ...store.get(), [view]: value });
 
-export const choose = (view: string, ids: string[]) => save(chosenPeople, view, ids);
-export const setFacets = (view: string, facets: string[]) => save(chosenFacets, view, facets);
+function temporary(view: string, patch: Preferences) {
+	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view)) return false;
+	const current = displayDrafts.get()[view];
+	// A cached or deep-linked filter can arrive before Jira reports its audience.
+	if (!current && viewScopes.get()[view] === 'Private' && !sharedFilters.get().has(view)) return false;
+	save(displayDrafts, view, {
+		patch: merge(current?.patch ?? {}, patch),
+		revision: current ? current.revision : teamCatalog.get()[view]?.revision ?? null
+	});
+	return true;
+}
+
+export function discardDisplay(view: string) {
+	if (!displayDrafts.get()[view]) return;
+	const { [view]: _, ...rest } = displayDrafts.get();
+	displayDrafts.set(rest);
+}
+
+export function saveForMe(view: string) {
+	const change = displayDrafts.get()[view];
+	if (!change || me.get()?.kind !== 'cloud') return;
+	displaySetting(view).edit((current) => merge(current, change.patch));
+	discardDisplay(view);
+}
+
+export function followTeam(view: string) {
+	if (!teamCatalog.get()[view]?.defaults || !personalLayouts.get()[view] || displayDrafts.get()[view]) return;
+	displaySetting(view).edit(() => ({}));
+}
+
+/** Only explicitly edited fields go to the team. Never copy a personal layout into shared storage. */
+export function sharedChanges(change: Change) {
+	const { people, ...patch } = change.patch;
+	return !people?.length && validDefaults(patch) ? patch : undefined;
+}
+
+export async function saveForEveryone(view: string, change: Change, access: Access) {
+	const patch = sharedChanges(change);
+	const team = teamCatalog.get()[view];
+	if (!patch || displayDrafts.get()[view] !== change || change.revision !== (team?.revision ?? null))
+		throw new Error('This view changed. Discard these changes to use the latest settings.');
+	await publishDefaults(view, change.revision, merge(team?.defaults ?? {}, patch), access);
+	if (displayDrafts.get()[view] === change) discardDisplay(view);
+}
+
+function setChoice(view: string, key: 'people' | 'facets', values: string[]) {
+	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view))
+		return save(key === 'people' ? localPeople : localFacets, view, values);
+	const patch = { [key]: values };
+	if (!temporary(view, patch)) displaySetting(view).edit((current) => merge(current, patch));
+}
+export const choose = (view: string, ids: string[]) => setChoice(view, 'people', ids);
+export const setFacets = (view: string, facets: string[]) => setChoice(view, 'facets', facets);
+
 export function setDisplay(view: string, d: Display, beforeShow?: string[]) {
+	if (!temporary(view, d)) saveLayout(view, d, beforeShow);
+}
+
+export function saveLayout(view: string, d: Display, beforeShow?: string[]) {
 	if (me.get()?.kind === 'cloud') {
 		if (!displayId.test(view)) return;
 		const previous: Display = { ...(oldModes[view] && { mode: oldModes[view] }), ...remembered.get()[view] };

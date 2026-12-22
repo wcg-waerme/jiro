@@ -360,6 +360,8 @@ export function normalize(raw: any): Issue {
       const it = items(v, raw.schema[id]);
       if (it.length) issue.props[id] = { name: raw.names[id] ?? id, items: it };
     }
+    if (f.issuerestriction?.shouldDisplay || Object.keys(f.issuerestriction?.issuerestrictions ?? {}).length)
+      issue.props.issuerestriction = { name: 'Restrictions', items: [{ text: 'Restricted' }] };
   }
   if (f.attachment) issue.attachments = f.attachment.map(attachment);
   if (f.comment) issue.comments = f.comment.comments.map(normalizeComment);

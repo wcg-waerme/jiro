@@ -1,7 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { JIRO_HOSTS } from '$app/env/private';
 import { reach } from '#lib/server/guard.ts';
-import { authorization, reachable, save, type Session } from '#lib/server/session.ts';
+import { authorization, reachable, prepare, type Session } from '#lib/server/session.ts';
+import { installation } from '#lib/server/oauth.ts';
+import { requiresOAuth } from '#lib/server/upgrades.ts';
 import type { RequestHandler } from './$types';
 
 /** Checks the credentials against Jira's /myself and keeps them in the session cookie; answers who signed in. */
@@ -27,6 +29,11 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	};
 	if (!s.token || (kind === 'cloud' && !s.email)) return json({ error: 'Fill in every field' }, { status: 400 });
 
+	const target = installation();
+	const cloud = target && url.host === new URL(target.site).host ? target : null;
+	if (cloud && (s.site !== cloud.site || kind !== 'cloud'))
+		return json({ error: 'Use the exact Jira Cloud site address.' }, { status: 400 });
+
 	let res: Response;
 	try {
 		({ res } = await reach(`${s.site}/rest/api/2/myself`, { headers: { Authorization: authorization(s), Accept: 'application/json' } }, JIRO_HOSTS));
@@ -38,13 +45,16 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		const hint = kind === 'cloud' ? ': the email must be the one of the Atlassian account that made the token' : '';
 		return json({ error: `Jira refused these credentials${hint}` }, { status: 401 });
 	}
-	const me = (res.ok ? await res.json().catch(() => null) : null) as { displayName?: string; accountId?: string; name?: string; key?: string; avatarUrls?: Record<string, string> } | null;
-	if (!me?.displayName) return json({ error: `That doesn’t look like Jira (${res.status})` }, { status: 400 });
+	const me = (res.ok ? await res.json().catch(() => null) : null) as { active?: boolean; displayName?: string; accountId?: string; name?: string; key?: string; avatarUrls?: Record<string, string> } | null;
+	if (!me?.displayName || me.active === false || (cloud && !me.accountId)) return json({ error: `That doesn’t look like Jira (${res.status})` }, { status: 400 });
 
 	// Correlate requests with this login across tabs. This public nonce carries no credentials.
 	s.sessionId = crypto.randomUUID();
-	await save(cookies, s);
-	// who signed in where, for `docker logs jiro` on kuzyo; never the token
-	console.log(`${new Date().toISOString()} login ${s.site} ${me.displayName} <${s.email ?? me.name ?? me.key}>`);
+	if (kind === 'cloud' && me.accountId) s.account = me.accountId;
+	const save = await prepare(cookies, s.site, s).catch(() => null);
+	if (!save) return json({ error: 'Could not save this session. Check the number of signed-in sites.' }, { status: 400 });
+	if (cloud && requiresOAuth(cloud.dir, cloud.site, s.account!))
+		return json({ error: 'This account has switched to Atlassian sign-in. Continue with Atlassian.' }, { status: 403 });
+	save();
 	return json({ user: { id: me.accountId ?? me.name ?? me.key, name: me.displayName, avatar: me.avatarUrls?.['48x48'] }, site: s.site, kind, sessionId: s.sessionId });
 };

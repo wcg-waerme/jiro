@@ -26,17 +26,30 @@ function database() {
 // set up again
 async function migrate(sql: Database) {
 	const [{ user_version }] = await sql.select<{ user_version: number }>`PRAGMA user_version`;
-	if (user_version >= 2) return;
+	if (user_version >= 3) return;
 	// several sites: each row is one's
 	await sql.exec`CREATE TABLE IF NOT EXISTS kv (site TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (site, key))`;
 	await sql.exec`CREATE TABLE IF NOT EXISTS issues (site TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (site, key))`;
 	await sql.exec`CREATE TABLE IF NOT EXISTS lists (site TEXT NOT NULL, view TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (site, view))`;
-	await sql.exec`PRAGMA user_version = 2`;
+	// Existing Atlassian sessions also need their own namespace. A late reply in a
+	// pre-upgrade token tab can never repopulate the new session's issue cache.
+	await sql.transaction(async (tx) => {
+		const accounts = await tx.select<{ value: string }>`SELECT value FROM kv WHERE key = 'me' AND json_extract(value, '$.oauth') = 1`;
+		for (const { value } of accounts) {
+			const account = JSON.parse(value);
+			const old = scope({ ...account, oauth: false });
+			const next = scope(account);
+			await tx.exec`UPDATE OR IGNORE kv SET site = ${next} WHERE site = ${old}`;
+			await tx.exec`UPDATE OR IGNORE issues SET site = ${next} WHERE site = ${old}`;
+			await tx.exec`UPDATE OR IGNORE lists SET site = ${next} WHERE site = ${old}`;
+		}
+		await tx.exec`PRAGMA user_version = 3`;
+	});
 }
 
 // Only the active login is indexed by host. A stale tab cannot overwrite another user's queue or cache.
-type Account = { site: string; user: { id: string } };
-const scope = (a: Account) => JSON.stringify([a.site, a.user.id]);
+type Account = { site: string; user: { id: string }; oauth?: boolean };
+const scope = (a: Account) => JSON.stringify(a.oauth ? [a.site, a.user.id, 'oauth'] : [a.site, a.user.id]);
 let site = '';
 export async function use(account: Account) {
 	site = scope(account);
@@ -95,10 +108,10 @@ export async function writeQueue(entries: unknown[]) {
 	if (sql) await sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, 'queue', ${JSON.stringify(entries)})`;
 }
 
-export async function readQueue<T>(): Promise<T[] | undefined> {
+export async function readQueue<T>(account?: Account): Promise<T[] | undefined> {
 	const sql = await database();
 	if (!sql) return;
-	const [row] = await sql.select<{ value: string }>`SELECT value FROM kv WHERE site = ${site} AND key = 'queue'`;
+	const [row] = await sql.select<{ value: string }>`SELECT value FROM kv WHERE site = ${account ? scope(account) : site} AND key = 'queue'`;
 	return row ? JSON.parse(row.value) : [];
 }
 export const set = (key: string, value: unknown) => run((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`);
@@ -110,7 +123,7 @@ export const clearIssues = () => run((sql) => sql.transaction(async (tx) => (awa
 // When the user changes, keep the old account's unsent work only. Its queue stays in its own scope
 // even if the next user signs out before the original account returns.
 export async function login(next: Account, previous?: Account) {
-	if (previous && previous.user.id !== next.user.id) await use(previous);
+	if (previous && (previous.user.id !== next.user.id || previous.oauth !== next.oauth)) await use(previous);
 	const sql = await database();
 	if (!sql) throw new Error('Could not open local storage. Check your browser settings and try again.');
 	await sql.transaction(async (tx) => {
@@ -118,6 +131,30 @@ export async function login(next: Account, previous?: Account) {
 			await tx.exec`DELETE FROM kv WHERE site = ${scope(previous)} AND key != 'queue'`;
 			await tx.exec`DELETE FROM issues WHERE site = ${scope(previous)}`;
 			await tx.exec`DELETE FROM lists WHERE site = ${scope(previous)}`;
+		}
+		if (next.oauth) {
+			// A fresh grant may have narrower scopes, even on a returning OAuth account.
+			const target = scope(next);
+			await tx.exec`DELETE FROM kv WHERE site = ${target}
+				AND key NOT IN ('queue', 'favorites', 'inboxSince', 'seen', 'search', 'views')`;
+			await tx.exec`DELETE FROM issues WHERE site = ${target}`;
+			await tx.exec`DELETE FROM lists WHERE site = ${target}`;
+
+			const old = scope({ ...next, oauth: false });
+			if (!previous?.oauth || previous.user.id !== next.user.id) {
+				// The active token profile wins over settings from an older OAuth session.
+				await tx.exec`UPDATE OR REPLACE kv SET site = ${target} WHERE site = ${old}
+					AND key IN ('favorites', 'inboxSince', 'seen', 'search', 'views')`;
+			}
+			const pending = await tx.select<{ value: string }>`SELECT value FROM kv
+				WHERE site IN (${old}, ${target}) AND key = 'queue' ORDER BY site = ${old}`;
+			if (pending.length) {
+				const queue = pending.flatMap(({ value }) => JSON.parse(value));
+				await tx.exec`INSERT OR REPLACE INTO kv VALUES (${target}, 'queue', ${JSON.stringify(queue)})`;
+			}
+			await tx.exec`DELETE FROM kv WHERE site = ${old}`;
+			await tx.exec`DELETE FROM issues WHERE site = ${old}`;
+			await tx.exec`DELETE FROM lists WHERE site = ${old}`;
 		}
 		await tx.exec`INSERT OR REPLACE INTO kv VALUES (${next.site}, 'me', ${JSON.stringify(next)})`;
 	});

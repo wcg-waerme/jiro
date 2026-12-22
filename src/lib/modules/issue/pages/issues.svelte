@@ -10,6 +10,10 @@
 
 <script lang="ts">
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { rowSelection, rowFor } from './row-selection.svelte.ts';
+	import { issueNavigation } from './issue-navigation.svelte.ts';
+	import { issueShortcuts } from './issue-shortcuts.ts';
+	import { listGestures } from './list-gestures.ts';
 	import { SvelteSet } from 'svelte/reactivity';
 	import Star from '@lucide/svelte/icons/star';
 	import Share2 from '@lucide/svelte/icons/share-2';
@@ -20,7 +24,7 @@
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { InboxList } from '#lib/modules/views/components/inbox-list/index.ts';
 	import { defaultInboxFilter, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, unreadInbox } from '#lib/modules/views/model/index.ts';
-	import { loadDisplay, loadPersonalSettings, manualUnread, settingsStatus, visitDestination } from '#lib/modules/views/model/index.ts';
+	import { loadDisplay, loadPersonalSettings, manualUnread, settingsStatus } from '#lib/modules/views/model/index.ts';
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
 	import Menu from '@lucide/svelte/icons/menu';
@@ -32,7 +36,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { Spring } from 'svelte/motion';
 	import { flushSync, setContext, tick, untrack } from 'svelte';
-	import { beforeNavigate, goto, onNavigate } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { CommandPalette, type Action } from '#lib/modules/app/components/command-palette/index.ts';
 	import { BulkBar } from '#lib/modules/issue/components/bulk-bar/index.ts';
@@ -41,6 +45,7 @@
 	import { CreateIssue } from '#lib/modules/issue/components/create-issue/index.ts';
 	import { TransitionForm } from '#lib/modules/issue/components/transition-form/index.ts';
 	import { IssueBoard } from '#lib/modules/issue/components/issue-board/index.ts';
+	import { SprintReport } from '#lib/modules/views/components/sprint-report/index.ts';
 	import { IssueInsights } from '#lib/modules/issue/components/issue-insights/index.ts';
 	import { IssueControls } from '#lib/modules/issue/components/issue-controls/index.ts';
 	import { IssueList } from '#lib/modules/issue/components/issue-list/index.ts';
@@ -48,7 +53,7 @@
 	import { IssueMenu } from '#lib/modules/issue/components/issue-menu/index.ts';
 	import { PropPicker, type Prop } from '#lib/modules/issue/components/prop-picker/index.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
-	import { DisplayMenu } from '#lib/modules/views/components/display-menu/index.ts';
+	import { DisplayMenu, SaveView } from '#lib/modules/views/components/display-menu/index.ts';
 	import { FilterPicker } from '#lib/modules/views/components/filter-picker/index.ts';
 	import { SearchFields } from '#lib/modules/views/components/search-fields/index.ts';
 	import { Sidebar } from '#lib/modules/views/components/sidebar/index.ts';
@@ -61,7 +66,7 @@
 	import type { Column } from '#lib/modules/issue/model/index.ts';
 	import { completeSprint, createSprint, findReleases, overdue, releaseLine, RELEASES, releases, sprints, startSprint } from '#lib/modules/views/model/index.ts';
 	import { ReleaseList } from '#lib/modules/views/components/release-list/index.ts';
-	import { boards, rememberBoard, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, knownSpaces, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, asJql, searchText, advancedSearch, isJql, searchFor, searchView, setDisplay, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
+	import { boards, rememberBoard, BUILTIN, chosenFacets, cut, extent, more, rank, ranked, chooseField, fieldsFor, chosenPeople, choose, displays, listed, lists, matches, oldModes, projects, knownSpaces, reviewerField, saveFilter, drafts, drafted, editFilter, oneLine, saveDraft, criteria, searched, asJql, searchText, advancedSearch, isJql, searchFor, searchView, setDisplay, saveLayout, discardDisplay, sharedFilters, setFacets, shownProps, doneOf, DONE_DAYS, insightJql, kidsOf, sync, syncing, viewFor, views, UNAVAILABLE_FILTER, warm, withFilter, type Mode, type Role } from '#lib/modules/views/model/index.ts';
 	import { error, me, offline } from '#lib/modules/session/model/index.ts';
 	import { diagnostics, ISSUES, load, ready, signOut } from '#lib/modules/app/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
@@ -72,7 +77,7 @@
 	const view = $derived(drafted(base, $drafts));
 	const filterView = $derived(base.id.startsWith('f-'));
 	// A field picker should compose with what is being typed, even before Enter runs the search.
-	const applied = $derived(filterView ? $drafts[base.id] ?? oneLine(base.jql) : $searched);
+	const applied = $derived(filterView ? $drafts[base.id]?.text ?? oneLine(base.jql) : $searched);
 	let typed = $state<string | null>(null);
 	let editQuery = $state(false);
 	const raw = $derived(filterView || $advancedSearch);
@@ -283,7 +288,7 @@
 			}
 			const visibility = viewScopes.get()[v.id];
 			if (visibility && visibility !== 'Private') say('Jira saved this view with shared access. Check Share for details.');
-			setDisplay(v.id, layout);
+			saveLayout(v.id, layout);
 			if (scope === selectionScope && !key && !pending) go(v.id, null);
 		} catch (e) {
 			report(e);
@@ -330,26 +335,6 @@
 	const drawerMax = $derived(Math.min(25, Math.max(13, (available - 14) / rem())));
 	let narrow = $state(media.matches);
 	media.addEventListener('change', (e) => (narrow = e.matches));
-	// A phone's moves between pages, shown as iOS shows them: an issue slides in over the list from the right and back
-	// out, anything else (another view, the next issue) fades. The browser's view transition, the motion in app.css by
-	// <html data-nav>; none where Safari's own back swipe has shown the move already
-	onNavigate((nav) => {
-		const [from, to] = [nav.from?.params, nav.to?.params];
-		if (nav.shallow || !narrow || !from || !to || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-		if (nav.type === 'popstate' && nav.event.hasUAVisualTransition) return;
-		const kind = menuPage || (!from.key && to.key) ? 'push' : to.view === 'menu' || (from.key && !to.key) ? 'pop' : from.key !== to.key || from.view !== to.view ? 'fade' : null;
-		if (!kind) return;
-		return new Promise<void>((resolve) => {
-			document.documentElement.dataset.nav = kind;
-			const moved = document.startViewTransition(async () => {
-				resolve();
-				await nav.complete.catch(() => {});
-				// the issue's own code, loaded with the first one opened: the page to slide in is the issue, not a blank
-				if (to.key) await import('#lib/modules/issue/components/issue-detail/issue-detail.svelte').then(tick, () => {});
-			});
-			moved.finished.catch(() => {}).then(() => delete document.documentElement.dataset.nav);
-		});
-	});
 
 	let drawer = $state(false);
 	let railWidth = $state(0);
@@ -377,7 +362,7 @@
 	}
 	function openInbox() {
 		closeMenus();
-		peek = null;
+		rows.peek = null;
 		if (key && view.id === INBOX.id && page.state.fromList) back();
 		else go(INBOX.id, null);
 	}
@@ -414,54 +399,40 @@
 		told.set('');
 	});
 
-	// The row under the moving pointer, the keyboard cursor and the set of bulk targets are independent.
-	// In particular, scrolling with ↓ must not hand the cursor back to the row under a stationary mouse.
-	let cursor = $state<string | null>(null);
-	let hovered = $state<string | null>(null);
-	let peek = $state<string | null>(null);
-	const peeked = $derived(peek && !key ? $issues[peek] : undefined);
-	const highlighted = $derived(hovered ?? peek ?? cursor);
-	const target = $derived(current ?? peeked ?? (highlighted ? $issues[highlighted] : undefined));
-	const rowFor = (k: string) => document.querySelector<HTMLElement>(`main [data-key="${CSS.escape(k)}"]`);
-	const rendered = () => [...document.querySelectorAll<HTMLElement>('main [data-key]')].map((el) => el.dataset.key!);
-	let lastPoint: { x: number; y: number } | undefined;
-	function pointAt(e: PointerEvent) {
-		if (e.pointerType !== 'mouse' || e.buttons) return;
-		if (e.type === 'pointermove') {
-			if (lastPoint && lastPoint.x === e.clientX && lastPoint.y === e.clientY) return;
-			lastPoint = { x: e.clientX, y: e.clientY };
-			delete document.documentElement.dataset.keys;
-		} else if (!lastPoint || 'keys' in document.documentElement.dataset) return;
-		if (key || palette || menu || rowProp || picker) return;
-		hovered = e.target instanceof Element ? e.target.closest<HTMLElement>('main [data-key]')?.dataset.key ?? null : null;
-	}
-	function lead(k: string) {
-		document.documentElement.dataset.keys = '';
-		hovered = null;
-		cursor = k;
-	}
-	function focusRow(k: string) {
-		const el = rowFor(k);
-		el?.focus({ preventScroll: true });
-		el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-	}
-
-	let marked = $state<string[]>([]);
-	let markedFrom: string | null = null;
-	function clearMarks() {
-		marked = [];
-		markedFrom = null;
-	}
-	function clearSelection() {
-		clearMarks();
-		cursor = hovered = null;
-		// A restored button would still handle Enter natively after its highlight is gone.
-		if (document.activeElement instanceof HTMLElement && document.activeElement.matches('main [data-key]')) {
-			document.activeElement.blur();
+	const rows = rowSelection(() => !!(key || palette || menu || rowProp || picker));
+	const { mark, lead, clearSelection, pointAt } = rows;
+	const marked = $derived(rows.marked);
+	const highlighted = $derived(rows.highlighted);
+	const peek = $derived(rows.peek);
+	const navigationState = issueNavigation({
+		get narrow() { return narrow; },
+		get phoneRail() { return phoneRail; },
+		get menuPage() { return menuPage; },
+		get signedIn() { return signedIn; },
+		get view() { return view.id; },
+		get mode() { return mode; },
+		get inbox() { return inbox; },
+		get order() { return order; },
+		leave() {
+			drawer = false;
+			rowProp = moving = menu = completing = picker = filterPicker = shareMenu = displayMenu = null;
+			typed = naming = null;
+		},
+		snapshot(listOpen, keys) {
+			foldedGroups = listOpen ? list?.foldedGroups() ?? null : null;
+			snapshotKeys = keys;
 		}
-	}
+	}, rows);
+	const { go, back, openIssue, step } = navigationState;
+	const issueNav = $derived(navigationState.issueNav);
+	const peeked = $derived(peek && !key ? $issues[peek] : undefined);
+	const target = $derived(current ?? peeked ?? (highlighted ? $issues[highlighted] : undefined));
 	// Compare stable values. A background sync can replace the view object without changing its meaning.
 	const viewId = $derived(view.id);
+	$effect(() => {
+		const id = viewId;
+		return () => discardDisplay(id);
+	});
 	const selectionScope = $derived(menuPage ? 'menu' : JSON.stringify([view.id, results.jql, mode, grouping]));
 	$effect(() => {
 		void viewId;
@@ -478,8 +449,7 @@
 	});
 	$effect(() => {
 		void selectionScope;
-		clearMarks();
-		cursor = hovered = peek = null;
+		rows.reset();
 		rowProp = moving = menu = completing = picker = null;
 		foldedGroups = snapshotKeys = null;
 	});
@@ -489,11 +459,7 @@
 		if (moving && !moving.keys.every(keep)) moving = null;
 		if (menu && !keep(menu.issue.key)) menu = null;
 		if (!key && picker && !keep(picker.issue.key)) picker = null;
-		const remaining = marked.filter(keep);
-		if (remaining.length !== marked.length) marked = remaining;
-		if (markedFrom && !keep(markedFrom)) markedFrom = null;
-		if (cursor && !keep(cursor)) cursor = null;
-		if (hovered && !keep(hovered)) hovered = null;
+		rows.retain(keep);
 	}
 	$effect(() => {
 		const available = new Set(ordered.map((i) => i.key));
@@ -502,21 +468,6 @@
 	function folded(items: Issue[]) {
 		const hidden = new Set(items.map((i) => i.key));
 		retain((k) => !hidden.has(k));
-	}
-	function mark(k: string, range = false) {
-		if (!rowFor(k)) return;
-		cursor = k;
-		if (range && markedFrom) {
-			// Shift follows the order on screen, excluding collapsed groups and following the timeline's date order.
-			const keys = rendered();
-			const [a, b] = [keys.indexOf(markedFrom), keys.indexOf(k)].sort((x, y) => x - y);
-			if (a >= 0) {
-				marked = [...new Set([...marked, ...keys.slice(a, b + 1)])];
-				return;
-			}
-		}
-		marked = marked.includes(k) ? marked.filter((x) => x !== k) : [...marked, k];
-		markedFrom = marked.includes(k) ? k : marked.at(-1) ?? null;
 	}
 	let help = $state(false);
 
@@ -604,8 +555,7 @@
 		const issue = el && $issues[el.dataset.key!];
 		if (!issue) return false;
 		picker = filterPicker = shareMenu = displayMenu = null;
-		hovered = null;
-		cursor = issue.key;
+		rows.select(issue.key);
 		menu = { anchor: { left: x, top: y, right: x, bottom: y }, owner: el, issue };
 		return true;
 	}
@@ -613,52 +563,15 @@
 		if (!inbox && !e.shiftKey && menuAt(e.target, e.clientX, e.clientY)) e.preventDefault();
 	}
 
-	// A touch screen's right click: a finger held still on a row or card (iOS sends no contextmenu for it). The menu
-	// marks rows too, and while some are marked a tap marks more instead of opening: there is no ⌘-click
 	const touch = matchMedia('(pointer: coarse)').matches;
-	let hold: { x: number; y: number; timer: ReturnType<typeof setTimeout>; done?: boolean } | null = null;
-	let backStart: Touch | null = null;
-	let dismissTap = false;
-	function touchstart(e: TouchEvent) {
-		backStart = null;
-		dismissTap = false;
-		const el = e.target as Element;
-		const field = inbox ? document.querySelector<HTMLInputElement>('#inbox input[type=search]') : localInput;
-		if (field && document.activeElement === field && el.closest('[data-key]')) {
-			dismissTap = true;
-			field.blur();
-			return;
-		}
-		// Leave Safari's edge gesture, text selection and horizontally scrollable content alone.
-		const finger = e.touches[0];
-		if (e.touches.length === 1 && (key || phoneRail || page.state.inApp) && (compact || matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone || finger.clientX > 24) && finger.clientX < innerWidth * .4 &&
-			!el.closest('input,select,textarea:focus,[contenteditable=true]:focus-within,[role=separator],[draggable=true]')) {
-			let scroll: Element | null = el;
-			while (scroll && scroll !== e.currentTarget && !(scroll.scrollWidth > scroll.clientWidth && /auto|scroll/.test(getComputedStyle(scroll).overflowX))) scroll = scroll.parentElement;
-			if (scroll === e.currentTarget) backStart = finger;
-		}
-		clearTimeout(hold?.timer);
-		const { clientX: x, clientY: y, target } = e.touches[0];
-		hold = inbox || e.touches.length > 1 ? null : { x, y, timer: setTimeout(() => hold && (hold.done = menuAt(target, x, y)) && navigator.vibrate?.(10), 450) };
-	}
-	function touchmove(e: TouchEvent) {
-		// a scroll, not a hold
-		if (hold && !hold.done && Math.hypot(e.touches[0].clientX - hold.x, e.touches[0].clientY - hold.y) > 10) clearTimeout(hold.timer);
-	}
-	function touchend(e: TouchEvent) {
-		clearTimeout(hold?.timer);
-		const start = backStart;
-		backStart = null;
-		if (e.type === 'touchend' && start && !hold?.done && e.changedTouches[0].clientX - start.clientX > 70 &&
-			Math.abs(e.changedTouches[0].clientY - start.clientY) < 38) {
-			if (e.cancelable) e.preventDefault();
-			back();
-		}
-		if (dismissTap && e.cancelable) e.preventDefault();
-		// the finger lifting after the menu came up is not a tap on the row
-		if (hold?.done && e.cancelable) e.preventDefault();
-		hold = null;
-	}
+	const gestures = listGestures({
+		get inbox() { return inbox; },
+		get compact() { return compact; },
+		get find() { return localInput; },
+		get canGoBack() { return !!(key || phoneRail || page.state.inApp); },
+		back, menuAt
+	});
+	const { touchstart, touchmove, touchend } = gestures;
 
 	let filterPicker = $state<{ anchor: Box; owner: Element } | null>(null);
 	let shareMenu = $state<{ anchor: Box; owner: Element } | null>(null);
@@ -667,7 +580,7 @@
 
 	let palette = $state(false);
 	function searchJira(q: string) {
-		peek = typed = null;
+		rows.peek = typed = null;
 		if (q) searchFor(q, {}, isJql(q));
 		go('search', null).then(() => document.querySelector<HTMLInputElement>('main input[name=q]')?.focus({ preventScroll: true }));
 	}
@@ -765,7 +678,7 @@
 	// the next and previous issues load while this one is read, so J/K open them at once; after a pause, not on every
 	// step of a held J
 	$effect(() => {
-		const at = key ?? peek ?? cursor;
+		const at = key ?? peek ?? rows.cursor;
 		if (!signedIn || !at) return;
 		const t = setTimeout(() => {
 			for (const k of [step(1), step(-1)]) if (k && k !== at && $issues[k]?.description === undefined) open(k);
@@ -788,80 +701,11 @@
 		setRequestFiles($me, ticket, 'public', []);
 	}
 
-	// Give an installed compact app a real bottom entry, even when it starts on
-	// My issues. Never seed on Back or across an unrelated browser navigation.
-	let seeded = false;
-	$effect(() => {
-		if (!phoneRail || !$me || !signedIn || seeded || key || page.state.inApp || menuPage) return;
-		seeded = true;
-		const url = page.url.href;
-		void goto('/menu', { shallow: true, replace: true, persistState: true, state: { menuDepth: 0 } })
-			.then(() => goto(url, { shallow: true, persistState: true, state: { menuDepth: 1, inApp: true } }));
-	});
-
-	// a view or an opened issue is a new history entry; stepping to the next or previous issue (J/K) replaces it, so Back
-	// leaves the issue rather than walking every one passed
-	function go(viewId: string, issue: string | null, replace = false) {
-		if (!issue || $favoriteIds.has('i-' + issue)) visitDestination(issue ? 'i-' + issue : viewId);
-		if (!menuPage && viewId === (page.params.view ?? 'mine') && issue === key) return Promise.resolve();
-		const depth = page.state.menuDepth ?? (menuPage ? 0 : undefined);
-		const state = viewId === 'menu' ? { menuDepth: 0 } : replace ? page.state : {
-			fromList: !key && !!issue, inApp: true,
-			menuDepth: depth === undefined ? undefined : depth + 1
-		};
-		return goto('/' + viewId + (issue ? '/' + issue : ''), {
-			replace, reset: false, state, persistState: state.menuDepth !== undefined
-		});
-	}
-	function openIssue(k: string) {
-		hovered = peek = null;
-		cursor = k;
-		go(view.id, k);
-	}
-	function back() {
-		if (menuPage) return;
-		if (key) cursor = key;
-		// opened from this list: Esc is Back, so the history doesn't grow list → issue → list
-		if (page.state.fromList || page.state.inApp) history.back();
-		else go(key ? view.id : phoneRail ? 'menu' : 'mine', null, true);
-	}
-	// Opening a ticket unmounts the list. Save both axes, including the board's independent column scrolls.
-	const offsets = new Map<string, [number, number]>();
-	const scrollers = () => document.querySelectorAll<HTMLElement>('main [data-issue-scroll]');
-	onNavigate(({ from, to, complete, shallow }) => {
-		if (shallow) return;
-		drawer = false;
-		rowProp = moving = menu = completing = picker = filterPicker = shareMenu = displayMenu = null;
-		typed = naming = null;
-		if (to?.params?.view === 'search' && !to.params.key && from?.params?.view !== 'search') {
-			complete.then(() => document.querySelector<HTMLInputElement>('main input[name=q]')?.focus({ preventScroll: true }), () => {});
-		}
-		if (!from?.params || !to?.params || (from.params.view ?? 'mine') !== (to.params.view ?? 'mine')) return;
-		if (!from.params.key && to.params.key) {
-			foldedGroups = mode === 'list' && rowFor(to.params.key) ? list?.foldedGroups() ?? null : null;
-			const rows = mode === 'timeline' || inbox ? rendered() : [];
-			snapshotKeys = rows.includes(to.params.key) ? rows : null;
-			offsets.clear();
-			scrollers().forEach((el) => offsets.set(el.dataset.issueScroll!, [el.scrollLeft, el.scrollTop]));
-		} else if (from.params.key && !to.params.key) {
-			const k = from.params.key;
-			lead(k);
-			complete.then(() => {
-				scrollers().forEach((el) => {
-					const xy = offsets.get(el.dataset.issueScroll!);
-					if (xy) el.scrollTo(...xy);
-				});
-				focusRow(k);
-			}, () => {});
-		}
-	});
-	const at = $derived(key ? order.findIndex((i) => i.key === key) : -1);
-	const issueNav = $derived(at === -1 ? undefined : { index: at, total: order.length, prev: at > 0 ? () => go(view.id, order[at - 1].key, true) : undefined, next: at < order.length - 1 ? () => go(view.id, order[at + 1].key, true) : undefined });
 	// The body already excludes iOS safe areas. Change the neighbour of the issue, never the editor itself.
 	const touchIssue = $derived(touch && !!key && available < 75 * rem());
 	let splitWidth = $state(18);
 	const splitMax = $derived(Math.min(25, Math.max(12, available / rem() - 28)));
-	const split = $derived(touchIssue && available >= 50 * rem() && at >= 0);
+	const split = $derived(touchIssue && available >= 50 * rem() && !!issueNav);
 	let rail = $state<HTMLElement>();
 	$effect(() => {
 		const selected = key;
@@ -870,121 +714,31 @@
 		const frame = requestAnimationFrame(() => el.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' }));
 		return () => cancelAnimationFrame(frame);
 	});
-	const step = (by: number, from = key ?? peek ?? cursor) => {
-		// the rows on screen when the list is (a folded group's are not), else the list's order
-		const keys = key ? order.map((i) => i.key) : rendered();
-		const i = from ? keys.indexOf(from) : -1;
-		return i === -1 ? keys[by > 0 ? 0 : keys.length - 1] : keys[Math.min(keys.length - 1, Math.max(0, i + by))];
-	};
-
-	let gAt = 0;
-	/**
-	 * Linear's keys. ⌘K the palette, ⌘. copies the issue's link. In the list J/K (↓/↑) move the highlight, Enter opens,
-	 * Space looks; on an open issue J/K go to the next and previous, Esc back. S status, A assignee, P priority, L labels
-	 * (on the issue in front), T log time, W watch, O Jira, C a new issue, G L / G B / G I / G T list, board, insights or timeline, 1–4 too, / the search,
-	 * X marks the row for a change to several, ? the keys.
-	 */
-	function keydown(e: KeyboardEvent) {
-		if (e.defaultPrevented || e.isComposing || !(e.target instanceof HTMLElement)) return;
-		const t = e.target;
-		const typing = t.matches('input, textarea, select') || t.isContentEditable;
-		if ((e.metaKey || e.ctrlKey) && e.key === 'k' && !palette) {
-			e.preventDefault();
+	const keydown = issueShortcuts(rows, {
+		get key() { return key; },
+		get target() { return target; },
+		get inbox() { return inbox; },
+		get menuPage() { return menuPage; },
+		get phoneRail() { return phoneRail; },
+		get palette() { return palette; },
+		get displayMenu() { return !!displayMenu; },
+		openPalette() {
 			closeMenus();
 			picker = menu = null;
 			palette = true;
-			return;
-		}
-		if ((e.metaKey || e.ctrlKey) && e.key === '.' && target && !inbox && !menuPage && !typing) {
-			e.preventDefault();
-			copyLink(target.key);
-			return;
-		}
-		// ⌘Z in a field is the field's own; elsewhere it takes the last change to an issue back
-		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing && !document.querySelector('[role=dialog]:not(dialog), dialog[open]')) {
-			e.preventDefault();
-			takeBack();
-			return;
-		}
-		if (e.key === 'Escape' && displayMenu) return void (displayMenu = null);
-		if (e.metaKey || e.ctrlKey || e.altKey || typing || document.querySelector('[role=dialog]:not(dialog), dialog[open]')) return;
-		const k = e.key.toLowerCase();
-		if (inbox || menuPage) {
-			if (k === 'escape' && inbox) back();
-			else if (k === 'c') creating = true;
-			else if (k === '/' && menuPage) { e.preventDefault(); palette = true; }
-			return;
-		}
-		if (Date.now() - gAt < 1000 && (k === 'l' || k === 'b' || k === 'i' || k === 't')) {
-			gAt = 0;
-			setMode(k === 'l' ? 'list' : k === 'b' ? 'board' : k === 'i' ? 'insights' : 'timeline');
-		} else if (k === 'g') gAt = Date.now();
-		else if (e.key >= '1' && e.key <= '4') setMode((['list', 'board', 'insights', 'timeline'] as const)[+e.key - 1]);
-		else if (e.key === '/') {
-			e.preventDefault();
+		},
+		closeDisplay() { displayMenu = null; },
+		help() { help = true; },
+		create() { creating = true; },
+		find() {
 			if (!key && !search && view.id !== RELEASES.id) findInView();
 			else document.querySelector<HTMLInputElement>('input[type=search]')?.focus();
-		} else if (e.key === '?') help = true;
-		else if (k === 'x' && !key && highlighted) {
-			e.preventDefault();
-			if (!e.repeat) mark(highlighted, e.shiftKey);
-		} else if (!key && !peek && marked.length && (k === 's' || k === 'a' || k === 'p' || k === 'l')) {
-			e.preventDefault();
-			bulkProp(k === 's' ? 'status' : k === 'a' ? 'assignee' : k === 'p' ? 'priority' : 'labels');
-		} else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && !key && highlighted) {
-			const el = rowFor(highlighted);
-			if (el) {
-				e.preventDefault();
-				const { left, bottom } = el.getBoundingClientRect();
-				menuAt(el, left, bottom);
-			}
-		} else if (k === 't' && (key || peek)) {
-			e.preventDefault();
-			editProp('time');
-		} else if (k === 'w' && (key || peek) && target?.watching !== undefined) watch(target.key, !target.watching).catch(report);
-		else if (e.key === 'Escape') {
-			if (marked.length && !key) clearSelection();
-			else if (key) back();
-			else if (peek) peek = null;
-			else if (!phoneRail && highlighted) clearSelection();
-			else if (phoneRail) back();
-		} else if (k === 's' && target) {
-			e.preventDefault();
-			statusOf(target);
-		} else if (k === 'o' && target) window.open(link(target.key), '_blank');
-		else if (k === 'c') {
-			e.preventDefault();
-			creating = true;
-		} else if ((k === 'a' || k === 'p' || k === 'l') && (key || peek)) {
-			e.preventDefault();
-			editProp(k === 'a' ? 'assignee' : k === 'p' ? 'priority' : 'labels');
-		} else if ((k === 'a' || k === 'p' || k === 'l') && highlighted && $issues[highlighted]) {
-			// the highlighted row: under its value, or the row where it doesn't show one
-			e.preventDefault();
-			const what: Prop = k === 'a' ? 'assignee' : k === 'p' ? 'priority' : 'labels';
-			const row = rowFor(highlighted);
-			const el = row?.querySelector(`[data-prop="${what}"]`) ?? row;
-			if (el) pickProp(el, $issues[highlighted], what);
-		} else if ((e.key === 'Enter' || e.key === ' ') && !key && highlighted) {
-			// On other buttons Enter and Space still activate that control.
-			if (t.closest('button, a') && !t.closest('[data-key]')) return;
-			e.preventDefault();
-			const k = highlighted;
-			lead(k);
-			if (e.key === 'Enter') openIssue(k);
-			else peek = peek ? null : k;
-		} else if (k === 'j' || k === 'k' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-			e.preventDefault();
-			const next = step(k === 'j' || e.key === 'ArrowDown' ? 1 : -1, key ?? highlighted);
-			if (!next) return;
-			lead(next);
-			if (key) go(view.id, next, true);
-			else {
-				if (peek) peek = next;
-				focusRow(next);
-			}
-		}
-	}
+		},
+		watch: (issue) => watch(issue.key, !issue.watching).catch(report),
+		openJira: (id) => window.open(link(id), '_blank'),
+		openIssue: (id, replace) => replace ? go(view.id, id, true) : openIssue(id),
+		step, back, takeBack, setMode, copyLink, menuAt, editProp, bulkProp, pickProp, statusOf
+	});
 
 </script>
 
@@ -1031,7 +785,7 @@
 {/snippet}
 
 {#snippet navigation()}
-	<Sidebar {compact} onnewboard={$me?.kind === 'cloud' ? () => { drawer = false; creatingBoard = true; } : undefined} current={menuPage ? '' : key ? 'i-' + key : view.id} onpick={(id) => ((drawer = false), (peek = null), go(id, null))} onissue={(k) => ((drawer = false), openIssue(k))} onsearch={() => ((drawer = false), (palette = true))} onnew={() => ((drawer = false), (creating = true))} onsignout={() => signOut().catch(report)} />
+	<Sidebar {compact} onnewboard={$me?.kind === 'cloud' ? () => { drawer = false; creatingBoard = true; } : undefined} current={menuPage ? '' : key ? 'i-' + key : view.id} onpick={(id) => ((drawer = false), (rows.peek = null), go(id, null))} onissue={(k) => ((drawer = false), openIssue(k))} onsearch={() => ((drawer = false), (palette = true))} onnew={() => ((drawer = false), (creating = true))} onsignout={() => signOut().catch(report)} />
 {/snippet}
 
 {#snippet sideActions(dismiss?: () => void)}
@@ -1137,12 +891,12 @@
 				if (row?.matches(':focus-visible')) lead(row.dataset.key!);
 			}} onclickcapture={(e) => {
 				const el = e.target as Element;
-				if (!key && !peek && !inbox && !dismissTap && el.closest('[data-issue-scroll]') &&
+				if (!key && !peek && !inbox && !gestures.dismissTap && el.closest('[data-issue-scroll]') &&
 					!el.closest('[data-key], [data-context-key], button, a, input, select, textarea, [role=button], [contenteditable=true]')) {
 					clearSelection();
 				}
-				if (dismissTap && el.closest('[data-key]')) { e.preventDefault(); e.stopPropagation(); }
-				dismissTap = false;
+				if (gestures.dismissTap && el.closest('[data-key]')) { e.preventDefault(); e.stopPropagation(); }
+				gestures.clearTap();
 			}} oncontextmenu={contextmenu} ontouchstart={touchstart} ontouchmove={touchmove} ontouchend={touchend} ontouchcancel={touchend}>
 				{#if key}
 					<!-- an issue takes the whole panel -->
@@ -1193,7 +947,7 @@
 							<form class="mx-1.5 flex h-control min-w-0 flex-1 items-center pointer-coarse:h-11 gap-1.5 rounded-md border bg-card px-2 ring-within max-md:rounded-full" onsubmit={(e) => (e.preventDefault(), e.currentTarget.querySelector('input')?.blur(), applyInput(input, $advancedSearch || (typed !== null && isJql(typed))))}>
 								<Search class="size-icon-sm shrink-0 text-text-faint max-md:hidden" />
 								<!-- svelte-ignore a11y_autofocus -->
-								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint max-md:px-1 max-md:text-base" type="search" name="q" aria-label="Search Jira" placeholder={$advancedSearch ? 'Enter JQL' : 'Search Jira'} value={visibleQuery} oninput={(e) => (typed = e.currentTarget.value)} autofocus={!cursor} />
+								<input class="h-full min-w-0 flex-1 bg-transparent text-text outline-none placeholder:text-text-faint max-md:px-1 max-md:text-base" type="search" name="q" aria-label="Search Jira" placeholder={$advancedSearch ? 'Enter JQL' : 'Search Jira'} value={visibleQuery} oninput={(e) => (typed = e.currentTarget.value)} autofocus={!rows.cursor} />
 								<button type="button" class="min-h-control shrink-0 rounded px-1 text-small text-text-muted aria-pressed:bg-accent-tint aria-pressed:text-accent" aria-pressed={$advancedSearch} aria-label={$advancedSearch ? 'Hide JQL' : 'Show JQL'} onclick={toggleJql}>JQL</button>
 							</form>
 						{:else if (!narrow && !compact) || !localOpen}
@@ -1266,6 +1020,7 @@
 									<button class="grid size-control place-items-center" aria-label="Find in view" onclick={findInView}><TextSearch class="size-icon" /></button>
 								{/if}
 								{#if filterView && !(narrow && localOpen)}
+									<SaveView view={view.id} />
 									{#if $me.kind === 'cloud'}
 										{@const scope = $viewScopes[base.id]}
 										<button class="flex min-h-control min-w-control shrink-0 items-center justify-center gap-1 rounded-md px-2 text-small text-text-muted hover:bg-hover hover:text-text" aria-label="Share view"
@@ -1303,7 +1058,7 @@
 							</form>{:else}<span class="min-w-0 flex-1 truncate text-small text-text-muted">Unsaved view changes</span>{/if}
 							{#if draft !== undefined}
 								<button class="h-control shrink-0 rounded-md px-2 text-control text-text-muted hover:bg-hover hover:text-text" onclick={() => applyInput(oneLine(base.jql))}>Revert</button>
-								<button class="h-control shrink-0 rounded-md bg-accent px-2 text-control text-on-accent hover:opacity-90" disabled={pending} title={pending ? "Press Enter to apply the query before saving" : undefined} onclick={() => saveDraft(base).catch(report)}>Save</button>
+								<button class="h-control shrink-0 rounded-md bg-accent px-2 text-control text-on-accent hover:opacity-90" disabled={pending} title={pending ? "Press Enter to apply the query before saving" : "Update the query in Jira for everyone with access"} onclick={() => saveDraft(base).catch(report)}>{$sharedFilters.has(base.id) ? 'Save query' : 'Save'}</button>
 							{/if}
 						</div>
 					{/if}
@@ -1337,14 +1092,18 @@
 							<p>{!planning ? busy ? 'Loading sprint data…' : 'Sprint data unavailable. Open the list to see all issues.' : 'No active sprint.'}</p>
 							<button class="h-control rounded-md border px-2 text-text-muted hover:bg-hover hover:text-text" onclick={() => setMode('list')}>Show list</button>
 						</div>
-					{:else if !shown.length && !(sprintList && !all.length && !query)}
+					{:else if !shown.length && !(scrum && mode === 'insights') && !(sprintList && !all.length && !query)}
 						<div class="flex flex-col items-start gap-2 p-6 text-text-faint">
 							<p>{query ? 'No matches' : all.length ? `None of the ${all.length} issues match the filter` : 'No issues'}</p>
 							{#if filterCount && all.length}<button class="h-control rounded-md border px-2 text-text-muted hover:bg-hover hover:text-text" onclick={clearFilter}>Clear filter</button>
 							{:else if !query && !all.length && view.id !== 'search'}<button class="h-control rounded-md border px-2 text-text-muted hover:bg-hover hover:text-text" onclick={() => (creating = true)}>New issue</button>{/if}
 						</div>
 					{:else if mode === 'insights'}
-						<IssueInsights issues={counted} name={view.name} {show} {capped} onopen={openIssue} onsearch={searchInsight} />
+						<IssueInsights issues={counted} name={view.name} {show} {capped} onopen={openIssue} onsearch={searchInsight}>
+							{#snippet head()}
+								{#if scrum}{#key scrum}<SprintReport board={scrum} onopen={openIssue} />{/key}{/if}
+							{/snippet}
+						</IssueInsights>
 					{:else if mode === 'board'}
 						<!-- a view of its own: the board renders its first cards anew, not the last view's count -->
 						{#key view.id}<IssueBoard {context} issues={onBoard} {display} {show} unread={(i) => unread($seen, i)} config={view.board?.columns} selected={highlighted} onselect={openIssue} oncreate={(c) => (creating = c)} onerror={report} {marked} onmark={mark} onprop={pickProp} onrank={ranked(view.jql) ? (k, to) => rank(results, k, to, view.id).catch(report) : undefined} />{/key}
@@ -1363,7 +1122,7 @@
 					{#if !narrow}<Resizer bind:width={$peekWidth} min={22.5} max={peekMax} initial={PEEK} edge="left" label="Resize issue panel" />{/if}
 					{#key peeked.key}
 						{#await import('#lib/modules/issue/components/issue-detail/issue-detail.svelte') then { default: IssueDetail }}
-							<IssueDetail issue={peeked} onclose={() => (peek = null)} onopen={openIssue} onstatus={pickStatus} onerror={report} />
+							<IssueDetail issue={peeked} onclose={() => (rows.peek = null)} onopen={openIssue} onstatus={pickStatus} onerror={report} />
 						{/await}
 					{/key}
 				</div>
@@ -1438,7 +1197,7 @@
 			owner={m.owner}
 			issue={m.issue}
 			onopen={openIssue}
-			onlook={narrow ? undefined : (k) => (peek = k)}
+			onlook={narrow ? undefined : (k) => (rows.peek = k)}
 			onmark={key ? undefined : mark}
 			marked={marked.includes(m.issue.key)}
 			keys={keys}
@@ -1496,7 +1255,7 @@
 	{/if}
 
 	{#if palette}
-		<CommandPalette {actions} onsearch={searchJira} recent={Object.keys($seen).reverse()} onissue={openIssue} onview={(id) => ((peek = null), go(id, null))} onclose={() => (palette = false)} />
+		<CommandPalette {actions} onsearch={searchJira} recent={Object.keys($seen).reverse()} onissue={openIssue} onview={(id) => ((rows.peek = null), go(id, null))} onclose={() => (palette = false)} />
 	{/if}
 
 	{#if notice}

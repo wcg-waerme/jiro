@@ -2,6 +2,8 @@ import { json } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_READONLY } from '$app/env/private';
 import { inert, reach } from '#lib/server/guard.ts';
 import { authorization, read } from '#lib/server/session.ts';
+import { chartRead } from '#lib/shared/jira/sprint-chart.ts';
+import { health, inspectChart } from '#lib/server/chart-health.ts';
 import { credentials } from '#lib/server/oauth.ts';
 import { redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import type { RequestHandler } from './$types';
@@ -30,8 +32,13 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 	}
 	// bytes as they came: JSON, or an attachment's multipart form
 	const body = request.method === 'GET' ? undefined : await request.arrayBuffer();
+	const chart = chartRead(request.method, params.path, url.searchParams);
+	if (params.path.startsWith('greenhopper/') && !chart)
+		return json({ error: 'Invalid chart request' }, { status: 400 });
+	const auth = s.oauth ? 'oauth' : 'token';
+	const sprintIssues = request.method === 'GET' && /^software\/1\.0\/board\/[1-9]\d*\/sprint\/[1-9]\d*\/issue$/.test(params.path);
 	try {
-		if (s.oauth && (!/^(api\/[23]|agile\/1\.0|servicedeskapi)\//.test(params.path) ||
+		if (s.oauth && !chart && !sprintIssues && (!/^(api\/[23]|agile\/1\.0|servicedeskapi)\//.test(params.path) ||
 			/(^|\/)\.{1,2}(\/|$)|[\\%?#\u0000-\u001f]/.test(params.path)))
 			return json({ error: 'Invalid Jira path' }, { status: 400 });
 		const grant = s.oauth ? await credentials(s) : null;
@@ -48,7 +55,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		}
 		const { res } = await reach(asked.href, {
 			method: request.method,
-			redirect: media || grant ? 'manual' : 'follow',
+			redirect: chart || media || grant ? 'manual' : 'follow',
 			headers: {
 				Authorization: grant?.authorization ?? authorization(s),
 				Accept: file ? '*/*' : request.headers.get('Accept') ?? 'application/json',
@@ -65,6 +72,10 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 			},
 			body
 		}, grant ? 'api.atlassian.com' : JIRO_HOSTS);
+		if (chart && (await inspectChart(chart, auth, res)) === false) {
+			void res.body?.cancel().catch(() => {});
+			return json({ error: 'Sprint history is unavailable' }, { status: 502 });
+		}
 		if (media) {
 			void res.body?.cancel().catch(() => {});
 			const id = [301, 302, 303, 307, 308].includes(res.status) && redirectedMediaId(res.headers.get('Location'));
@@ -76,7 +87,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		const headers = new Headers({
 			'Content-Type': type,
 			// Jira preferences are account data even when returned as plain text.
-			'Cache-Control': !file && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
+			'Cache-Control': !file && !chart && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
 			// an attachment opens under Jiro's address: an HTML or SVG one must run nothing here
 			...inert(type)
 		});
@@ -86,6 +97,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		if (file) headers.set('Vary', 'X-Jiro-Media-Id');
 		return new Response(res.body, { status: res.status, headers });
 	} catch {
+		if (chart) health(chart, auth, 'network');
 		return json({ error: `Can’t reach ${s.site}` }, { status: 502 });
 	}
 };

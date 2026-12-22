@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import type { Issue, View } from '#lib/shared/jira/api.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
+import { observeSharing } from '#lib/modules/views/model/view-sharing.ts';
 import { displays, loadDisplay, setDisplay } from '#lib/modules/views/model/display.model.ts';
 import {
 	loadPersonalSettings, manualUnread, setManualUnread, inboxDisplay, setInboxDisplay, retrySettings, settingsStatus,
@@ -90,6 +91,7 @@ test('manual favorites remain the default and only valid destinations sync when 
 });
 
 test('layout changes merge with a late read, preserve other views and never write filter text', async () => {
+	observeSharing(account, ['42', '99'].map((id) => ({ id, sharePermissions: [], editPermissions: [] })));
 	const key = root + '.view.f-42';
 	remote.set(key, JSON.stringify({ mode: 'board', order: 'due', direction: 'desc' }));
 	const stale = Promise.withResolvers<Response>();

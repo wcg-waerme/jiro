@@ -1,21 +1,10 @@
 import { CAT_LABEL, CATS, type BoardColumn, type Cat, type Issue, type Ref, type Sprint, type Status } from '#lib/shared/jira/api.ts';
+import { type Direction, type Grouping, type Layout, type Ordering } from '#lib/shared/jira/view-defaults.ts';
+export { GROUPS, ORDERS, type Direction, type Grouping, type Layout, type Ordering } from '#lib/shared/jira/view-defaults.ts';
 
-export const GROUPS = {
-	status: 'Status', cat: 'Status category', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', priority: 'Priority',
-	sprint: 'Sprint', project: 'Space', team: 'Team', parent: 'Parent', resolution: 'Resolution', none: 'No grouping'
-};
-export type Grouping = keyof typeof GROUPS;
 /** A view's grouping until its Display says otherwise: a Scrum board's list by sprint (its backlog), else by status. */
 export const GROUP: Grouping = 'status';
 export const groupOf = (view: { board?: { type?: string } }): Grouping => (view.board?.type === 'scrum' ? 'sprint' : GROUP);
-export const ORDERS = {
-	jira: 'As Jira orders', updated: 'Last updated', created: 'Created', start: 'Start date', due: 'Due date', resolved: 'Resolved',
-	key: 'Key', priority: 'Priority', status: 'Status', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', summary: 'Title',
-	project: 'Space', team: 'Team', parent: 'Parent', sprint: 'Sprint', resolution: 'Resolution'
-};
-export type Ordering = keyof typeof ORDERS;
-export type Direction = 'asc' | 'desc';
-export type Layout = { order?: Ordering; direction?: Direction; subgroup?: Grouping; boardSubgroup?: Grouping; hierarchy?: boolean; outside?: boolean };
 
 export type HeadingIcon =
 	| { kind: 'status'; cat: Cat }

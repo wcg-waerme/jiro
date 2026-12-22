@@ -362,6 +362,10 @@ export async function fakeJira(page: Page) {
 		if (path === 'api/2/issuetype' || path === 'api/2/status' || path === 'api/2/priority') return json(route, []);
 		if (path === 'api/2/field') return json(route, [{ id: 'customfield_1', name: 'Team', schema: { type: 'team' } }, { id: 'customfield_3', name: 'Start date', schema: { type: 'date' } }, { id: 'customfield_9', name: 'Reviewer', schema: { type: 'user' } }, { id: 'customfield_6', name: 'Sprint', custom: true, schema: { type: 'array', items: 'json', custom: 'com.pyxis.greenhopper.jira:gh-sprint' } }]);
 		if (path === 'api/2/issueLinkType') return json(route, { issueLinkTypes: LINK_TYPES });
+		if (/^api\/3\/filter\/\d+$/.test(path)) {
+			const f = jira.filters.find((entry) => entry.id === path.split('/').pop());
+			if (f) return json(route, { sharePermissions: [], editPermissions: [], ...f });
+		}
 		if (path === 'api/2/filter/my') return json(route, jira.filters.map((f) => ({ ...f, favourite: jira.favoriteFilters.has(f.id) })));
 		if (path === 'api/2/filter/favourite') return json(route, jira.filters.filter((f) => jira.favoriteFilters.has(f.id)));
 		if (path === 'agile/1.0/board') return json(route, { values: jira.scrum ? [{ id: 7, name: 'DEMO board', type: 'scrum' }] : [] });

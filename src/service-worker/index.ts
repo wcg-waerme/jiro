@@ -16,8 +16,11 @@ self.addEventListener('install', (e) =>
 	e.waitUntil(caches.open(CACHE).then((c) => Promise.all([c.addAll(ASSETS), c.add(new Request('/', { cache: 'reload' })).catch(() => {})])))
 );
 
+// A fetch started before sign-out or a scope change must not revive the discarded entry.
+const retired = new Map<string, number>();
 // Only a user who chose Reload asks a waiting worker to activate. Other tabs keep running.
 self.addEventListener('message', (e) => {
+	if (e.data?.type === 'JIRO_FORGET_SITE') retired.set(e.data.host, (retired.get(e.data.host) ?? 0) + 1);
 	if (e.data?.type === 'JIRO_ACTIVATE') e.waitUntil(self.skipWaiting());
 });
 
@@ -48,6 +51,9 @@ async function prune(cache: Cache) {
 async function picture(req: Request) {
 	const url = new URL(req.url);
 	const own = url.origin === location.origin;
+	const host = own ? url.pathname.match(/^\/api\/jira\/([^/]+)\//)?.[1] : undefined;
+	const generation = host && retired.get(host);
+	const retiredSession = () => host && generation !== retired.get(host);
 	const attachment = own && /^\/api\/jira\/[^/]+\/api\/3\/attachment\/(content|thumbnail)\//.test(url.pathname);
 	// A viewer retry bypasses both caches. A good replacement belongs under the original key.
 	const retry = attachment && url.searchParams.has('jiro-retry');
@@ -55,20 +61,30 @@ async function picture(req: Request) {
 	const cache = await caches.open(FILES).catch(() => null);
 	const hit = await cache?.match(url.href).catch(() => undefined);
 	const pictureBytes = (r: Response) => r.status === 200 && !r.headers.has('Content-Range') && /^image\//i.test(r.headers.get('Content-Type') ?? '');
-	if (hit && !retry && (!attachment || pictureBytes(hit))) return hit;
+	if (hit && !retry && !retiredSession() && (!attachment || pictureBytes(hit))) return { response: hit };
 	if (hit) await cache?.delete(url.href).catch(() => {});
 	const res = own
 		? await fetch(req, retry || hit ? { cache: 'reload' } : {})
 		: await fetch(new Request(req.url, { mode: 'cors', credentials: 'omit' })).catch(() => fetch(req));
 	// Older workers also cached HTML login pages and JSON errors returned with status 200.
-	if (cache && pictureBytes(res)) void cache.put(url.href, res.clone()).then(() => ++puts % PRUNE || prune(cache)).catch(() => {});
-	return res;
+	if (!cache || !pictureBytes(res) || retiredSession()) return { response: res };
+	// put() streams the body and can outlast the page's purge. Check again after
+	// the write, and keep the worker alive for cleanup without delaying the image.
+	const saving = cache.put(url.href, res.clone()).then(async () => {
+		if (retiredSession()) await cache.delete(url.href);
+		else if (++puts % PRUNE === 0) await prune(cache);
+	}).catch(() => {});
+	return { response: res, saving };
 }
 
 self.addEventListener('fetch', (e) => {
 	const url = new URL(e.request.url);
 	if (e.request.method !== 'GET') return;
-	if (e.request.destination === 'image') return e.respondWith(picture(e.request));
+	if (e.request.destination === 'image') {
+		const image = picture(e.request);
+		e.waitUntil(image.then((result) => result.saving));
+		return e.respondWith(image.then((result) => result.response));
+	}
 	if (url.origin !== location.origin || url.pathname.startsWith('/api/') || url.pathname === '/_app/version.json') return;
 	e.respondWith(
 		(async () => {

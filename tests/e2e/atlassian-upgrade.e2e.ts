@@ -1,0 +1,178 @@
+import { expect, test, type Page } from '@playwright/test';
+import { fakeJira, signIn } from './jira.ts';
+
+const site = 'https://demo.atlassian.net';
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const row = (page: Page) => page.locator('main [data-key="DEMO-2"]');
+const composer = (page: Page) => page.locator('aside form .tiptap');
+async function account(page: Page) {
+	await page.locator('[popovertarget="workspace"]').click();
+	await button(page, 'Personal settings').click();
+	await button(page, 'Account').click();
+}
+async function provider(page: Page, onFinish: () => void) {
+	const flow = { required: false, started: 0 };
+	await page.route('**/api/oauth', (route) => {
+		const req = route.request();
+		if (req.method() === 'GET') return route.fulfill({ json: {
+			site, upgrade: true, required: flow.required,
+			profile: req.headers()['x-jiro-resume'] && { account: 'me', sessionId: 'demo-login' }
+		} });
+		expect(req.headers()['x-jiro-session']).toBe('demo-login');
+		expect(req.postDataJSON()).toEqual({ site, account: 'me' });
+		flow.started++;
+		return route.fulfill({ json: { url: '/login?oauth=upgrade' } });
+	});
+	await page.route('**/api/oauth/finish', (route) => {
+		const req = route.request();
+		expect(req.headers()['x-jiro-session']).toBe('demo-login');
+		expect(req.postDataJSON()).toEqual({ site, account: 'me' });
+		onFinish();
+		return route.fulfill({ json: {
+			site, kind: 'cloud', user: { id: 'me', name: 'Egor Tester' }, oauth: true, sessionId: 'new-session'
+		} });
+	});
+	await page.route('**/api/team-views', (route) => route.fulfill({ json: [] }));
+	return flow;
+}
+
+test('the mobile admin guide copies only public setup values and makes no configuration writes', async ({ page }) => {
+	await page.setViewportSize({ width: 382, height: 580 });
+	await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+		value: { writeText: async (value: string) => sessionStorage.setItem('test-copy', value) }
+	}));
+	let reads = 0;
+	await page.route('**/api/oauth', (route) => {
+		expect(route.request().method()).toBe('GET');
+		reads++;
+		return route.fulfill({ json: { site: null } });
+	});
+	await page.goto('/login');
+	const opener = button(page, 'Set up Atlassian sign-in');
+	await opener.click();
+	const guide = page.getByRole('dialog', { name: 'Set up Atlassian sign-in' });
+	const next = button(page, 'Next');
+	await guide.getByLabel('Jira Cloud address').fill('https://unrelated.invalid');
+	await expect(next).toBeDisabled();
+	await guide.getByLabel('Jira Cloud address').fill(site + '/');
+	await next.click();
+	const address = 'https://' + new URL(page.url()).host;
+	await button(page, 'Copy Callback URL').click();
+	const copied = () => page.evaluate(() => sessionStorage.getItem('test-copy'));
+	expect(await copied()).toBe(address + '/api/oauth/callback');
+	await next.click();
+	await expect(guide).toContainText('delete:project-role:jira');
+	await expect(guide).toContainText('read:jql:jira');
+	await expect(next).toBeInViewport();
+	await next.click();
+	await button(page, 'Copy Environment template').click();
+	const template = await copied();
+	expect(template).toContain('ORIGIN=' + address);
+	expect(template).toContain('JIRO_OAUTH_SITE=' + site);
+	expect(template).toContain('JIRO_OAUTH_CLIENT_SECRET=<client-secret>');
+	await expect(guide.locator('input')).toHaveCount(0);
+	await next.click();
+	await button(page, 'Check configuration').click();
+	await expect(guide.getByRole('status')).toContainText('Check the HTTPS origin');
+	expect(reads).toBe(2);
+	await page.keyboard.press('Escape');
+	await expect(opener).toBeFocused();
+});
+
+test('same-account upgrade retires other tabs and cached issues, keeping drafts and unrelated media', async ({ page, context }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await row(page).click();
+	await composer(page).fill('Saved across the switch');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	const other = await context.newPage();
+	await fakeJira(other);
+	await other.goto('/');
+	await expect(row(other)).toBeVisible();
+	await page.evaluate(async () => {
+		const cache = await caches.open('jiro-files');
+		for (const h of ['demo', 'another']) await cache.put('/api/jira/' + h + '.atlassian.net/api/3/attachment/content/8', new Response('test'));
+	});
+	const flow = await provider(page, () => {
+		jira.sessionId = 'new-session';
+		jira.offline = true;
+	});
+	await account(page);
+	await button(page, 'Switch to Atlassian sign-in').click();
+	await expect(page.getByText('This switch is permanent', { exact: false })).toBeVisible();
+	await button(page, 'Confirm and continue with Atlassian').click();
+	await expect(other).toHaveURL(/\/login$/);
+	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	expect(flow.started).toBe(1);
+	await expect(row(page)).toHaveCount(0);
+	expect(await page.evaluate(async () => (await (await caches.open('jiro-files')).keys()).map((r) => new URL(r.url).pathname)))
+		.toEqual(['/api/jira/another.atlassian.net/api/3/attachment/content/8']);
+	jira.offline = false;
+	await page.reload();
+	await row(page).click();
+	await expect(composer(page)).toHaveText('Saved across the switch');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	await account(page);
+	await expect(page.getByText('Signed in with Atlassian (OAuth)')).toBeVisible();
+	await expect(button(page, 'Switch to Atlassian sign-in')).toHaveCount(0);
+});
+
+test('pending changes stop migration, but another device can reconnect and resume its own queue', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await row(page).click();
+	await composer(page).fill('Queued before the switch');
+	jira.offline = true;
+	await composer(page).press('ControlOrMeta+Enter');
+	await expect(composer(page)).toHaveText('');
+	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
+	const flow = await provider(page, () => {
+		jira.sessionId = 'new-session';
+		jira.offline = false;
+	});
+	await account(page);
+	await button(page, 'Switch to Atlassian sign-in').click();
+	await button(page, 'Confirm and continue with Atlassian').click();
+	await expect(page.getByText('Finish pending changes', { exact: false })).toBeVisible();
+	expect(flow.started).toBe(0);
+	flow.required = true;
+	await page.goto('/login');
+	await button(page, 'Continue with Atlassian').click();
+	await expect.poll(() => jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(1);
+	expect(flow.started).toBe(1);
+});
+
+test('a new app profile can reconnect a verified cookie without a local login record', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const flow = await provider(page, () => jira.sessionId = 'new-session');
+	flow.required = true;
+	await page.goto('/login');
+	await expect(page.getByRole('heading', { name: 'Reconnect Jira' })).toBeVisible();
+	await button(page, 'Continue with Atlassian').click();
+	await expect(row(page)).toBeVisible();
+	expect(flow.started).toBe(1);
+});
+
+test('an expired inherited cookie without a profile can only reconnect through the provider', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await page.route('**/api/oauth', (route) => {
+		const req = route.request();
+		if (req.method() === 'GET') return route.fulfill({ json: {
+			site, upgrade: true, required: true, reconnect: true,
+			orphan: req.headers()['x-jiro-resume'] && { sessionId: 'old-session' }
+		} });
+		expect(req.headers()['x-jiro-session']).toBe('old-session');
+		expect(req.postDataJSON()).toEqual({ site, reconnect: true });
+		return route.fulfill({ json: { url: '/login?oauth=finish' } });
+	});
+	await page.route('**/api/oauth/finish', (route) => {
+		jira.sessionId = 'new-session';
+		return route.fulfill({ json: {
+			site, kind: 'cloud', user: { id: 'me', name: 'Egor Tester' }, oauth: true, sessionId: 'new-session'
+		} });
+	});
+	await page.route('**/api/team-views', (route) => route.fulfill({ json: [] }));
+	await page.goto('/login');
+	await button(page, 'Continue with Atlassian').click();
+	await expect(row(page)).toBeVisible();
+});

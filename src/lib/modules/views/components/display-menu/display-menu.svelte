@@ -16,7 +16,10 @@
 	import Columns3 from '@lucide/svelte/icons/columns-3';
 	import List from '@lucide/svelte/icons/list';
 	import { GROUPS, ORDERS, defaultDirection, type Direction, type Grouping, type Ordering } from '#lib/modules/issue/model/grouping.ts';
-	import { displays, PROPS, setDisplay, shownProps, TIMELINE_PROPS, type Mode } from '#lib/modules/views/model/display.model.ts';
+	import {
+		displayDrafts, displays, followTeam, personalLayouts, PROPS, setDisplay, sharedFilters, shownProps,
+		teamCatalog, TIMELINE_PROPS, type Mode
+	} from '#lib/modules/views/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { SettingsStatus } from '#lib/modules/views/components/settings-status/index.ts';
@@ -148,6 +151,13 @@
 		<input class="h-control min-w-0 flex-1 rounded-md border bg-card px-2 placeholder:text-text-faint" aria-label="Save as view" title="Save this view’s query in Jira. Display options are personal." placeholder="Save as view…" bind:value={name} />
 		<button class="h-control rounded-md bg-accent px-3 text-control font-medium text-on-accent disabled:bg-hover disabled:text-text-faint" disabled={saving || !name.trim()}>Save</button>
 	</form>
-	<SettingsStatus saved="Display options sync with your Jira Cloud account for this view." />
+	{#if $displayDrafts[view] || $sharedFilters.has(view)}
+		<SettingsStatus saved="Layout and quick filters are temporary until you save them. Use Save for me to keep your choices." />
+		{#if $teamCatalog[view]?.defaults && $personalLayouts[view] && !$displayDrafts[view]}
+			<button class="min-h-control rounded-md border px-3 text-small hover:bg-hover" onclick={() => followTeam(view)}>Reset my settings to shared defaults</button>
+		{/if}
+	{:else}
+		<SettingsStatus saved="Display options sync with your Jira Cloud account for this view." />
+	{/if}
 </div>
 </Popover>

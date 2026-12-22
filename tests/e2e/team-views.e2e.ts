@@ -47,7 +47,7 @@ test('Atlassian sign-in respects shared view access and keeps the sidebar icon s
 	const edited = 'project = DEMO AND priority = High';
 	await query.fill(edited);
 	await query.press('Enter');
-	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.getByRole('button', { name: 'Save query', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Revert' })).toHaveCount(0);
 	await expect(query).toHaveValue(edited);
 	expect(included.jql).toBe(edited);
@@ -223,4 +223,77 @@ test('Sharing with one person requires a live directory result and confirms the 
 	await page.getByRole('button', { name: 'Share read-only' }).click();
 	await expect(page.getByText('Can view', { exact: true })).toBeVisible();
 	expect(writes).toEqual([{ type: 'user', accountId: person.accountId, rights: 1 }]);
+});
+
+test('An owner promotes a viewer and revokes each grant by id without replacing unrelated Jira access', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const group = { type: 'group', group: { groupId: 'analytics', name: 'Analytics' } };
+	const person = { type: 'user', user: { displayName: 'Ann Lee', accountId: 'ann' } };
+	const role = { id: 11, type: 'project', project: demo, role: { id: 8, name: 'Developers' } };
+	const filter = {
+		...saved, sharePermissions: [role, { ...person, id: 12 }],
+		editPermissions: [{ ...group, id: 14 }] as Array<{ id: number } & (typeof group | typeof person)>
+	};
+	jira.filters = [filter];
+	const writes: unknown[] = [];
+	await page.route('**/api/3/filter/47', (route) => {
+		const req = route.request();
+		if (req.method() === 'PUT') {
+			expect(req.headers()['x-jiro-session']).toBe(jira.sessionId);
+			writes.push(req.postDataJSON());
+			filter.editPermissions.push({ ...person, id: 15 });
+		}
+		return route.fulfill({ json: filter });
+	});
+	await page.route('**/api/3/filter/47/permission/*', (route) => {
+		const req = route.request();
+		expect(req.method()).toBe('DELETE');
+		expect(req.headers()['x-jiro-session']).toBe(jira.sessionId);
+		const id = Number(req.url().split('/').at(-1));
+		writes.push(id);
+		filter.sharePermissions = filter.sharePermissions.filter((p) => p.id !== id);
+		filter.editPermissions = filter.editPermissions.filter((p) => p.id !== id);
+		return route.fulfill({ status: 204 });
+	});
+	await signIn(page);
+	await page.locator('nav').getByRole('button', { name: 'Exports' }).click();
+	await page.getByRole('button', { name: 'Share view' }).click();
+	await expect(page.getByRole('button', { name: /Manage Space/ })).toHaveCount(0);
+	const viewer = page.getByRole('button', { name: 'Manage Ann Lee · Can view' });
+	const editor = page.getByRole('button', { name: 'Manage Ann Lee · Can edit' });
+	await viewer.click();
+	expect(writes).toEqual([]);
+	await page.getByRole('button', { name: 'Grant edit access' }).click();
+	await expect(editor).toBeVisible();
+	expect(writes).toEqual([{ name: 'Exports', editPermissions: [
+		{ type: 'group', group: { groupId: 'analytics' } }, { type: 'user', user: { accountId: 'ann' } }
+	] }]);
+	await editor.click();
+	await page.getByRole('button', { name: 'Remove edit access' }).click();
+	await expect(editor).toHaveCount(0);
+	await viewer.click();
+	await page.getByRole('button', { name: 'Remove read access' }).click();
+	await expect(viewer).toHaveCount(0);
+	await expect(page.getByText('Space · Demo · Developers')).toBeVisible();
+	await expect(page.getByText('Group · Analytics')).toBeVisible();
+	expect(writes.slice(1)).toEqual([15, 12]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('A changed Jira permission cannot be revoked from a stale grant list', async ({ page }) => {
+	const jira = await fakeJira(page);
+	const group = { type: 'group', id: 18, group: { groupId: 'analytics', name: 'Analytics' } };
+	const filter = { ...saved, sharePermissions: [group], editPermissions: [] };
+	jira.filters = [filter];
+	let deletes = 0;
+	await page.route('**/api/3/filter/47', (route) => route.fulfill({ json: filter }));
+	await page.route('**/api/3/filter/47/permission/*', (route) => { deletes++; return route.fulfill({ status: 204 }); });
+	await signIn(page);
+	await page.locator('nav').getByRole('button', { name: 'Exports' }).click();
+	await page.getByRole('button', { name: 'Share view' }).click();
+	await page.getByRole('button', { name: 'Manage Group · Analytics · Can view' }).click();
+	group.group.groupId = 'different';
+	await page.getByRole('button', { name: 'Remove read access' }).click();
+	await expect(page.getByRole('alert')).toContainText('view changed');
+	expect(deletes).toBe(0);
 });

@@ -1,0 +1,94 @@
+import { atom, computed } from 'nanostores';
+import type { Issue } from '#lib/shared/jira/api.ts';
+import { me, offline } from '#lib/modules/session/model/session.model.ts';
+import { issues, look, open, seen } from '#lib/modules/issue/model/issue.model.ts';
+import { eventsOf, type Event } from '#lib/modules/issue/model/events.ts';
+import { pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
+import { inboxFolder, inboxType, type InboxItem } from './inbox.ts';
+import { inboxDisplay, manualUnread, setManualUnread } from './personal-settings.model.ts';
+import { INBOX_WINDOW_MS, inboxTriage, triageNow } from './inbox-triage.model.ts';
+import { INBOX, lists, listed } from './navigation.model.ts';
+
+/** Inbox's events, newest first: others' comments and changes on its issues, as far as they were fetched. */
+export const inbox = computed([issues, lists, me, pipelineEvents, triageNow], (all, l, m, pipelines, now) => {
+	if (!m) return [];
+	const since = now - INBOX_WINDOW_MS;
+	return [...listed(all, l, INBOX.id).flatMap((i) => eventsOf(i, m.user)), ...pipelines]
+		.filter((e) => Date.parse(e.at) >= since)
+		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+});
+/** When Inbox first ran on this site (ms): what came before is read, so it doesn't open on a hundred old lines. */
+export const inboxSince = atom(0);
+// A pipeline can finish after Jira's updated timestamp. Keep that read boundary separate
+// from both the issue's actual update time and synced manual unread marks.
+const readPipelines = atom<Record<string, number>>({});
+export function markInboxUnread(e: Event) {
+	setManualUnread(e.key, e);
+}
+export function markInboxRead(key: string) {
+	setManualUnread(key);
+	const issue = issues.get()[key];
+	if (issue) look(issue);
+	const latest = inbox.get().find((e) => e.key === key);
+	const at = latest && Date.parse(latest.at);
+	const readThrough = at && (!issue || at > Date.parse(issue.updated)) ? at : undefined;
+	const old = readPipelines.get();
+	if (old[key] === readThrough) return;
+	const next = { ...old };
+	if (readThrough) next[key] = readThrough;
+	else delete next[key];
+	readPipelines.set(next);
+}
+/** Called only when the issue detail is actually in view, never while warming the Inbox. */
+export function lookInboxIssue(issue: Issue) {
+	markInboxRead(issue.key);
+}
+export const fresh = (s: Record<string, string>, e: Event) => {
+	return manualUnread.get()[e.key]?.startsWith(e.id + '~') ||
+		Date.parse(e.at) > Math.max(inboxSince.get(), readPipelines.get()[e.key] ?? 0, s[e.key] ? Date.parse(s[e.key]) : 0);
+};
+export const inboxItems = computed([inbox, seen, inboxSince, manualUnread, readPipelines, inboxTriage, triageNow], (events, s, _since, _marks, _read, triage, now): InboxItem[] =>
+	events.map((event) => ({ event, unread: fresh(s, event), folder: inboxFolder(event, triage[event.key], now) })));
+/** Badge scope is independent of search and display filters. */
+export const unreadInbox = computed([inboxItems, inboxDisplay], (items, display) => items
+	.filter(({ event, folder, unread }) => unread && folder === 'Inbox' &&
+		(!display.priority || !display.priorityBadge || display.include.includes(inboxType(event))))
+	.map(({ event }) => event));
+
+/**
+ * A system notification of each new mention or failed pipeline while Jiro's tab is in the background, once the user
+ * allowed them; `onclick`: its issue, on a click. Returns the unsubscribe.
+ */
+export function notifyInbox(onclick: (key: string) => void) {
+	const start = Date.now();
+	const told = new Set<string>();
+	// Record arrivals even while hidden. Restoring, unsnoozing or changing the badge must not replay them.
+	return inbox.subscribe((events) => {
+		for (const e of events) {
+			if ((e.kind !== 'mention' && e.kind !== 'failed') || Date.parse(e.at) < start) continue;
+			const id = `${e.key}/${e.id}`;
+			if (told.has(id)) continue;
+			told.add(id);
+			if (!fresh(seen.get(), e) || inboxFolder(e, inboxTriage.get()[e.key], triageNow.get()) !== 'Inbox') continue;
+			if (!document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') continue;
+			const n = new Notification(`${e.key} ${issues.get()[e.key]?.summary ?? ''}`, { body: e.kind === 'mention' ? `${e.who?.name ?? 'Someone'}: ${e.text}` : e.text, tag: id });
+			n.onclick = () => {
+				focus();
+				onclick(e.key);
+				n.close();
+			};
+		}
+	});
+}
+
+/**
+ * Fetches the comments and changes of Inbox's issues updated since they were last fetched, one at a time.
+ * ponytail: 20 a run, two requests each; the rest on the next warm run. A changes-only endpoint if Inbox's lag matters.
+ */
+export async function fillInbox() {
+	const behind = listed(issues.get(), lists.get(), INBOX.id).filter((i) => i.detailed !== i.updated);
+	for (const i of behind.slice(0, 20)) {
+		if (!me.get() || offline.get()) return;
+		await open(i.key);
+	}
+}

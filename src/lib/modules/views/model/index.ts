@@ -8,3 +8,5 @@ export * from './sprints.model.ts';
 export * from './favorites.model.ts';
 export * from './inbox-triage.model.ts';
 export * from './personal-settings.model.ts';
+export * from './space-access.model.ts';
+export * from './sprint-report.ts';

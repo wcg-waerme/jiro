@@ -77,35 +77,91 @@ export async function loadSharing(account: Me, id: string) {
 	return f;
 }
 
-export async function grantAccess(account: Me, seen: Access, target: Audience) {
-	// Never pass an arbitrary type through. Public and all-user grants replace existing shares.
-	if (!target.id || seen.owner?.accountId !== account.user.id) throw new Error('Only the owner can share a view.');
-	let permission;
+/** A permission with a stable target. A space role must never become the whole space. */
+export function audienceOf(p: SharePermission): Audience | undefined {
+	if (p.role) return;
+	const label = permissionName(p);
+	switch (p.type) {
+		case 'user': if (p.user?.accountId) return { type: 'user', id: p.user.accountId, label }; break;
+		case 'project': if (p.project?.id && /^\d+$/.test(p.project.id)) return { type: 'project', id: String(p.project.id), label }; break;
+		case 'group': if (p.group?.groupId) return { type: 'group', id: p.group.groupId, label };
+	}
+}
+
+function identities(list: SharePermission[] = [], ids = false) {
+	return list.map((p) => JSON.stringify([ids ? p.id : null, p.type, p.user?.accountId ?? p.user?.displayName,
+		p.group?.groupId ?? p.group?.name, p.project?.id ?? p.project?.key, p.role?.id ?? p.role?.name, !!p.role])).sort();
+}
+
+// Jira can reorder grants and assign fresh permission IDs when updating editors. Compare
+// identities before and after each change, checking IDs as well before mutating an existing row.
+export function sameAccess(a: Access, b: Access, ids = true) {
+	return a.id === b.id && a.name === b.name && a.jql === b.jql && a.owner?.accountId === b.owner?.accountId &&
+		(['sharePermissions', 'editPermissions'] as const).every((key) =>
+			(!ids || !!a[key] === !!b[key]) && JSON.stringify(identities(a[key], ids)) === JSON.stringify(identities(b[key], ids)));
+}
+
+function permission(target: Audience): SharePermission {
+	if (!target.id?.trim()) throw new Error('Choose a person, space or group.');
 	switch (target.type) {
 		case 'project':
 			if (!/^\d+$/.test(target.id)) throw new Error('Choose a space.');
-			permission = { type: 'project', projectId: target.id, rights: 1 };
-			break;
-		case 'group': permission = { type: 'group', groupId: target.id, rights: 1 }; break;
-		case 'user': permission = { type: 'user', accountId: target.id, rights: 1 }; break;
+			return { type: 'project', project: { id: target.id } };
+		case 'group': return { type: 'group', group: { groupId: target.id } };
+		case 'user': return { type: 'user', user: { accountId: target.id } };
 		default: throw new Error('Choose a person, space or group.');
 	}
+}
+
+export const canGrantEdit = (access: Access) =>
+	Array.isArray(access.editPermissions) && access.editPermissions.every((p) => !!audienceOf(p));
+
+export function canRevoke(access: Access, p: SharePermission) {
+	if (!audienceOf(p) || !/^\d{1,20}$/.test(String(p.id)) || (typeof p.id === 'number' && !Number.isSafeInteger(p.id))) return false;
+	return [...access.sharePermissions, ...(access.editPermissions ?? [])].filter((other) => String(other.id) === String(p.id)).length === 1;
+}
+
+const unconfirmed = () => new Error('Sharing could not be confirmed. Reopen the view to check access.');
+async function changeAccess(account: Me, seen: Access, expected: Access, method: 'PUT' | 'DELETE' | 'POST', path: string, body?: object) {
+	if (!account.user.id || seen.owner?.accountId !== account.user.id) throw new Error('Only the owner can share a view.');
 	const id = 'f-' + seen.id;
 	const fresh = await loadSharing(account, id);
 	const scope = sharingScope(fresh);
-	if (!currentCloud(account) || fresh.owner?.accountId !== account.user.id || fresh.name !== seen.name ||
-		fresh.jql !== seen.jql || scope !== sharingScope(seen) || (scope !== 'Private' && scope !== 'Shared'))
+	if (!currentCloud(account) || !sameAccess(seen, fresh) || (scope !== 'Private' && scope !== 'Shared'))
 		throw new Error('This view changed. Reopen it to check access.');
-	if (includesAudience(fresh, target)) return fresh;
-
 	try {
-		await api('POST', 'api/3/filter/' + fresh.id + '/permission', permission);
+		await api(method, 'api/3/filter/' + fresh.id + path, body);
 	} catch (e) {
 		if (e instanceof JiraError && e.status === 403) throw new Error('Jira denied sharing. Check your permission to share dashboards and filters.');
-		if (e instanceof JiraError && e.status === 400) throw new Error('Jira could not add this audience. Check the target in Jira.');
-		throw new Error('Sharing could not be confirmed. Reopen the view to check access.');
+		if (e instanceof JiraError && e.status === 400) throw new Error('Jira rejected this change. Check the target in Jira.');
+		throw unconfirmed();
 	}
 	const updated = await loadSharing(account, id).catch(() => null);
-	if (!updated || !includesAudience(updated, target)) throw new Error('Sharing could not be confirmed. Reopen the view to check access.');
+	if (!updated || !sameAccess(expected, updated, false)) throw unconfirmed();
 	return updated;
+}
+
+export async function grantAccess(account: Me, seen: Access, target: Audience, edit = false) {
+	const entry = permission(target);
+	if (target.type === 'user' && target.id === account.user.id) throw new Error('The owner already has access.');
+	if (edit) {
+		// The additive permission endpoint documents read access. For editor grants Jira
+		// exposes editPermissions on Update filter. Never rebuild a role or an unknown grant.
+		if (!canGrantEdit(seen)) throw new Error('Jira did not return a complete, editable list of editors.');
+		const editors = seen.editPermissions!;
+		if (includesAudience({ ...seen, sharePermissions: [] }, target)) throw new Error('Already an editor.');
+		const editPermissions = [...editors.map((p) => permission(audienceOf(p)!)), entry];
+		return changeAccess(account, seen, { ...seen, editPermissions }, 'PUT', '', { name: seen.name, editPermissions });
+	}
+	if (includesAudience(seen, target)) throw new Error('Already shared with this audience.');
+	const field = { project: 'projectId', group: 'groupId', user: 'accountId' }[target.type];
+	return changeAccess(account, seen, { ...seen, sharePermissions: [...seen.sharePermissions, entry] }, 'POST', '/permission',
+		{ type: target.type, [field]: target.id, rights: 1 });
+}
+
+export async function revokeAccess(account: Me, seen: Access, grant: SharePermission, edit: boolean) {
+	const key = edit ? 'editPermissions' : 'sharePermissions';
+	const list = seen[key];
+	if (!list?.includes(grant) || !canRevoke(seen, grant)) throw new Error('Check this permission in Jira.');
+	return changeAccess(account, seen, { ...seen, [key]: list.filter((p) => p !== grant) }, 'DELETE', '/permission/' + grant.id);
 }
