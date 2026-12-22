@@ -3,7 +3,8 @@ import type { Event as SprintEvent } from './chart-health.ts';
 import type { ReportingError } from './privacy.ts';
 
 type Reason = ReportingError['reason'] | 'ok';
-type Event = SprintEvent | { source: 'jiro.privacy'; state: 'unavailable' | 'recovered'; reason: Reason };
+type Source = 'jiro.privacy' | 'jiro.privacy.review';
+type Event = SprintEvent | { source: Source; state: 'unavailable' | 'recovered'; reason: Reason };
 
 export async function notify(event: Event) {
 	// No URL, site, board, sprint, user, headers or response data in the event.
@@ -24,13 +25,13 @@ export async function notify(event: Event) {
 }
 
 // Alert on the first missed report, repeat hourly and announce recovery once.
-export function privacyMonitor(send: (event: Event) => void = notify, now = Date.now) {
+export function privacyMonitor(send: (event: Event) => void = notify, now = Date.now, source: Source = 'jiro.privacy') {
 	let last: Reason = 'ok';
 	let sent = 0;
 	return (reason: Reason) => {
 		if (reason === last && (reason === 'ok' || now() - sent < 3_600_000)) return;
 		last = reason;
 		sent = now();
-		send({ source: 'jiro.privacy', state: reason === 'ok' ? 'recovered' : 'unavailable', reason });
+		send({ source, state: reason === 'ok' ? 'recovered' : 'unavailable', reason });
 	};
 }

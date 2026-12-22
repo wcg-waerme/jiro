@@ -7,9 +7,11 @@ import { privacyMonitor } from '#lib/server/report-health.ts';
 export function init() {
 	if (building || env.JIRO_PRIVACY_REPORTING !== '1') return;
 	const health = privacyMonitor();
+	const review = privacyMonitor(undefined, Date.now, 'jiro.privacy.review');
 	async function tick() {
 		try {
-			health(await runPrivacyReport() ?? 'ok');
+			const result = await runPrivacyReport(due => review(due ? 'review' : 'ok'));
+			health(result === 'throttled' ? result : 'ok');
 		} catch (error) {
 			health(error instanceof ReportingError ? error.reason : 'temporary');
 		} finally {

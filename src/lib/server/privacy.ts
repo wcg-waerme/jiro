@@ -12,7 +12,7 @@ type Identity = { account: string; site: string; session: string; collected?: nu
 type Session = { handle: string; session: string };
 type Entry = { id: string; oldest: number; sessions: Session[] };
 type Authorize = (handle: string, session: string) => Promise<string | undefined>;
-type Settings = { key: string; site: string; id: string; reporter?: string };
+type Settings = { key: string; site: string; id: string; reporter?: string; onReview?: (due: boolean) => void };
 type Failure = 'no-session' | 'unauthorized' | 'forbidden' | 'temporary' | 'throttled' | 'invalid' | 'review';
 
 export class ReportingError extends Error {
@@ -23,7 +23,7 @@ export class ReportingError extends Error {
 	}
 }
 
-function tag(c: Settings, account: string) {
+export function tag(c: Settings, account: string) {
 	return createHmac('sha256', c.key).update(JSON.stringify(['privacy', c.id, c.site, account])).digest('hex');
 }
 
@@ -44,7 +44,7 @@ async function readGrant(value: unknown, c: Settings) {
 	return { grant, pending: !!decoded.grant };
 }
 
-function subjects(db: DatabaseSync) {
+export function ensureSubjects(db: DatabaseSync) {
 	db.exec(`CREATE TABLE IF NOT EXISTS privacy_subjects (
 		tag TEXT PRIMARY KEY, data TEXT NOT NULL, oldest INTEGER NOT NULL, inactive INTEGER
 	) STRICT`);
@@ -53,7 +53,7 @@ function subjects(db: DatabaseSync) {
 // A local queue can outlive a grant. Write only sealed identity metadata with the
 // login, before the first scheduled pass or a possible immediate sign-out.
 export async function prepareSubject(db: DatabaseSync, c: Settings, account: string, oldest: number) {
-	subjects(db);
+	ensureSubjects(db);
 	const id = tag(c, account);
 	const data = await seal(JSON.stringify({ account }), c.key);
 	return () => {
@@ -66,7 +66,7 @@ async function inventory(db: DatabaseSync, c: Settings, now: number) {
 	const entries = new Map<string, Entry>();
 	const known = new Set<string>();
 	let review = false;
-	subjects(db);
+	ensureSubjects(db);
 	for (const row of db.prepare('SELECT * FROM privacy_subjects').all()) {
 		const { account } = await decode(row.data, c);
 		if (!account || tag(c, account) !== row.tag) throw new ReportingError('invalid');
@@ -124,13 +124,19 @@ async function submit(account: string, entry: Entry, fallback: Session[], author
 	throw new ReportingError(failure);
 }
 
-export async function report(db: DatabaseSync, c: Settings, authorize: Authorize, now = Date.now()): Promise<'review' | 'throttled' | undefined> {
+export function ensureSchedule(db: DatabaseSync) {
 	db.exec('CREATE TABLE IF NOT EXISTS privacy (tag TEXT PRIMARY KEY, due INTEGER NOT NULL, lastSuccess INTEGER) STRICT');
 	if (!db.prepare('PRAGMA table_info(privacy)').all().some(row => row.name === 'lastSuccess'))
 		db.exec('ALTER TABLE privacy ADD COLUMN lastSuccess INTEGER');
+}
+
+export async function report(db: DatabaseSync, c: Settings, authorize: Authorize, now = Date.now()): Promise<'review' | 'throttled' | undefined> {
+	ensureSchedule(db);
 	const due = db.prepare('SELECT due FROM privacy WHERE tag = ?');
 	const schedule = db.prepare('INSERT OR REPLACE INTO privacy (tag, due, lastSuccess) VALUES (?, ?, ?)');
 	const { entries, review } = await inventory(db, c, now);
+	// The absence of a session is often precisely why an inactive subject needs review.
+	c.onReview?.(review);
 	db.prepare('DELETE FROM privacy WHERE due <= ? AND tag NOT IN (SELECT tag FROM privacy_subjects)').run(now);
 	if (due.get('retry')) return 'throttled';
 	let failure: Failure | undefined;

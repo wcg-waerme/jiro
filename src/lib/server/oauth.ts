@@ -167,10 +167,10 @@ export async function credentials(s: Session) {
 	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account };
 }
 
-export async function runPrivacyReport() {
+export async function runPrivacyReport(onReview: (due: boolean) => void) {
 	const c = config();
 	if (!c) throw new Error('Reporting requires a configured OAuth installation');
-	return report(grants(c), { ...c, reporter: env.JIRO_PRIVACY_REPORTER_ACCOUNT }, async (token, sessionId) => {
+	return report(grants(c), { ...c, reporter: env.JIRO_PRIVACY_REPORTER_ACCOUNT, onReview }, async (token, sessionId) => {
 		const auth = await credentials({ token, sessionId, site: c.site, kind: 'cloud', oauth: true });
 		return auth?.authorization;
 	});

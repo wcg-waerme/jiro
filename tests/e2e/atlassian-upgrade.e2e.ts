@@ -316,3 +316,76 @@ test('a late allow response cannot reopen the cache after another tab confirms m
 	await expect.poll(() => snapshot(page)).toMatchObject({ cacheable: false, issue: false });
 	await expect.poll(() => snapshot(other)).toMatchObject({ cacheable: false, issue: false });
 });
+
+test('overdue and undated work stays local until reviewed by its owner', async ({ page }) => {
+	const { state, jira } = await cachedOAuth(page);
+	state.mode = 'minimize';
+	await page.evaluate(async (path) => {
+		const db = await import(path);
+		const savedAt = Date.now() - 31 * 86_400_000;
+		await db.writeQueue([{ key: 'DEMO-2', method: 'POST', path: 'api/3/issue/DEMO-2/comment',
+			body: { body: 'Check old comment first' }, label: 'Comment', savedAt }]);
+		localStorage.setItem('jiro.drafts.["https://demo.atlassian.net","me"].DEMO-1:jsm:internal', JSON.stringify('Private note'));
+		localStorage.setItem('jiro.drafts.["https://demo.atlassian.net","other"].DEMO-3', JSON.stringify('Another owner'));
+	}, '/src/lib/shared/db/db.ts');
+	await page.reload();
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (2)');
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect(row(page)).toBeVisible();
+	expect(jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(0);
+	await review.click();
+	const panel = page.getByRole('dialog', { name: 'Unsent work' });
+	await expect(panel).toContainText('DEMO-1');
+	await expect(panel).not.toContainText('DEMO-3');
+	await button(page, 'Remind in 30 days').click();
+	await expect(review).toHaveText('Review (1)');
+	await panel.locator('summary').click();
+	await expect(panel).toContainText('Check old comment first');
+	await button(page, 'Approve retry for DEMO-2').click();
+	await expect.poll(() => jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(1);
+	await expect(review).toHaveCount(0);
+	await page.reload();
+	await expect(row(page)).toBeVisible();
+	await expect(review).toHaveCount(0);
+	const drafts = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('jiro.drafts.')).map(([,v]) => JSON.parse(v)));
+	expect(drafts.sort()).toEqual(['Another owner', 'Private note']);
+});
+
+test('review cannot approve a replacement write from a different tab', async ({ page }) => {
+	const { jira } = await cachedOAuth(page);
+	await page.evaluate(async (path) => {
+		const db = await import(path);
+		const queue = await import('/src/lib/modules/issue/model/' + 'queue.model.ts');
+		const entry = { key: 'DEMO-2', method: 'POST', path: 'api/3/issue/DEMO-2/comment', body: { body: 'Original' }, label: 'Comment' };
+		await db.writeQueue([{ ...entry, body: { body: 'Replacement' } }]);
+		if (await queue.approvePending(0, entry)) throw new Error('Approved a different write');
+		if ((await db.readQueue())[0].body.body !== 'Replacement') throw new Error('Lost the newer write');
+	}, '/src/lib/shared/db/db.ts');
+	expect(jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(0);
+});
+
+test('a queued mention holds subsequent work on that issue only', async ({ page }) => {
+	const { jira } = await cachedOAuth(page);
+	await page.evaluate(async path => {
+		const db = await import(path);
+		const entry = (key: string, body: unknown) => ({
+			key, label: 'Comment', method: 'POST', path: 'api/3/issue/' + key + '/comment', body: { body }, savedAt: Date.now()
+		});
+		await db.writeQueue([
+			entry('DEMO-2', { type: 'doc', content: [{ type: 'mention', attrs: { id: 'member' } }] }),
+			entry('DEMO-2', 'Later'), entry('DEMO-1', 'Independent')
+		]);
+	}, '/src/lib/shared/db/db.ts');
+	await page.reload();
+	await expect(button(page, 'Review unsent work')).toHaveText('Review (1)');
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	const sent = () => jira.writes.filter(w => w.path.endsWith('/comment')).map(w => w.path.split('/').at(-2));
+	await expect.poll(sent).toEqual(['DEMO-1']);
+	await button(page, 'Review unsent work').click();
+	const panel = page.getByRole('dialog', { name: 'Unsent work' });
+	await panel.locator('summary').click();
+	await expect(panel).toContainText('member');
+	await button(page, 'Approve retry for DEMO-2').click();
+	await expect.poll(sent).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-2']);
+});

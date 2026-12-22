@@ -1,3 +1,4 @@
+import { replayNeedsReview } from './work-review.ts';
 import { revalidate } from '#lib/modules/session/model/resume.model.ts';
 // Pending writes, kept in order per issue until Jira answers.
 import { atom } from 'nanostores';
@@ -16,7 +17,7 @@ const COMMENT = /^api\/[23]\/issue\/[^/]+\/comment(?:\/[^/]+)?$/;
 type Submission = { id: string; author: string; known: string[]; attempted: boolean };
 
 /** A write awaiting confirmation, including a comment still in flight. */
-export type Pending = { key: string; method: string; path: string; body: unknown; label: string; submission?: Submission };
+export type Pending = { savedAt?: number; reviewedAt?: number; key: string; method: string; path: string; body: unknown; label: string; submission?: Submission };
 export const queue = atom<Pending[]>([]);
 /** Something to tell the user that no caller is left to tell: a queued write Jira refused later. The page shows it. */
 export const notice = atom('');
@@ -162,7 +163,7 @@ export async function send(key: string, method: string, path: string, body: unkn
 	if (direct && await attempt()) return true;
 	const result = await serialized(async () => {
 		if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
-		const write = { key, method, path, body, label, ...(submission && { submission }) };
+		const write = { savedAt: Date.now(), key, method, path, body, label, ...(submission && { submission }) };
 		if (!queue.get().length && !posting) {
 			if (submission) {
 				submission.attempted = !parentOf(write);
@@ -193,6 +194,23 @@ let flushing: Promise<void> | undefined;
 
 /** Retry in order per issue, one run at a time. Stop on outages and expired sessions. */
 export const flush = (): Promise<void> => (flushing ??= serialized(drain).finally(() => (flushing = undefined)));
+
+// Re-read under the same cross-tab lock as replay. Never approve a replacement entry.
+export async function approvePending(index: number, expected: Pending) {
+	const session = me.get();
+	if (!session?.oauth || !navigator.locks || !await revalidate(true) || !sameSession(session)) return false;
+	const approved = await serialized(async () => {
+		const items = queue.get();
+		if (!sameSession(session) || JSON.stringify(items[index]) !== JSON.stringify(expected)) return false;
+		const next = items.map((entry, i) => i === index ? { ...entry, reviewedAt: Date.now() } : entry);
+		await db.writeQueue(next);
+		if (!sameSession(session)) return false;
+		queue.set(next);
+		return true;
+	});
+	if (approved) await flush();
+	return approved;
+}
 
 // Only after a lost response. Jira returns newest first. Check properties only
 // on new comments from this account, even if a busy issue needs several pages.
@@ -244,6 +262,10 @@ async function drain() {
 		}
 		const w = queue.get().find((entry) => !blocked.has(entry.key));
 		if (!w) break;
+		if (session.oauth && replayNeedsReview(w)) {
+			blocked.add(w.key);
+			continue;
+		}
 		const submission = w.submission;
 		if (submission && submission.author !== session.user.id) {
 			notice.set(`Sign in with the original account to send your comment on ${w.key}.`);

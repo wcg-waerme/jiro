@@ -224,3 +224,24 @@ test('operational events contain only bounded states, remind hourly and recover 
 	const down = { source: 'jiro.privacy', state: 'unavailable', reason: 'no-session' };
 	assert.deepEqual(events, [down, down, { source: 'jiro.privacy', state: 'recovered', reason: 'ok' }]);
 });
+
+test('missing authorization and provider backoff cannot hide an overdue review', async t => {
+	const { db, add } = fixture(t);
+	const events = [];
+	const monitor = privacyMonitor(event => events.push(event), () => now, 'jiro.privacy.review');
+	const check = at => report(db, { ...c, onReview: due => monitor(due ? 'review' : 'ok') }, async () => 'Bearer synthetic', at);
+	(await prepareSubject(db, c, 'inactive', now))();
+	await assert.rejects(check(now), { reason: 'no-session' });
+	await assert.rejects(check(now + 30 * day - 1), { reason: 'no-session' });
+	assert.equal(events.length, 0);
+	await assert.rejects(check(now + 30 * day), { reason: 'no-session' });
+	db.prepare("INSERT INTO privacy (tag, due) VALUES ('retry', ?)").run(now + 32 * day);
+	assert.equal(await check(now + 31 * day), 'throttled');
+	assert.equal(db.prepare('SELECT oldest FROM privacy_subjects').get().oldest, now);
+	await add('inactive', { expiry: now + 60 * day });
+	assert.equal(await check(now + 31 * day), 'throttled');
+	assert.deepEqual(events, [
+		{ source: 'jiro.privacy.review', state: 'unavailable', reason: 'review' },
+		{ source: 'jiro.privacy.review', state: 'recovered', reason: 'ok' }
+	]);
+});
