@@ -34,31 +34,71 @@
 	const saved = drafts?.get()[slot('formatted')];
 	const empty = (): Pm => ({ type: 'doc', content: [{ type: 'paragraph' }] });
 	let doc = $state<Pm>(typeof saved === 'object' ? saved : empty());
-	let formatted = $state(owner.kind === 'cloud' && !!saved && !requestFiles.get()[key]?.public.length);
-	const rich = $derived(audience === 'public' && formatted);
+	// New Cloud replies use one editor. Plain drafts from older versions and
+	// failed transitions retain their own slot until the agent edits or sends them.
+	const cloudReply = $derived(audience === 'public' && owner.kind === 'cloud');
+	let fromText = $state(false);
+	let revision = $state(0);
 	const documentBody = $derived(toAdf(doc));
+	const content = $derived<Pm>(fromText ? {
+		type: 'doc', content: bodies.public.split('\n').map((text) => ({
+			type: 'paragraph', content: text ? [{ type: 'text', text }] : []
+		}))
+	} : doc);
+
+	// Only plain paragraphs and explicit line breaks round-trip through JSM's
+	// text field. Keep links, mentions, lists and other formatting in ADF.
+	function plainText(value: Pm): string | undefined {
+		const lines: string[] = [];
+		for (const p of value.content ?? []) {
+			if (p.type !== 'paragraph' || p.attrs?.adf?.marks?.length) return;
+			let line = '';
+			for (const node of p.content ?? []) {
+				if (node.marks?.length) return;
+				if (node.type === 'text') line += node.text ?? '';
+				else if (node.type === 'hardBreak') line += '\n';
+				else return;
+			}
+			lines.push(line);
+		}
+		return lines.join('\n');
+	}
+	const useDocument = $derived(cloudReply && !fromText);
+	const message = $derived(useDocument ? plainText(doc) : bodies[audience]);
 	let picker = $state<HTMLInputElement>();
 	const files = $derived($requestFiles[key] ?? { internal: [], public: [] });
 	const staged = $derived(files.internal.length + files.public.length);
 	let sending = $state(false);
-	let reference = $state<string>();
 	let expanded = $state(false);
-	let fileHint = $state(false);
+	const conflict = $derived(message === undefined && files.public.length > 0);
 	let mounted = true;
 	onDestroy(() => (mounted = false));
 	for (const target of ['internal', 'public'] as const) {
 		onDestroy(registerComposer(owner.site, owner.user.id, slot(target), {
 			read: () => bodies[target],
-			replace: (v) => (bodies[target] = typeof v === 'string' ? v : '')
+			replace: (v) => {
+				bodies[target] = typeof v === 'string' ? v : '';
+				if (target === 'public' && fromText) revision++;
+			}
 		}));
 	}
 	onDestroy(registerComposer(owner.site, owner.user.id, slot('formatted'), {
 		read: () => doc,
-		replace: (value) => (doc = typeof value === 'object' ? value : empty())
+		replace: (value) => {
+			doc = typeof value === 'object' ? value : empty();
+			revision++;
+		}
 	}));
 	function editDocument(value: Pm) {
 		doc = value;
-		if (sameSession(owner)) drafts?.setKey(slot('formatted'), toAdf(value) ? value : undefined);
+		if (!sameSession(owner)) return;
+		drafts?.setKey(slot('formatted'), toAdf(value) ? value : undefined);
+		if (fromText) {
+			const latest = draftsFor(owner.site, owner.user.id);
+			if (latest?.get()[slot('public')] === bodies.public) latest.setKey(slot('public'), undefined);
+			bodies.public = '';
+			fromText = false;
+		}
 	}
 
 	// Another tab can edit, send or discard a draft while this editor is hidden.
@@ -71,67 +111,30 @@
 		bodies.public = typeof plainDraft === 'string' ? plainDraft : '';
 	}
 
-	function selectAudience(target: RequestAudience) {
-		if (target === audience || !sameSession(owner)) return;
-		if (target === 'public') refreshReply();
-		else bodies.internal = read('internal');
-		reference = undefined;
-		audience = target;
-	}
-
-	// A reference helps the agent while composing. It is never a message field,
-	// never persisted as a draft and never carried across an audience change.
-	export async function replyTo(target: RequestAudience, href: string) {
-		if (sending || !sameSession(owner) || issue.key !== key) return;
-		selectAudience(target);
-		reference = href;
+	async function selectAudience(target: RequestAudience) {
+		if (sending || !sameSession(owner)) return;
+		expanded = true;
+		if (target !== audience) {
+			if (target === 'public') {
+				refreshReply();
+				fromText = !documentBody && !!bodies.public;
+			} else bodies.internal = read('internal');
+			audience = target;
+		}
 		await tick();
 		form?.querySelector<HTMLElement>('[contenteditable=true], textarea')?.focus({ preventScroll: true });
 	}
-	const hasText = $derived(rich ? !!documentBody : !!bodies[audience].trim());
-	// Only the untouched internal note can be compact. Keep the full audience
-	// explanation visible for every draft and every customer reply.
-	const compact = $derived(!expanded && audience === 'internal' && !sending && !reference && !errors.internal && !hasDraft);
+	const hasText = $derived(message === undefined ? !!documentBody : !!message.trim());
+	const compact = $derived(!expanded && audience === 'internal' && !sending && !errors.internal && !hasDraft);
 	$effect(() => {
-		hasDraft = hasText || !!staged || !!documentBody || !!bodies.public || !!bodies.internal;
+		hasDraft = !!staged || !!documentBody || !!bodies.public || !!bodies.internal;
 	});
-
-	// Workflow failures can restore a separate plain-text reply. Never overwrite it
-	// or silently flatten formatting to satisfy JSM's string-only attachment field.
-	function toggleFormat() {
-		if (!sameSession(owner)) return;
-		refreshReply();
-		if (formatted && documentBody && !bodies.public && doc.content?.every((p) => p.type === 'paragraph' &&
-			(p.content ?? []).every((node) => node.type === 'text' && !node.marks?.length))) {
-			// A simple paragraph draft can travel back to the file composer losslessly.
-			const plain = doc.content.map((p) => (p.content ?? []).map((node) => node.text).join('')).join('\n');
-			if (plain.trim()) {
-				write(plain);
-				if (JSON.stringify(drafts?.get()[slot('formatted')]) === JSON.stringify(doc)) drafts?.setKey(slot('formatted'), undefined);
-				doc = empty();
-			}
-		} else if (!formatted && !documentBody && bodies.public.trim()) {
-			const value = bodies.public;
-			doc = { type: 'doc', content: value.split('\n').map((text) => ({
-				type: 'paragraph', content: text ? [{ type: 'text', text }] : []
-			})) };
-			drafts?.setKey(slot('formatted'), $state.snapshot(doc));
-			if (drafts?.get()[slot('public')] === value) drafts?.setKey(slot('public'), undefined);
-			bodies.public = '';
-		}
-		formatted = !formatted;
-		fileHint = false;
-	}
 
 	function stage(list: FileList | null, event?: Event) {
 		if (!list?.length) return;
 		event?.preventDefault();
 		event?.stopPropagation();
 		if (sending) return;
-		if (rich) {
-			fileHint = true;
-			return;
-		}
 		setRequestFiles(owner, key, audience, [...files[audience], ...list]);
 	}
 	function write(value: string) {
@@ -141,24 +144,23 @@
 
 	async function send() {
 		const target = audience;
-		const text = bodies[target];
+		const text = message;
 		const attachments = [...files[target]];
-		if (sending || (!hasText && !attachments.length) || !sameSession(owner) || issue.key !== key) return;
-		const finish = beginDraft(owner.site, owner.user.id, slot(rich ? 'formatted' : target), rich ? doc : text);
+		if (sending || conflict || (!hasText && !attachments.length) || !sameSession(owner) || issue.key !== key) return;
+		const finish = beginDraft(owner.site, owner.user.id, slot(useDocument ? 'formatted' : target), useDocument ? doc : bodies[target]);
 		if (!finish) return;
 		sending = true;
 		errors[target] = '';
 		try {
-			if (rich && documentBody) await sendCustomerDocument(issue, owner, documentBody);
-			else await postRequestComment(issue, owner, target, text, attachments);
+			if (text !== undefined) await postRequestComment(issue, owner, target, text, attachments);
+			else if (target === 'public' && documentBody && !attachments.length) await sendCustomerDocument(issue, owner, documentBody);
+			else throw new Error('Review this reply before sending.');
 			finish(sameSession(owner));
 			if (attachments.length) {
 				const current = requestFiles.get()[key]?.[target] ?? [];
 				setRequestFiles(owner, key, target, current.filter((file) => !attachments.includes(file)));
 			}
-			if (rich) formatted = false;
-			fileHint = false;
-			reference = undefined;
+			fromText = false;
 			expanded = false;
 			audience = 'internal';
 			if (sameSession(owner)) await open(key, true);
@@ -183,7 +185,7 @@
 			<button type="button" aria-pressed={audience === target} disabled={sending} title={target === 'internal' ? 'Internal note' : 'Reply to customer'}
 				class:size-control={compact}
 				class="flex min-h-control items-center justify-center gap-1 rounded-md p-1 text-text-muted hover:text-text aria-pressed:bg-accent-tint aria-pressed:font-medium aria-pressed:text-text pointer-coarse:min-h-11"
-				onclick={() => { expanded = true; selectAudience(target); }}>
+				onclick={() => selectAudience(target)}>
 				{#if target === 'internal'}
 					<LockKeyhole class="size-icon-sm shrink-0" /><span class:sr-only={compact}>Internal note</span>
 				{:else}
@@ -193,25 +195,34 @@
 			</button>
 		{/each}
 	</div>
-	{#if !compact}<p class="px-1 text-small text-text-muted">{audience === 'internal' ? 'Hidden from customers.' : 'Visible to customers. Jira handles notifications.'}</p>{/if}
-	{#if reference}
-		<div class="flex items-center gap-1 px-1 text-small text-text-muted">
-			<a href={reference} target="_blank" rel="noreferrer" class="text-link hover:underline">View source comment</a>
-			<span>· Link won’t be sent</span>
-			<button type="button" class="ml-auto grid size-control shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11" aria-label="Dismiss reference" onclick={() => (reference = undefined)}>
-				<X class="size-icon-sm" />
-			</button>
-		</div>
-	{/if}
-	{#snippet submit()}
-		<button type="submit" class="min-h-control shrink-0 rounded-md bg-accent px-2.5 text-small font-medium text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={sending || (!hasText && !files[audience].length)}>
+	{#snippet attach()}
+		<button type="button" aria-label="Attach files" title="Attach files" disabled={sending}
+			class="grid size-7 shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover pointer-coarse:size-11" onclick={() => picker?.click()}>
+			<Paperclip class="size-icon-sm" />
+		</button>
+	{/snippet}
+	{#snippet sendButton()}
+		<button type="submit" class="min-h-control shrink-0 rounded-md bg-accent px-2.5 text-small font-medium text-on-accent hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11" disabled={sending || conflict || (!hasText && !files[audience].length)}>
 			{sending ? 'Sending…' : audience === 'internal' ? 'Save internal note' : 'Send reply'}
 		</button>
 	{/snippet}
-	{#if rich}
+	{#if cloudReply}
 		<div class="min-w-0" inert={sending}>
-			<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" content={doc} onchange={editDocument} people={findPeople} placeholder="Write a formatted reply…" onsubmit={send} {submit} />
+			{#key revision}
+				<Editor class="min-h-control px-1 [&_.tiptap]:py-1 pointer-coarse:[&_.tiptap]:py-2.5" {content} onchange={editDocument} people={findPeople} label="Customer reply" placeholder="Write a customer reply…" onsubmit={send}>
+					{#snippet submit()}
+						{@render attach()}
+						{@render sendButton()}
+					{/snippet}
+				</Editor>
+			{/key}
 		</div>
+		{#if !fromText && bodies.public}
+			<p class="px-1 text-small text-text-muted" role="status">
+				{#if documentBody}Another unsent reply is saved separately.
+				{:else}<button type="button" class="text-link hover:underline" disabled={sending} onclick={() => { fromText = true; revision++; }}>Resume other unsent reply</button>{/if}
+			</p>
+		{/if}
 	{:else}
 		<textarea rows="1"
 			class="field-sizing-content min-h-control w-full min-w-0 resize-none bg-transparent px-1 py-1 text-text outline-none placeholder:text-text-faint pointer-coarse:py-2.5"
@@ -222,41 +233,31 @@
 			value={bodies[audience]} oninput={(e) => write(e.currentTarget.value)}
 			onkeydown={(e) => !e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (e.preventDefault(), send())}
 		></textarea>
-		<input hidden type="file" multiple bind:this={picker} aria-label="Request attachments"
-			onchange={(e) => { stage(e.currentTarget.files); e.currentTarget.value = ''; }} />
-		{#each files[audience] as file, i}
-			<div class="flex min-w-0 items-center gap-1 rounded-md border px-2 text-small">
-				<Paperclip class="size-icon-sm shrink-0" />
-				<span class="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
-				<button type="button" class="grid size-7 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11"
-					disabled={sending} aria-label={'Remove ' + file.name} onclick={() => setRequestFiles(owner, key, audience, files[audience].filter((_, index) => index !== i))}>
-					<X class="size-icon-sm" />
-				</button>
-			</div>
-		{/each}
-		{#if files[audience].length}<p class="px-1 text-small text-text-muted">Files stay in this tab until sent.</p>{/if}
 	{/if}
-	{#if rich && fileHint}<p class="px-1 text-small text-text-muted" role="status">Switch to plain text to attach files. Formatting stays in a separate draft.</p>{/if}
-	{#if errors[audience]}<p class="px-1 text-small text-danger" role="alert">{errors[audience]}</p>{/if}
-	<div class="min-w-0 items-center justify-end gap-1 {compact ? 'hidden' : 'flex'}">
-		<div class="mr-auto flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain text-small whitespace-nowrap text-text-muted [scrollbar-width:thin]">
-			{#if !rich}
-				<button type="button" aria-label="Attach files" title="Attach files" disabled={sending}
-					class="grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11" onclick={() => picker?.click()}>
-					<Paperclip class="size-icon-sm" />
-				</button>
-			{/if}
-			{#if audience === 'internal'}
-				<a href="{owner.site}/browse/{key}" target="_blank" rel="noreferrer" class="rounded-md px-1 py-1 hover:bg-hover">Format in Jira</a>
-			{:else if owner.kind === 'cloud' && !files.public.length}
-				<button type="button" disabled={sending}
-					class="min-h-control rounded-md px-1 hover:bg-hover pointer-coarse:min-h-11" onclick={toggleFormat}>
-					{rich ? 'Plain text' : 'Format reply'}{(rich ? bodies.public.trim() : documentBody) ? ' · draft' : ''}
-				</button>
-			{/if}
+	<input hidden type="file" multiple bind:this={picker} aria-label="Request attachments"
+		onchange={(e) => { stage(e.currentTarget.files); e.currentTarget.value = ''; }} />
+	{#each files[audience] as file, i}
+		<div class="flex min-w-0 items-center gap-1 rounded-md border px-2 text-small">
+			<Paperclip class="size-icon-sm shrink-0" />
+			<span class="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
+			<button type="button" class="grid size-7 place-items-center rounded-md hover:bg-hover pointer-coarse:size-11"
+				disabled={sending} aria-label={'Remove ' + file.name} onclick={() => setRequestFiles(owner, key, audience, files[audience].filter((_, index) => index !== i))}>
+				<X class="size-icon-sm" />
+			</button>
 		</div>
-		{#if !rich}{@render submit()}{/if}
-		{#if rich && hasText}<span class="px-1 text-small text-text-muted">Draft in this browser</span>{/if}
-	</div>
-	{#if !rich && hasText}<span class="px-1 text-small text-text-muted">Draft in this browser</span>{/if}
+	{/each}
+	{#if files[audience].length}<p class="px-1 text-small text-text-muted">Files stay in this tab until sent.</p>{/if}
+	{#if conflict}
+		<p class="px-1 text-small text-warning" role="alert">
+			Remove the files or formatting, or <a class="underline" href="{owner.site}/browse/{key}" target="_blank" rel="noreferrer">write this reply in Jira</a> to send both.
+		</p>
+	{/if}
+	{#if errors[audience]}<p class="px-1 text-small text-danger" role="alert">{errors[audience]}</p>{/if}
+	{#if !compact && !cloudReply}
+		<div class="flex min-w-0 items-center justify-between gap-1">
+			{@render attach()}
+			{@render sendButton()}
+		</div>
+	{/if}
+	{#if hasText}<span class="px-1 text-small text-text-muted">Draft in this browser</span>{/if}
 </form>

@@ -28,6 +28,7 @@
 		content,
 		doc = $bindable(),
 		placeholder = '',
+		label,
 		people,
 		upload,
 		uploading = $bindable(0),
@@ -40,6 +41,7 @@
 		content: Pm;
 		doc?: Pm;
 		placeholder?: string;
+		label?: string;
 		people?: (query: string, early?: (cached: User[]) => void) => Promise<User[]>;
 		/** Attaches pasted or dropped files and answers the nodes that show them, put in at the cursor. */
 		upload?: (files: File[]) => Promise<Pm[]>;
@@ -171,6 +173,7 @@
 			),
 			content,
 			editorProps: {
+				attributes: label ? { role: 'textbox', 'aria-label': label, 'aria-multiline': 'true' } : undefined,
 				handleKeyDown: (_v, e) => {
 					if (e.isComposing) return false;
 					if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && onsubmit) {

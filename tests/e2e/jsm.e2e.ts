@@ -44,7 +44,7 @@ test('service requests keep internal and customer drafts separate and show confi
 	await expect(article('Looks good to me')).toContainText('Visible to customers');
 	await note.fill('Check our service logs');
 	await change.click();
-	await expect(customer).toHaveValue('');
+	await expect(customer).toHaveText('');
 	await customer.fill('Thanks for reporting this');
 	await expect(page.getByText('Draft in this browser')).toBeVisible();
 	await page.reload();
@@ -53,7 +53,7 @@ test('service requests keep internal and customer drafts separate and show confi
 	await expect(article('Check our service logs')).toContainText('Internal note');
 	await expect(note).toHaveValue('');
 	await change.click();
-	await expect(customer).toHaveValue('Thanks for reporting this');
+	await expect(customer).toHaveText('Thanks for reporting this');
 	await page.getByRole('button', { name: 'Send reply' }).click();
 	await expect(article('Thanks for reporting this')).toContainText('Visible to customers');
 	await expect(note).toHaveValue('');
@@ -61,7 +61,7 @@ test('service requests keep internal and customer drafts separate and show confi
 	await expect(article('Check our service logs')).toContainText('Internal note');
 	await expect(article('Thanks for reporting this')).toContainText('Visible to customers');
 	await change.click();
-	await expect(customer).toHaveValue('');
+	await expect(customer).toHaveText('');
 	expect(api.posts).toEqual([{ public: false, body: 'Check our service logs' }, { public: true, body: 'Thanks for reporting this' }]);
 	expect(jira.writes.filter((w) => w.path.endsWith('/comment'))).toEqual([]);
 });
@@ -98,7 +98,7 @@ test('refused and unconfirmed JSM replies retain their draft without replay', as
 	api.refuse = true;
 	await reply.press('Control+Enter');
 	await expect(page.locator('aside form [role=alert]')).toBeVisible();
-	await expect(reply).toHaveValue('Confirm the date');
+	await expect(reply).toHaveText('Confirm the date');
 	api.refuse = false;
 	api.loseResponse = true;
 	await reply.press('Control+Enter');
@@ -107,7 +107,7 @@ test('refused and unconfirmed JSM replies retain their draft without replay', as
 	await expect(page.locator('aside article').filter({ hasText: 'Confirm the date' })).toHaveCount(1);
 	await expect(page.getByRole('textbox', { name: 'Internal note' })).toHaveValue('');
 	await change.click();
-	await expect(reply).toHaveValue('Confirm the date');
+	await expect(reply).toHaveText('Confirm the date');
 	expect(api.posts).toHaveLength(2);
 	expect(jira.writes).toEqual([]);
 });
@@ -257,6 +257,79 @@ test('files stay with their audience, wait for send and use only temporary JSM u
 	expect(jira.writes).toEqual([]);
 });
 
+test('a formatted reply with files cannot send until the conflict is resolved', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	const deliveries: unknown[] = [];
+	let uploads = 0;
+	await page.route('**/servicedeskapi/servicedesk/4/attachTemporaryFile', (r) => {
+		uploads++;
+		return r.fulfill({ json: { temporaryAttachments: [{ temporaryAttachmentId: 'tmp' }] } });
+	});
+	await page.route('**/servicedeskapi/request/DEMO-1/attachment', (r) => {
+		deliveries.push(r.request().postDataJSON());
+		return r.fulfill({ json: {
+			comment: { id: 'one', public: true }, attachments: { values: [{ filename: 'answer.txt' }] }
+		} });
+	});
+	await start();
+	await page.getByRole('button', { name: 'Reply to customer' }).click();
+	const editor = page.getByRole('textbox', { name: 'Customer reply' });
+	await editor.fill('Service restored');
+	await editor.press('ControlOrMeta+a');
+	await editor.press('ControlOrMeta+b');
+	await expect(editor.locator('strong')).toHaveText('Service restored');
+	await page.getByLabel('Request attachments').setInputFiles({ name: 'answer.txt', buffer: Buffer.from('ok'), mimeType: 'text/plain' });
+	const send = page.getByRole('button', { name: 'Send reply' });
+	await expect(send).toBeDisabled();
+	await expect(page.getByRole('alert').filter({ hasText: 'Remove the files or formatting' })).toBeVisible();
+	await editor.press('Control+Enter');
+	await expect(editor.locator('strong')).toHaveText('Service restored');
+	await expect(page.getByRole('button', { name: 'Remove answer.txt' })).toBeVisible();
+	expect(uploads).toBe(0);
+	await editor.press('ControlOrMeta+a');
+	await editor.press('ControlOrMeta+b');
+	await expect(editor.locator('strong')).toHaveCount(0);
+	await expect(editor).toHaveText('Service restored');
+	await editor.press('ArrowRight');
+	await editor.press('Shift+Enter');
+	await page.keyboard.type('See attachment');
+	await send.click();
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toBeVisible();
+	expect(uploads).toBe(1);
+	expect(deliveries).toEqual([{ public: true, temporaryAttachmentIds: ['tmp'], additionalComment: { body: 'Service restored\nSee attachment' } }]);
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
+
+test('older plain and formatted customer drafts stay separate in a single composer', async ({ page }) => {
+	const { api, start } = await serviceDesk(page);
+	await start();
+	await page.evaluate(() => {
+		const prefix = 'jiro.drafts.["https://demo.atlassian.net","me"].DEMO-1:jsm:';
+		localStorage.setItem(prefix + 'public', JSON.stringify('Other draft'));
+		localStorage.setItem(prefix + 'formatted', JSON.stringify({
+			type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'First draft', marks: [{ type: 'bold' }] }] }]
+		}));
+	});
+	const change = page.getByRole('button', { name: 'Reply to customer' });
+	const editor = page.getByRole('textbox', { name: 'Customer reply' });
+	await change.click();
+	await expect(editor.locator('strong')).toHaveText('First draft');
+	await expect(page.getByText('Another unsent reply is saved separately.')).toBeVisible();
+	await editor.fill('');
+	await page.getByRole('button', { name: 'Resume other unsent reply' }).click();
+	await expect(editor).toHaveText('Other draft');
+	await editor.fill('Reviewed reply');
+	await page.reload();
+	await change.click();
+	await expect(editor).toHaveText('Reviewed reply');
+	await page.getByRole('button', { name: 'Send reply' }).click();
+	await expect(page.getByRole('textbox', { name: 'Internal note' })).toBeVisible();
+	await change.click();
+	await expect(editor).toHaveText('');
+	expect(api.posts).toEqual([{ public: true, body: 'Reviewed reply' }]);
+});
+
 test('a formatted customer reply survives reload and can be edited only with verified public visibility', async ({ page }) => {
 	const { api, jira, start } = await serviceDesk(page);
 	const issue = jira.issues[0];
@@ -280,7 +353,7 @@ test('a formatted customer reply survives reload and can be edited only with ver
 	const editor = page.locator('aside form [contenteditable=true]');
 	await button('Reply to customer').click();
 	await page.getByLabel('Customer reply').fill('Service restored');
-	await button('Format reply').click();
+	await expect(page.getByRole('button', { name: /Format reply|Plain text/ })).toHaveCount(0);
 	await expect(editor).toContainText('Service restored');
 	await editor.click();
 	await page.keyboard.press('ControlOrMeta+a');
@@ -322,9 +395,9 @@ test('opening a second composer cannot erase or resurrect a formatted reply from
 	const editor = (p: Page) => p.locator('aside form [contenteditable=true]');
 	await reply(other).click();
 	await reply(page).click();
-	await page.getByRole('button', { name: 'Format reply' }).click();
 	await editor(page).fill('Unsaved response');
-	await other.getByRole('button', { name: /Format reply/ }).click();
+	await other.getByRole('button', { name: /^Internal note/ }).click();
+	await reply(other).click();
 	await expect(editor(other)).toHaveText('Unsaved response');
 	await page.reload();
 	await reply(page).click();
@@ -335,7 +408,7 @@ test('opening a second composer cannot erase or resurrect a formatted reply from
 	await expect(editor(other)).toHaveText('');
 	await page.reload();
 	await reply(page).click();
-	await expect(page.getByLabel('Customer reply')).toHaveValue('');
+	await expect(page.getByLabel('Customer reply')).toHaveText('');
 });
 
 test('staged files stay scoped to the request through preview, full view, closing and discarding', async ({ page }) => {

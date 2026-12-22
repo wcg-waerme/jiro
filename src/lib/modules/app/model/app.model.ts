@@ -12,6 +12,7 @@ import { undos } from '#lib/modules/issue/model/edit.model.ts';
 import { mrFieldIds, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
 import { releases } from '#lib/modules/views/model/releases.model.ts';
 import { sprints } from '#lib/modules/views/model/sprints.model.ts';
+import { restoreFavorites } from '#lib/modules/views/model/favorites.model.ts';
 import { adoptViews, boards, catalog, filters, inboxSince, lists, criteria, advancedSearch, SEARCH_LIFETIME, searched, searchView, reviewerField, startField, teamField, type List } from '#lib/modules/views/model/views.model.ts';
 
 /** The cache is read: the page can render. */
@@ -48,6 +49,7 @@ export async function load() {
 	me.set(shown ?? null);
 	adoptViews(kv.views);
 	filters.set(kv.filters ?? []);
+	restoreFavorites(kv.favorites);
 	const query = shown && kv.search?.user === shown.user.id && Date.now() - kv.search.at < SEARCH_LIFETIME ? kv.search : undefined;
 	advancedSearch.set(!!query?.advanced);
 	searched.set(query?.q ?? '');

@@ -84,7 +84,7 @@ test('Reply keeps its Jira Cloud thread and draft through a reload and waits for
 	await expect(saved).not.toContainText('sending…');
 });
 
-test('request replies stay with the confirmed audience and never include the agent reference', async ({ page }) => {
+test('service requests offer one audience choice and no per-comment reply action', async ({ page }) => {
 	const jira = await fakeJira(page);
 	const fields = jira.issues[0].fields;
 	fields.project.projectTypeKey = 'service_desk';
@@ -113,16 +113,17 @@ test('request replies stay with the confirmed audience and never include the age
 	await expect(issue.locator('textarea').first()).toHaveValue(fields.summary);
 	const note = issue.getByRole('textbox', { name: 'Internal note' });
 	const response = issue.getByRole('textbox', { name: 'Customer reply' });
+	await expect(issue.locator('article').getByRole('button', { name: /Reply$|Write customer reply|Add internal note/i })).toHaveCount(0);
 	await note.fill('Keep this private');
-	await issue.getByRole('button', { name: 'Write customer reply' }).tap();
+	await issue.getByRole('button', { name: 'Reply to customer' }).tap();
 	await expect(response).toBeFocused();
-	await expect(response).toHaveValue('');
+	await expect(response).toHaveText('');
 	await response.fill('Public answer');
-	await issue.getByRole('button', { name: 'Add internal note' }).tap();
+	await issue.getByRole('button', { name: 'Internal note' }).tap();
 	await expect(note).toHaveValue('Keep this private');
-	await expect(issue.getByRole('link', { name: 'View source comment' })).toHaveAttribute('href', /focusedCommentId=c2$/);
-	await issue.getByRole('button', { name: 'Write customer reply' }).tap();
-	await expect(response).toHaveValue('Public answer');
+	await expect(issue.getByRole('link', { name: 'View source comment' })).toHaveCount(0);
+	await issue.getByRole('button', { name: 'Reply to customer' }).tap();
+	await expect(response).toHaveText('Public answer');
 	expect(messages).toEqual([]);
 	await issue.getByRole('button', { name: 'Send reply' }).tap();
 	await expect(note).toHaveValue('Keep this private');

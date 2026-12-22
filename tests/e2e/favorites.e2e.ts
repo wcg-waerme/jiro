@@ -141,6 +141,67 @@ test('Favorites: a personal folder and a space reload from Jira, and a refused c
 	await expect(pinned).toBeVisible();
 });
 
+test('Favorites: a cold start shows cached pins, folders and hidden stars before Jira answers', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.scrum = true;
+	const host = 'demo.atlassian.net';
+	jira.favoritePreferences.set(host, '[[""],["Today","p-OPS","b-7"]]');
+	await page.route('**/api/2/project/search?*', (route) => route.fulfill({ json: { isLast: true, values: [
+		{ key: 'OPS', name: 'Operations' }, { key: 'DESK', name: 'Help desk', favourite: true }
+	] } }));
+	await signIn(page);
+	const favorites = page.getByRole('region', { name: 'Favorites' });
+	const pin = (name: string) => favorites.getByRole('button', { name, exact: true });
+	await expect(pin('DEMO board')).toBeEnabled();
+	await pin('Help desk').click({ button: 'right' });
+	await page.getByRole('option', { name: 'Hide from Jiro Favorites' }).click();
+	await expect(pin('Help desk')).toHaveCount(0);
+
+	// Another device removes the folder and restores Jira stars. Only the refresh may change the sidebar.
+	jira.favoritePreferences.set(host, '[[""]]');
+	const release = Promise.withResolvers<void>();
+	await page.route('**/api/3/mypreferences?key=jiro.favorites.v1', async (route) => {
+		await release.promise;
+		await route.fallback();
+	});
+	try {
+		await page.reload();
+		await expect(pin('Today')).toBeVisible();
+		await expect(pin('Operations')).toBeEnabled();
+		await expect(pin('DEMO board')).toBeEnabled();
+		await expect(pin('Help desk')).toHaveCount(0);
+	} finally {
+		release.resolve();
+	}
+	await expect(pin('Help desk')).toBeEnabled();
+	await expect(pin('Today')).toHaveCount(0);
+	jira.offline = true;
+	await page.reload();
+	await expect(pin('Help desk')).toBeEnabled();
+	await expect(pin('Today')).toHaveCount(0);
+	await expect(pin('Operations')).toHaveCount(0);
+	await expect(pin('DEMO board')).toHaveCount(0);
+	expect(jira.writes.map((w) => w.path)).toEqual(['api/3/mypreferences']);
+});
+
+test('Favorites: another site or account never starts with the previous user’s cached folders', async ({ page }) => {
+	const jira = await fakeJira(page);
+	jira.favoritePreferences.set('demo.atlassian.net', '[[""],["Private folder","mine"]]');
+	await signIn(page);
+	const favorites = page.getByRole('region', { name: 'Favorites' });
+	await expect(favorites).toContainText('Private folder');
+	jira.offline = true;
+	await signIn(page, 'https://other.atlassian.net');
+	await expect(favorites).not.toContainText('Private folder');
+	await signIn(page);
+	await expect(favorites).toContainText('Private folder');
+	await page.route('**/api/login', (route) => route.fulfill({ json: {
+		user: { id: 'alternate', name: 'Alternate' }, site: 'https://demo.atlassian.net', kind: 'cloud'
+	} }));
+	await signIn(page);
+	await expect(favorites).not.toContainText('Private folder');
+});
+
 test('large favorites publish only complete sets and work in another browser', async ({ page, browser }) => {
 	const jira = await fakeJira(page);
 	const host = 'demo.atlassian.net';
