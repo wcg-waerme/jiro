@@ -29,6 +29,8 @@ Production sign-in can go live independently of a development sandbox. Keep both
 
 Existing integrations need the new role and JQL scopes in the console. Sign in with Atlassian again to consent to them. Jiro requests `offline_access` in the authorization URL. Jira permissions and product access still apply. Check token renewal and test creation, edits, attachments, threads, preferences, boards and service requests against the sandbox. Some Jira endpoints may be unavailable to OAuth apps even with the listed scopes. No consent for other products is requested.
 
+The optional [OAuth read cache](privacy.md#oauth-read-cache) is independently configurable and disabled by default. It requires no additional OAuth scopes.
+
 ## Switch an existing token account
 
 1. On the current release, finish edits and sync queued changes on all devices first. Under **Personal settings → Account**, choose **Switch to Atlassian sign-in** and confirm the permanent switch. On an existing token session, the sign-in page offers the same action.

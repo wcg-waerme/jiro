@@ -1,3 +1,4 @@
+import { jiraCache } from '#lib/server/jira-cache.ts';
 import { ensureViews } from '#lib/server/recovery-catalog.ts';
 import { minimizeData } from '#lib/server/minimization.ts';
 import { json } from '@sveltejs/kit';
@@ -41,9 +42,13 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		if (!grant) return reply({}, 401);
 		const { cloud, account, authorization, base } = grant;
 		const db = store(c.dir);
-		const jira = (path: string) => fetch(base + '/rest/api/3/filter/' + path, {
-			redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { Authorization: authorization, Accept: 'application/json' }
-		});
+		const jira = async (path: string) => {
+			const res = await fetch(base + '/rest/api/3/filter/' + path, {
+				redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { Authorization: authorization, Accept: 'application/json' }
+			});
+			jiraCache.observe(res.status, session.sessionId);
+			return res;
+		};
 		if (!write) {
 			const rows = db.prepare('SELECT id, symbol, revision, defaults FROM views WHERE cloud = ?').all(cloud);
 			const result: TeamView[] = [];

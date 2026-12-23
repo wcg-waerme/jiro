@@ -1,3 +1,4 @@
+import { fieldIds } from '../jira/field-roles.ts';
 import { durableStatuses } from '../jira/view-defaults.ts';
 import { hasWorkReference, minimizeDrafts, workJson } from './work-data.ts';
 import type { CachePolicy } from '../cache-policy.ts';
@@ -77,10 +78,7 @@ export function verified(setting: Exclude<CachePolicy, 'unknown'>) {
 }
 // Favorite folders are only cached following a successful Jira preference read or publish.
 const retained = new Set(['queue', 'inboxSince', 'views', 'fieldIds', 'statusChoices']);
-export function fieldIds(value: unknown): value is (string | null)[] {
-	return Array.isArray(value) && value.length === 4 && value.every(id =>
-		id === null || (typeof id === 'string' && /^customfield_[0-9]{1,20}$/.test(id)));
-}
+export { fieldIds };
 if (typeof window !== 'undefined') window.addEventListener('storage', ({ key, oldValue, newValue }) => {
 	if (!key || key === barrier || key.startsWith('jiro.session.')) cleaned = null;
 	// A suspended tab may receive the set and clear events together after the

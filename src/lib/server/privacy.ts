@@ -1,3 +1,4 @@
+import { jiraCache } from './jira-cache.ts';
 import { createHmac } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { seal, unseal } from './seal.ts';
@@ -238,6 +239,7 @@ async function submit(db: DatabaseSync, account: string, entry: Entry, fallback:
 			throw new ReportingError('uncertain');
 		}
 		if (response.status !== 401 && response.status !== 403) return { response, attempt };
+		jiraCache.clear(s.session);
 		complete(db, attempt);
 		await response.body?.cancel();
 		failure = response.status === 401 ? 'unauthorized' : 'forbidden';
@@ -366,6 +368,7 @@ async function accepted(db: DatabaseSync, c: Settings, account: string, attempt:
 			forgetSettings(db, attempt.tag);
 			schedule();
 		});
+		jiraCache.clear();
 		generation++;
 		return;
 	}

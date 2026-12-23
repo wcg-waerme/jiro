@@ -1,3 +1,4 @@
+import { jiraCache } from './jira-cache.ts';
 import { inventoryEnabled, minimizeData } from '#lib/server/minimization.ts';
 import { bindInventory, requireInventory, ensureSchedule, expireUntracked, inventory, knownAccount, prepareRemoval, prepareSubject, privacyGeneration, report, ReportingError, tag } from './privacy.ts';
 import { ensureSettings, touchSettings } from './preference-review.ts';
@@ -157,12 +158,16 @@ export async function prepareForget(s: Session) {
 	const target = installation();
 	if (!s.oauth || !target || target.site !== s.site) return () => {};
 	const db = grants(target);
+	let remove: () => void;
 	if (inventoryEnabled()) {
 		const c = config();
 		if (!c) throw new ReportingError('invalid');
-		return prepareRemoval(db, c, s.token, s.sessionId);
-	}
-	return () => db.prepare('DELETE FROM grants WHERE handle = ?').run(s.token);
+		remove = await prepareRemoval(db, c, s.token, s.sessionId);
+	} else remove = () => db.prepare('DELETE FROM grants WHERE handle = ?').run(s.token);
+	return () => {
+		remove();
+		jiraCache.clear(s.sessionId);
+	};
 }
 
 async function resolve(s: Session, c: Config): Promise<Grant | null> {
@@ -172,6 +177,7 @@ async function resolve(s: Session, c: Config): Promise<Grant | null> {
 	const grant = JSON.parse(await unseal(row.data, c.key) || 'null') as Grant | null;
 	if (!grant || grant.session !== s.sessionId || grant.site !== c.site || !grant.account) return null;
 	if (grant.expires > Date.now() + 60_000) return grant;
+	jiraCache.clear(s.sessionId);
 	const tokens = await exchange(c, { grant_type: 'refresh_token', refresh_token: grant.refresh });
 	if (!tokens) {
 		(await prepareForget(s))();
@@ -196,9 +202,15 @@ export async function credentials(s: Session, interactive = true) {
 	if (!grant || grant.session !== s.sessionId) return null;
 	// Recheck after the last await. A concurrent logout or erasure must win over activity.
 	const db = grants(c);
-	if (!db.prepare('SELECT 1 FROM grants WHERE handle = ? AND expires > ?').get(s.token, Date.now())) return null;
+	const lookup = () => db.prepare('SELECT expires FROM grants WHERE handle = ? AND expires > ?').get(s.token, Date.now());
+	const row = lookup();
+	if (!row) return null;
 	if (interactive && inventoryEnabled()) touchSettings(db, tag(c, grant.account));
-	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account };
+	const access = {
+		origin: c.origin, client: c.id, site: c.site, account: grant.account, session: grant.session,
+		until: Math.min(Number(row.expires), grant.expires), version: grant.expires, active: () => !!lookup()
+	};
+	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account, access };
 }
 
 // An inventory-only pass has no network dependency or outbound alert target.

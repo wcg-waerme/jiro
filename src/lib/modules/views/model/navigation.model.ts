@@ -149,8 +149,10 @@ export function loadSpaces(force = false) {
 
 let cataloging: Promise<void> | undefined;
 
+const picker = (path: string) => api<any[]>('GET', path, undefined, { catalog: true });
+
 export const loadCatalog = () =>
-	(cataloging ??= Promise.all([loadSpaces(), api<any[]>('GET', 'api/2/issuetype'), api<any[]>('GET', 'api/2/status'), api<any[]>('GET', 'api/2/priority')])
+	(cataloging ??= Promise.all([loadSpaces(), picker('api/2/issuetype'), picker('api/2/status'), picker('api/2/priority')])
 		.then(([, t, s, y]) => {
 			catalog.set({
 				projects: catalog.get()?.projects ?? [],

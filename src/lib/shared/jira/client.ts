@@ -28,6 +28,9 @@ export const rest = (path: string) => `/api/jira/${host}/${path}`;
 // Jira's rate limit (429): until the time it names nothing more is asked of it, a call answers that 429 itself
 let quiet = 0;
 
+// Only contract-aware callers can receive a reduced catalog instead of the full Jira payload.
+type CallOptions = { keepalive?: boolean; catalog?: boolean };
+
 /**
  * One call to Jira's REST API (`path` after /rest/); a non-2xx answer throws Jira's own message. `body`: JSON, or a
  * form (an attachment's files), sent as it is.
@@ -36,7 +39,7 @@ export async function api<T = any>(
   method: string,
   path: string,
   body?: unknown,
-  options?: { keepalive: boolean },
+  options?: CallOptions,
 ): Promise<T> {
   const release = method === "GET" || (method === "POST" && /^api\/[23]\/search(?:\/jql)?$/.test(path)) ? undefined : holdUpdate();
   try {
@@ -47,7 +50,7 @@ export async function api<T = any>(
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, options?: { keepalive: boolean }): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, options?: CallOptions): Promise<T> {
   const form = body instanceof FormData;
   if (Date.now() < quiet) throw new JiraError("Jira asked for a pause: trying again shortly", 429);
   const payload = body === undefined ? undefined : form ? body : JSON.stringify(body);
@@ -59,6 +62,7 @@ async function call<T>(method: string, path: string, body?: unknown, options?: {
     keepalive,
     method,
     headers: {
+      ...(options?.catalog && { "X-Jiro-Catalog": "1" }),
       ...(sessionId && { "X-Jiro-Session": sessionId }),
       ...(body !== undefined && !form && { "Content-Type": "application/json" }),
     },

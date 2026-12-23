@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { jiraCache } from '../src/lib/server/jira-cache.ts';
 import { seal } from '../src/lib/server/seal.ts';
 import {
 	expireUntracked, inventory, prepareRemoval, prepareSubject, privacyGeneration, reconcileAge, reconcileAttempt, report, ReportingError, tag
@@ -336,10 +337,12 @@ test('immediate logout, repeated login and a later inactive-device review preser
 
 for (const status of ['closed', 'updated']) test('valid ' + status + ' erases before rejecting an invalid Cycle-Period', async t => {
 	const { add, run, db, handles } = fixture(t);
+	const flush = t.mock.method(jiraCache, 'clear');
 	await add('one');
 	await add('one', { pending: true });
 	fixture.response = () => Response.json({ accounts: [{ accountId: 'one', status }] }, { headers: { 'Cycle-Period': 'bad' } });
 	await assert.rejects(run(), { reason: 'invalid' });
+	assert.deepEqual(flush.mock.calls.map(call => call.arguments), [[]]);
 	assert.deepEqual(handles(), []);
 	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM privacy_subjects').get().n, 0);
 });
