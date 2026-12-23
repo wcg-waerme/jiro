@@ -4,6 +4,7 @@ import { and, api, FIELDS, JiraError, normalize, search, stale, user, type Issue
 import { fail, me, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
 import { accessRevision, issues, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
 import { flush, send } from '#lib/modules/issue/model/queue.model.ts';
+import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { linked, mrFields, mrsIn } from '#lib/modules/issue/model/mr.model.ts';
 import { boardSprints, forgetSprints } from './sprints.model.ts';
 import { findFields } from './fields.model.ts';
@@ -117,16 +118,17 @@ export function sync(view: View, force = false, fresh = FRESH, quiet = false): P
 }
 
 /**
- * Asks Jira for the view's keys and update times only, then fetches in full just the issues that changed since the
- * cache got them: a quiet sync is one small request.
+ * With an empty OAuth cache every row needs list fields. Ask for them directly on each page.
+ * Once any issues are cached, keep using a small timestamp query and fetch only changes in full.
  */
 async function run(view: View, quiet: boolean, current: () => boolean) {
-	const kind = me.get()!.kind;
+	const account = me.get()!;
+	const { kind } = account;
 	syncing.set([...syncing.get(), view.id]);
 	try {
 		// the user's own changes first: what the sync fetches then has them
 		await flush();
-		if (!me.get() || !current()) return;
+		if (!sameSession(account) || !current()) return;
 		// a board's filter and columns change in Jira now and then: read again hourly
 		if (view.board && (!view.jql || Date.now() - (view.board.resolved ?? 0) > 3600_000)) view = await resolveBoard(view);
 		// a Scrum board's sprints to come, empty ones too: its backlog lists them
@@ -141,25 +143,17 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 		// to the view's reach (`extent`): 5000 at first, more as its end is scrolled to
 		// the fields MR links were seen in: the rows show their pipelines without being opened
 		const revision = accessRevision;
-		const mr = mrFields(issues.get());
-		const light = await search(kind, view.jql, ['updated', ...mr], reach(view.id));
-		if (!current()) return;
+		const valid = () => current() && sameSession(account) && revision === accessRevision;
 		const [team, start, reviewer] = await findFields();
-		if (!current()) return;
-		const cached = issues.get();
-		const keys = stale(cached, light.map((r) => ({ key: r.key, updated: r.fields.updated })));
-		// Old entries do not identify service desks. An empty string means this Jira did not supply the kind.
-		const changed = new Set(keys);
-		for (const { key } of light) if (!changed.has(key) && cached[key]?.project.type === undefined) keys.push(key);
-		// v12 cache entries have no sprint, even on an otherwise unchanged issue.
-		if (view.board?.type === 'scrum' && sprintField.get()) {
-			const seen = new Set(keys);
-			for (const { key } of light) if (!seen.has(key) && cached[key]?.sprint === undefined) keys.push(key);
-		}
-		const fresh: Record<string, Issue> = {};
+		if (!valid()) return;
 		const fields = [...FIELDS, ...[team, start, reviewer, sprintField.get()].filter((f): f is string => !!f)];
-		for (let i = 0; i < keys.length; i += 100) {
-			for (const r of await search(kind, `key in (${keys.slice(i, i + 100).join(',')})`, fields)) {
+		const mr = mrFields(issues.get());
+		const cold = account.oauth && kind === 'cloud' && !Object.keys(issues.get()).length;
+		const rows = await search(kind, view.jql, cold ? [...new Set([...fields, ...mr])] : ['updated', ...mr], reach(view.id));
+		if (!valid()) return;
+		const fresh: Record<string, Issue> = {};
+		function collect(batch: any[]) {
+			for (const r of batch) {
 				// comments and transitions stay from the last time it was opened, until it is opened again
 				const previous = issues.get()[r.key];
 				const incoming = normalize(r);
@@ -171,19 +165,34 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 				if (reviewer) fresh[r.key].reviewers = [r.fields[reviewer] ?? []].flat().flatMap((u) => user(u) ?? []);
 			}
 		}
-		// Security was edited or a visible issue was denied while this request was in flight.
-		// Never restore its old fields, relationships or list membership from this response.
-		if (!current() || revision !== accessRevision) return;
-		const list = { keys: light.map((r) => r.key), at: Date.now(), jql: view.jql };
+		if (cold) collect(rows);
+		else {
+			const cached = issues.get();
+			const keys = stale(cached, rows.map((r) => ({ key: r.key, updated: r.fields.updated })));
+			// Old entries do not identify service desks or (before v12) the sprint.
+			const changed = new Set(keys);
+			const needSprint = view.board?.type === 'scrum' && sprintField.get();
+			for (const { key } of rows) {
+				if (!changed.has(key) && (cached[key]?.project.type === undefined || (needSprint && cached[key]?.sprint === undefined))) keys.push(key);
+			}
+			for (let i = 0; i < keys.length; i += 100) {
+				const batch = await search(kind, `key in (${keys.slice(i, i + 100).join(',')})`, fields);
+				// Never restore fields or list membership after a newer access denial or a change of account.
+				if (!valid()) return;
+				collect(batch);
+			}
+		}
+		const list = { keys: rows.map((r) => r.key), at: Date.now(), jql: view.jql };
 		issues.set({ ...issues.get(), ...fresh });
 		lists.set({ ...lists.get(), [view.id]: list });
-		if (mr.length) linked.set({ ...linked.get(), ...Object.fromEntries(light.map((r) => [r.key, mr.flatMap((f) => mrsIn(r.fields[f]))])) });
+		if (mr.length) linked.set({ ...linked.get(), ...Object.fromEntries(rows.map((r) => [r.key, mr.flatMap((f) => mrsIn(r.fields[f]))])) });
 		recover();
-		if (keys.length) db.putIssues(Object.values(fresh));
+		const updates = Object.values(fresh);
+		if (updates.length) db.putIssues(updates);
 		db.putList(view.id, list);
 	} catch (e) {
-		if (!current()) return;
-		if (quiet && !unreachable(e)) console.warn(`${view.name} wasn't synced:`, e);
+		if (!current() || !sameSession(account)) return;
+		if (quiet && !unreachable(e)) console.warn('A view could not be refreshed.');
 		else fail(e);
 	} finally {
 		if (current()) syncing.set(syncing.get().filter((id) => id !== view.id));

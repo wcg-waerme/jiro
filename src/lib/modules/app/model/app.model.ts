@@ -14,6 +14,7 @@ import { undos } from '#lib/modules/issue/model/edit-history.ts';
 import { mrFieldIds, pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
 import { releases } from '#lib/modules/views/model/releases.model.ts';
 import { sprints } from '#lib/modules/views/model/sprints.model.ts';
+import { restoreStatusChoices } from '#lib/modules/views/model/display.model.ts';
 import { restoreFavorites } from '#lib/modules/views/model/favorites.model.ts';
 import { adoptViews, boards, catalog, filters, inboxSince, lists, criteria, advancedSearch, SEARCH_LIFETIME, searched, searchView, reviewerField, startField, teamField, type List } from '#lib/modules/views/model/views.model.ts';
 
@@ -61,6 +62,7 @@ export async function load() {
 		db.set('schema', SCHEMA);
 	}
 	me.set(shown ?? null);
+	restoreStatusChoices(kv.statusChoices);
 	adoptViews(shown?.oauth ? undefined : kv.views);
 	filters.set(kv.filters ?? []);
 	restoreFavorites(kv.favorites);
@@ -69,10 +71,12 @@ export async function load() {
 	searched.set(query?.q ?? '');
 	criteria.set(query?.c ?? {});
 	catalog.set(kv.catalog ?? null);
-	teamField.set(current ? kv.teamField : undefined);
-	startField.set(current ? kv.startField : undefined);
-	reviewerField.set(current ? kv.reviewerField : undefined);
-	sprintField.set(current ? kv.sprintField : undefined);
+	// The only reusable Jira discovery data in minimized mode is a tuple of field ids.
+	const ids = db.fieldIds(kv.fieldIds) ? kv.fieldIds : [];
+	teamField.set(current ? kv.teamField : ids[0]);
+	startField.set(current ? kv.startField : ids[1]);
+	reviewerField.set(current ? kv.reviewerField : ids[2]);
+	sprintField.set(current ? kv.sprintField : ids[3]);
 	sprints.set(kv.sprints ?? {});
 	// a new schema may read boards anew too (a Scrum board's backlog): their JQL comes again with the next sync
 	boards.set((kv.boards ?? []).map((b: View) => (current ? b : { ...b, jql: '' })));
@@ -125,16 +129,16 @@ export async function signOut() {
 	const active = me.get();
 	if (!active) return;
 	const { site, sessionId } = active;
-	const pending = await db.readQueue();
+	const [pending, views] = await Promise.all([db.readQueue(), db.localViewCount(active)]);
 	const drafts = draftsFor(site, active.user.id)?.get() ?? {};
 	if (active !== me.get()) return;
-	if ((pending?.length || queue.get().length || Object.keys(requestFiles.get()).length || Object.values(drafts).some(Boolean))
-		&& !confirm('This account has unsent drafts or changes in this browser. Sign out and discard them?')) return;
+	if ((views || pending?.length || queue.get().length || Object.keys(requestFiles.get()).length || Object.values(drafts).some(Boolean))
+		&& !confirm('This account has unsent drafts, local views or changes in this browser. Sign out and discard them?')) return;
 	const response = await fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ site, sessionId }) });
 	if (!response.ok) throw new Error('Could not sign out. Please try again.');
+	await db.clear(active);
 	forgetDrafts(site, active.user.id);
 	if (me.get() === active) requestFiles.set({});
-	await db.clear(active);
 	localStorage.setItem(loginKey(site), crypto.randomUUID());
 	await forgetPictures(site);
 	const next = accounts.get().find((a) => a.site !== site);

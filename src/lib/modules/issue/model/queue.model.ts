@@ -1,4 +1,6 @@
-import { replayNeedsReview, unmarkedComment } from './work-review.ts';
+import { freshWork } from './work-people.ts';
+import { UnresolvedPerson } from '#lib/shared/db/work-data.ts';
+import { needsReview, replayNeedsReview, reviewClock, unmarkedComment, type Decision, type WorkAge } from './work-review.ts';
 import { revalidate } from '#lib/modules/session/model/resume.model.ts';
 // Pending writes, kept in order per issue until Jira answers.
 import { atom } from 'nanostores';
@@ -7,7 +9,7 @@ import { holdDraft, restoreDraft } from './drafts.model.ts';
 import { commentPages } from './comments.ts';
 import { ordinaryCommentTarget, projectKind, sameSession } from './service-request.ts';
 import * as db from '#lib/shared/db/db.ts';
-import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
+import { api, JiraError, user, type Me } from '#lib/shared/jira/api.ts';
 import { fail, me, unreachable } from '#lib/modules/session/model/session.model.ts';
 // a cycle, used only at run time: an issue is fetched after the writes before it, and fetched again after they are sent
 import { issues, open } from './issue.model.ts';
@@ -17,7 +19,7 @@ const COMMENT = /^api\/[23]\/issue\/[^/]+\/comment(?:\/[^/]+)?$/;
 type Submission = { id: string; author: string; known: string[]; attempted: boolean };
 
 /** A write awaiting confirmation, including a comment still in flight. */
-export type Pending = { savedAt?: number; reviewedAt?: number; reviewRequired?: boolean; key: string; method: string; path: string; body: unknown; label: string; submission?: Submission };
+export type Pending = WorkAge & { verifyPeople?: boolean; reviewRequired?: boolean; key: string; method: string; path: string; body: unknown; label: string; submission?: Submission };
 export const queue = atom<Pending[]>([]);
 /** Something to tell the user that no caller is left to tell: a queued write Jira refused later. The page shows it. */
 export const notice = atom('');
@@ -55,11 +57,14 @@ async function checkComment(key: string, session: Me | null) {
 const parentOf = (w: Pending) => w.method === 'POST' && w.path.endsWith('/comment') ?
 	(w.body as { parentId?: string } | undefined)?.parentId : undefined;
 
+class ReviewExpired extends Error {}
+
 // A site ignoring parentId must never turn a restricted reply into a public comment.
 // Check the source comment again after a reload or offline interval.
 async function submit(write: Pending, session: Me | null, keepalive: boolean) {
-	const { key, method, path, body, submission } = write;
+	const { key, method, path, submission } = write;
 	if (path.startsWith('servicedeskapi/')) throw new JiraError('Choose an audience in the service request.', 400);
+	const body = await freshWork(write.body, session);
 	const parentId = parentOf(write);
 	if (parentId != null) {
 		if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
@@ -72,7 +77,10 @@ async function submit(write: Pending, session: Me | null, keepalive: boolean) {
 	// The ticket may have moved while its parent comment was being read.
 	if (COMMENT.test(path)) await checkComment(key, session);
 	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
-	if (session.oauth && unmarkedComment(write)) {
+	// A slow permission or people check can straddle the review deadline.
+	const expired = () => !keepalive && needsReview(write);
+	if (expired()) throw new ReviewExpired();
+	if ((session.oauth || write.reviewedAt) && unmarkedComment(write)) {
 		// No submission marker can resolve a lost response. Consume approval before dispatch.
 		write.reviewRequired = true;
 		queue.set([...queue.get()]);
@@ -81,9 +89,18 @@ async function submit(write: Pending, session: Me | null, keepalive: boolean) {
 	if (submission && !submission.attempted) {
 		// An offline preflight is safe to retry. Once POST may have left this tab, first reconcile its marker.
 		await db.writeQueue(queue.get().map((w) => w === write ? { ...w, submission: { ...submission, attempted: true } } : w));
-		submission.attempted = true;
 	}
 	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
+	if (expired()) {
+		// The PWA can sleep during a marker write. Nothing went to Jira yet.
+		// On storage failure leave the conservative marker for reconciliation.
+		if (submission && !submission.attempted) {
+			try { await db.writeQueue(queue.get()); }
+			catch { notice.set(key + ' · Check delivery before retrying.'); }
+		}
+		throw new ReviewExpired();
+	}
+	if (submission) submission.attempted = true;
 	try {
 		return await api(method, path, body, { keepalive });
 	} catch (e) {
@@ -123,6 +140,10 @@ async function postComment(write: Pending, session: Me | null, queued?: () => vo
 	try {
 		created = await submit(write, session, true);
 	} catch (e) {
+		if (e instanceof UnresolvedPerson) {
+			if (sameSession(session)) await remove(write);
+			throw e;
+		}
 		if (unreachable(e) || (parentOf(write) && e instanceof JiraError && e.status >= 500)) return false;
 		if (sameSession(session) && e instanceof JiraError && e.status === 401) {
 			fail(e);
@@ -158,11 +179,13 @@ export async function send(key: string, method: string, path: string, body: unkn
 	const direct = !submission && !queue.get().length && !posting;
 	const attempt = async () => {
 		try {
+			const current = await freshWork(body, session);
 			if (COMMENT.test(path)) await checkComment(key, session);
-			await api(method, path, body, { keepalive: method === 'POST' && path.endsWith('/comment') });
+			if (!sameSession(session)) throw new JiraError('Session changed. Sign in again.', 401);
+			await api(method, path, current, { keepalive: method === 'POST' && path.endsWith('/comment') });
 			return true;
 		} catch (e) {
-			if (!unreachable(e)) throw e;
+			if (e instanceof UnresolvedPerson || !unreachable(e)) throw e;
 			return false;
 		}
 	};
@@ -183,7 +206,7 @@ export async function send(key: string, method: string, path: string, body: unkn
 			// A comment completed while this edit waited. Keep the edit's own error path.
 			if (!direct && await attempt()) return true;
 		}
-		const pending = [...queue.get(), write];
+		const pending = [...queue.get(), session?.oauth ? db.queuedWork(write) : write];
 		await db.writeQueue(pending);
 		queue.set(pending);
 		queued?.();
@@ -201,14 +224,24 @@ let flushing: Promise<void> | undefined;
 /** Retry in order per issue, one run at a time. Stop on outages and expired sessions. */
 export const flush = (): Promise<void> => (flushing ??= serialized(drain).finally(() => (flushing = undefined)));
 
+// Token sessions have no OAuth resume probe. Verify the signed-in user before
+// revealing local work or recording a review decision in either mode.
+export async function reviewOwner(session: Me) {
+	if (session.oauth) return await revalidate(true) && sameSession(session);
+	const profile = await api('GET', 'api/2/myself');
+	return profile?.active !== false && user(profile)?.id === session.user.id && sameSession(session);
+}
+
 // Re-read under the same cross-tab lock as replay. Never approve a replacement entry.
-export async function approvePending(index: number, expected: Pending) {
+export async function approvePending(index: number, expected: Pending, decision: Decision = null) {
 	const session = me.get();
-	if (!session?.oauth || !navigator.locks || !await revalidate(true) || !sameSession(session)) return false;
+	if (!session || !navigator.locks || !await reviewOwner(session)) return false;
 	const approved = await serialized(async () => {
 		const items = queue.get();
 		if (!sameSession(session) || JSON.stringify(items[index]) !== JSON.stringify(expected)) return false;
-		const next = items.map((entry, i) => i === index ? { ...entry, reviewRequired: false, reviewedAt: Date.now() } : entry);
+		const clock = reviewClock(items[index], decision);
+		if (!clock) return false;
+		const next = items.map((entry, i) => i === index ? { ...entry, ...clock, reviewRequired: false } : entry);
 		await db.writeQueue(next);
 		if (!sameSession(session)) return false;
 		queue.set(next);
@@ -216,6 +249,27 @@ export async function approvePending(index: number, expected: Pending) {
 	});
 	if (approved) await flush();
 	return approved;
+}
+
+// An unresolvable reference must not trap the entire issue in the queue.
+// Later edits may depend on the discarded change and require a separate decision.
+export async function discardPending(index: number, expected: Pending) {
+	const session = me.get();
+	if (!session || !navigator.locks || !await reviewOwner(session)) return false;
+	const discarded = await serialized(async () => {
+		const items = queue.get();
+		if (!sameSession(session) || JSON.stringify(items[index]) !== JSON.stringify(expected)) return false;
+		const next = items.flatMap((entry, i) => i === index ? [] : [
+			i > index && entry.key === expected.key ? { ...entry, reviewRequired: true } : entry
+		]);
+		await db.writeQueue(next);
+		if (!sameSession(session)) return false;
+		queue.set(next);
+		return true;
+	});
+	if (discarded && sameSession(session) && !queue.get().some(w => w.key === expected.key))
+		await refresh(expected.key, session, []);
+	return discarded;
 }
 
 // Only after a lost response. Jira returns newest first. Check properties only
@@ -268,7 +322,7 @@ async function drain() {
 		}
 		const w = queue.get().find((entry) => !blocked.has(entry.key));
 		if (!w) break;
-		if (session.oauth && replayNeedsReview(w)) {
+		if (replayNeedsReview(w, Date.now(), !!session.oauth)) {
 			blocked.add(w.key);
 			continue;
 		}
@@ -308,6 +362,18 @@ async function drain() {
 				const result = await submit(w, session, false);
 				if (parentId) receipts.push({ key: w.key, id: result?.id && String(result.id), parentId });
 			} catch (e) {
+				if (e instanceof ReviewExpired) {
+					blocked.add(w.key);
+					continue;
+				}
+				if (e instanceof UnresolvedPerson && sameSession(session)) {
+					const held = queue.get().map(entry => entry === w ? { ...w, reviewRequired: true } : entry);
+					await db.writeQueue(held);
+					queue.set(held);
+					blocked.add(w.key);
+					notice.set(w.key + ' · ' + e.message);
+					continue;
+				}
 				if (unreachable(e) || (parentId && e instanceof JiraError && e.status >= 500) || !sameSession(session)) break;
 				if (e instanceof JiraError && e.status === 401) {
 					if (sameSession(session)) fail(e);

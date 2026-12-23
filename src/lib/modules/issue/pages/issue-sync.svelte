@@ -44,9 +44,16 @@
 		refreshSettings();
 		return refresh();
 	}
+	let wake = 0;
+	let needsRefresh = false;
 	async function resume(reconnect = false) {
-		if (document.hidden || !$me || !await revalidate(true) || !$me) return;
-		if (reconnect || Date.now() - lastRefresh > 1500) {
+		if (document.hidden || !$me) return;
+		// focus and visibilitychange often arrive together. Only the last waiter refreshes.
+		needsRefresh ||= reconnect;
+		const request = ++wake;
+		if (!await revalidate(reconnect || 'wake') || request !== wake || !$me || document.hidden) return;
+		if (needsRefresh || Date.now() - lastRefresh > 1500) {
+			needsRefresh = false;
 			await flush();
 			if (!$me) return;
 			refreshSettings();

@@ -22,7 +22,7 @@ const retired = new Map<string, number>();
 // Only a user who chose Reload asks a waiting worker to activate. Other tabs keep running.
 self.addEventListener('message', (e) => {
 	if (e.data?.type === 'JIRO_FORGET_SITE') retired.set(e.data.host, (retired.get(e.data.host) ?? 0) + 1);
-	if (e.data?.type === 'JIRO_RECHECK_PRIVACY') e.waitUntil(refreshPolicy());
+	if (e.data?.type === 'JIRO_RECHECK_PRIVACY' && !e.data.legacyOnly) e.waitUntil(refreshPolicy());
 	if (e.data?.type === 'JIRO_ACTIVATE') e.waitUntil(self.skipWaiting());
 });
 
@@ -53,8 +53,8 @@ async function prune(cache: Cache) {
 // Shared media cannot reliably be attributed to a single account. On a reporting
 // installation bypass the whole picture cache, including avatar CDNs.
 let policy: ReturnType<typeof cachePolicy> | undefined;
-function refreshPolicy() {
-	const request = cachePolicy().then(async (decision) => {
+function refreshPolicy(network?: Promise<Response>) {
+	const request = cachePolicy(network?.then(response => response.clone())).then(async (decision) => {
 		if (policy !== request) return 'unknown' as const;
 		if (decision === 'unknown') policy = undefined;
 		if (decision === 'minimize') await caches.delete(FILES);
@@ -100,7 +100,14 @@ async function picture(req: Request) {
 self.addEventListener('fetch', (e) => {
 	const url = new URL(e.request.url);
 	if (e.request.method !== 'GET') return;
-	if (e.request.mode === 'navigate') e.waitUntil(refreshPolicy());
+	// The page requests the public decision on every startup and foreground check.
+	// Use that same fresh network request for images. Never accept a client-supplied policy.
+	if (e.request.mode === 'navigate') policy = undefined;
+	if (url.origin === location.origin && url.pathname === '/api/privacy' && !url.search) {
+		const network = fetch('/api/privacy', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(4000) });
+		e.waitUntil(refreshPolicy(network));
+		return e.respondWith(network);
+	}
 	if (e.request.destination === 'image') {
 		const image = picture(e.request);
 		e.waitUntil(image.then((result) => result.saving));

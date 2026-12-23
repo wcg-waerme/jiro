@@ -45,6 +45,8 @@ export async function chooseField(role: Role, id: string | null) {
 	fieldChoices.set({ ...fieldChoices.get(), [site]: id ? { ...rest, [role]: id } : rest });
 	const now = id ?? GUESS[role](await api('GET', 'api/2/field'));
 	ROLE[role].atom.set(now);
+	const ids = [teamField.get(), startField.get(), reviewerField.get(), sprintField.get()];
+	await db.set('fieldIds', db.fieldIds(ids) ? ids : null);
 	await db.set(ROLE[role].key, now);
 	await db.clearIssues();
 }
@@ -59,6 +61,8 @@ export async function findFields() {
 		startField.set(chosen('start') ?? GUESS.start(all));
 		reviewerField.set(chosen('reviewer') ?? GUESS.reviewer(all));
 		sprintField.set(all.find((f) => f.schema?.custom === 'com.pyxis.greenhopper.jira:gh-sprint')?.id ?? null);
+		const ids = [teamField.get(), startField.get(), reviewerField.get(), sprintField.get()];
+		if (!db.canCache() && db.fieldIds(ids)) db.set('fieldIds', ids);
 		db.set('sprintField', sprintField.get());
 		db.set('teamField', teamField.get());
 		db.set('startField', startField.get());

@@ -163,7 +163,7 @@ export const loadCatalog = () =>
 		})
 		.catch((e) => {
 			cataloging = undefined;
-			console.warn('Search’s fields have only the values kept from before:', e);
+			console.warn('Search fields could not be refreshed.');
 		}));
 
 /** The issues of a view, in its order. */

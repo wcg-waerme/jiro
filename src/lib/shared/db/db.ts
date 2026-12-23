@@ -1,3 +1,5 @@
+import { durableStatuses } from '../jira/view-defaults.ts';
+import { hasWorkReference, minimizeDrafts, workJson } from './work-data.ts';
 import type { CachePolicy } from '../cache-policy.ts';
 // The cache: SQLite in OPFS, in a worker (db-worker.ts), through @nanostores/sql. An issue is a row, so changing one
 // writes one row. It can be missing (bun test, the server, a failed open): reads then come back empty and writes do
@@ -17,8 +19,8 @@ function database() {
 		// one tab sets it up at a time
 		await (navigator.locks ? navigator.locks.request('jiro:migrate', () => migrate(sql)) : migrate(sql));
 		return sql;
-	})().catch((e) => {
-		console.error('No database, Jiro runs without its cache', e);
+	})().catch(() => {
+		console.error('No database, Jiro runs without its cache');
 		return null;
 	}));
 }
@@ -56,21 +58,43 @@ let policy: CachePolicy = 'allow';
 export const barrier = 'jiro.cache.barrier';
 let observed: string | null = null;
 let oauth = false;
+let cleaned: string | null = null;
+// Even when normal caching returns, stale editor content must never restore a profile.
+let minimizedPage = false;
+export const draftJson = (value: unknown) => oauth ? workJson(value) : JSON.stringify(value);
 let loginOwner: { site: string; sessionId?: string } | undefined;
 export const currentBarrier = () => !oauth || observed === localStorage.getItem(barrier);
 export const canCache = () => policy === 'allow' && currentBarrier();
 export function suspend() { policy = 'unknown'; }
 export function verified(setting: Exclude<CachePolicy, 'unknown'>) {
+	// RAM models may still contain previously downloaded names. Resume general
+	// writes only after a fresh load, once the new policy is verified again.
+	if (minimizedPage && oauth) setting = 'minimize';
+	if (setting === 'allow') cleaned = null;
 	if (setting === 'allow' && localStorage.getItem(barrier)) localStorage.removeItem(barrier);
 	observed = localStorage.getItem(barrier);
 	policy = setting;
 }
 // Favorite folders are only cached following a successful Jira preference read or publish.
-const retained = new Set(['queue', 'inboxSince', 'views']);
+const retained = new Set(['queue', 'inboxSince', 'views', 'fieldIds', 'statusChoices']);
+export function fieldIds(value: unknown): value is (string | null)[] {
+	return Array.isArray(value) && value.length === 4 && value.every(id =>
+		id === null || (typeof id === 'string' && /^customfield_[0-9]{1,20}$/.test(id)));
+}
+if (typeof window !== 'undefined') window.addEventListener('storage', ({ key, oldValue, newValue }) => {
+	if (!key || key === barrier || key.startsWith('jiro.session.')) cleaned = null;
+	// A suspended tab may receive the set and clear events together after the
+	// barrier is gone. This page's pre-purge models must stay memory-only.
+	if (oauth && key === barrier && (newValue || oldValue)) {
+		minimizedPage = true;
+		suspend();
+	}
+});
 const minimal = (a: Account) => ({ ...a, user: { id: a.user.id, name: '' } });
 export async function use(account: Account) {
 	const target = scope(account);
 	site = target;
+	cleaned = null;
 	oauth = !!account.oauth;
 	loginOwner = oauth ? { site: account.site, sessionId: account.sessionId } : undefined;
 	policy = oauth ? 'unknown' : 'allow';
@@ -86,12 +110,22 @@ export async function use(account: Account) {
 	});
 }
 
+function clearQuickChoices(a: Account) {
+	const owner = JSON.stringify([a.site, a.user.id]);
+	for (const key of ['people', 'facets']) localStorage.removeItem('jiro.' + key + '.' + owner);
+}
+
 // The installation policy covers every OAuth namespace, including inactive sites.
 // Revocation by itself only retires this session. Keep user-authored work.
 export async function minimize(account: Account | undefined, installation: boolean) {
 	if (account) suspend();
+	if (installation && account?.oauth) minimizedPage = true;
 	if (installation && !localStorage.getItem(barrier)) localStorage.setItem(barrier, crypto.randomUUID());
 	if (account) observed = localStorage.getItem(barrier);
+	const guard = localStorage.getItem(barrier);
+	// A sweep is local to this page and barrier. A reload or a change to any
+	// account's login invalidates it. Renew network authorization on every wake.
+	if (installation && guard && cleaned === guard) return;
 	const sql = await database();
 	if (!sql) throw new Error('Could not update cache protection.');
 	await sql.transaction(async (tx) => {
@@ -102,6 +136,7 @@ export async function minimize(account: Account | undefined, installation: boole
 				AND json_extract(value, '$.oauth') = 1 AND coalesce(json_extract(value, '$.sessionId'), '') = ${account.sessionId ?? ''}
 				RETURNING site`;
 			if (!removed.length) return;
+			clearQuickChoices(account);
 		}
 		const targets = new Set(account ? [scope(account)] : []);
 		if (installation) {
@@ -126,7 +161,26 @@ export async function minimize(account: Account | undefined, installation: boole
 				const [host, id] = JSON.parse(target);
 				const suffix = JSON.stringify([host, id]);
 				if (tokens.has(suffix)) continue;
-				for (const key of ['people', 'facets']) localStorage.removeItem('jiro.' + key + '.' + suffix);
+				clearQuickChoices({ site: host, user: { id } });
+			}
+		}
+		for (const target of targets) {
+			const [host, id] = JSON.parse(target);
+			minimizeDrafts(host, id);
+			const rows = await tx.select<{ key: string; value: string }>`SELECT key, value FROM kv WHERE site = ${target} AND key IN ('queue', 'fieldIds', 'statusChoices')`;
+			for (const { key, value } of rows) {
+				const data = JSON.parse(value);
+				if (key === 'fieldIds') {
+					if (!fieldIds(data)) await tx.exec`DELETE FROM kv WHERE site = ${target} AND key = 'fieldIds'`;
+					continue;
+				}
+				if (key === 'statusChoices') {
+					const safe = JSON.stringify(durableStatuses(data ?? {}, {}));
+					if (safe !== value) await tx.exec`UPDATE kv SET value = ${safe} WHERE site = ${target} AND key = 'statusChoices'`;
+					continue;
+				}
+				const next = queueJson(data);
+				if (next !== value) await tx.exec`UPDATE kv SET value = ${next} WHERE site = ${target} AND key = 'queue'`;
 			}
 		}
 		const scopes = JSON.stringify([...targets]);
@@ -138,7 +192,12 @@ export async function minimize(account: Account | undefined, installation: boole
 			WHERE key = 'me' AND json_extract(value, '$.oauth') = 1`;
 	});
 	// A fresh profile or an old installation can have a media cache but no controlling worker.
-	if (installation) await globalThis.caches?.delete('jiro-files');
+	if (installation) {
+		// Controllers from the previous release don't yet share the page's probe.
+		navigator.serviceWorker?.controller?.postMessage({ type: 'JIRO_RECHECK_PRIVACY', legacyOnly: true });
+		await globalThis.caches?.delete('jiro-files');
+		if (guard === localStorage.getItem(barrier)) cleaned = guard;
+	}
 }
 
 // one statement for any number of issues: one message to the worker
@@ -161,6 +220,13 @@ export async function load<List>() {
 	const out = { kv: {} as Record<string, any>, issues: [] as any[], lists: {} as Record<string, List> };
 	if (!sql) return out;
 	try {
+		if (!canCache()) {
+			const keys = JSON.stringify(policy === 'minimize' ? ['queue', 'inboxSince', 'fieldIds', 'statusChoices'] : ['queue']);
+			const kv = await sql.select<{ key: string; value: string }>`SELECT key, value FROM kv WHERE site = ${site}
+				AND key IN (SELECT value FROM json_each(${keys}))`;
+			for (const row of kv) out.kv[row.key] = JSON.parse(row.value);
+			return out;
+		}
 		const [kv, issues, lists] = await Promise.all([
 			sql.select<{ key: string; value: string }>`SELECT key, value FROM kv WHERE site = ${site}`,
 			sql.select<{ data: string }>`SELECT data FROM issues WHERE site = ${site}`,
@@ -186,6 +252,14 @@ export async function everySite<T>(key: string): Promise<T[]> {
 		return key === 'me' && item.oauth ? minimal(item) : item;
 	});
 }
+// Live editors keep current labels in memory. Persist only the reference
+// and remember it needs verification even if the policy later changes.
+export function queuedWork<T>(entry: T): T {
+	if (!entry || typeof entry !== 'object' || !('body' in entry) || entry.body == null) return entry;
+	return { ...entry, body: JSON.parse(workJson(entry.body)), ...(hasWorkReference(entry.body) && { verifyPeople: true }) };
+}
+const queueJson = (entries: unknown[]) => JSON.stringify(entries.map(queuedWork));
+
 // The caller holds the cross-tab queue lock. A failed read must never be treated as an empty queue.
 export async function writeQueue(entries: unknown[]) {
 	const sql = await database();
@@ -197,7 +271,7 @@ export async function writeQueue(entries: unknown[]) {
 	// A late write from a retired tab must never replace the new login's review holds.
 	if (!sql || !owner.sessionId) throw new Error('Cannot verify the local queue.');
 	const written = await sql.select`INSERT OR REPLACE INTO kv
-		SELECT ${site}, 'queue', ${JSON.stringify(entries)} FROM kv
+		SELECT ${site}, 'queue', ${queueJson(entries)} FROM kv
 		WHERE site = ${owner.site} AND key = 'me' AND json_extract(value, '$.oauth') = 1
 		AND json_extract(value, '$.sessionId') = ${owner.sessionId} RETURNING site`;
 	if (!written.length) throw new Error('The local session changed. Reopen Jiro.');
@@ -231,13 +305,24 @@ export const clearIssues = () => cache((sql) => sql.transaction(async (tx) => {
 // When the user changes, keep the old account's unsent work only. Its queue stays in its own scope
 // even if the next user signs out before the original account returns.
 export async function login(next: Account, previous?: Account) {
+	cleaned = null;
 	if (previous && (previous.user.id !== next.user.id || previous.oauth !== next.oauth)) await use(previous);
 	const profile = next.oauth ? minimal(next) : next;
 	const sql = await database();
 	if (!sql) throw new Error('Could not open local storage. Check your browser settings and try again.');
 	await sql.transaction(async (tx) => {
+		const [row] = await tx.select<{ value: string }>`SELECT value FROM kv WHERE site = ${next.site} AND key = 'me'`;
+		const active = row && JSON.parse(row.value);
+		if (previous ? !active || scope(active) !== scope(previous) || active.sessionId !== previous.sessionId : active)
+			throw new Error('The local sign-in changed. Reopen Jiro.');
+		if (active?.oauth && scope(active) !== scope(next)) {
+			minimizeDrafts(active.site, active.user.id);
+			clearQuickChoices(active);
+			const [queued] = await tx.select<{ value: string }>`SELECT value FROM kv WHERE site = ${scope(active)} AND key = 'queue'`;
+			if (queued) await tx.exec`UPDATE kv SET value = ${queueJson(JSON.parse(queued.value))} WHERE site = ${scope(active)} AND key = 'queue'`;
+		}
 		if (previous && previous.user.id !== next.user.id) {
-			await tx.exec`DELETE FROM kv WHERE site = ${scope(previous)} AND key != 'queue'`;
+			await tx.exec`DELETE FROM kv WHERE site = ${scope(previous)} AND key NOT IN ('queue', 'views')`;
 			await tx.exec`DELETE FROM issues WHERE site = ${scope(previous)}`;
 			await tx.exec`DELETE FROM lists WHERE site = ${scope(previous)}`;
 		}
@@ -259,12 +344,11 @@ export async function login(next: Account, previous?: Account) {
 				WHERE site IN (${old}, ${target}) AND key = 'queue' ORDER BY site = ${old}`;
 			if (pending.length) {
 				// Preserve unsent work, but a new OAuth grant must not inherit a prior retry decision.
-				const queue = pending.flatMap(({ site, value }) => {
+				const queue = pending.flatMap(({ value }) => {
 					const items: Record<string, unknown>[] = JSON.parse(value);
-					if (site !== target) return items;
 					return items.map(({ reviewedAt, ...entry }) => ({ ...entry, reviewRequired: true }));
 				});
-				await tx.exec`INSERT OR REPLACE INTO kv VALUES (${target}, 'queue', ${JSON.stringify(queue)})`;
+				await tx.exec`INSERT OR REPLACE INTO kv VALUES (${target}, 'queue', ${queueJson(queue)})`;
 			}
 			await tx.exec`DELETE FROM kv WHERE site = ${old}`;
 			await tx.exec`DELETE FROM issues WHERE site = ${old}`;
@@ -275,13 +359,22 @@ export async function login(next: Account, previous?: Account) {
 }
 
 /** Sign-out clears only this account's cache. */
-export const clear = (account: Account) =>
-	run((sql) => sql.transaction(async (tx) => {
-		await tx.exec`DELETE FROM kv WHERE site = ${account.site} AND key = 'me' AND json_extract(value, '$.user.id') = ${account.user.id}`;
-		await tx.exec`DELETE FROM kv WHERE site = ${site}`;
-		await tx.exec`DELETE FROM issues WHERE site = ${site}`;
-		await tx.exec`DELETE FROM lists WHERE site = ${site}`;
-	}));
+export async function clear(account: Account) {
+	const sql = await database();
+	if (!sql) throw new Error('Local cleanup could not be verified.');
+	const target = scope(account);
+	await sql.transaction(async tx => {
+		const [row] = await tx.select<{ value: string }>`SELECT value FROM kv WHERE site = ${account.site} AND key = 'me'`;
+		const profile = row && JSON.parse(row.value);
+		if (profile && (scope(profile) !== target || profile.sessionId !== account.sessionId))
+			throw new Error('The local sign-in changed. Reopen Jiro.');
+		await tx.exec`DELETE FROM kv WHERE site = ${account.site} AND key = 'me'`;
+		await tx.exec`DELETE FROM kv WHERE site = ${target}`;
+		await tx.exec`DELETE FROM issues WHERE site = ${target}`;
+		await tx.exec`DELETE FROM lists WHERE site = ${target}`;
+	});
+	clearQuickChoices(account);
+}
 
 // Never upload a locally authored query just to inspect it. List only a count
 // before the user opens the review and revalidates the current grant.

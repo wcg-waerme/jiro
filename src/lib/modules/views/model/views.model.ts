@@ -2,6 +2,7 @@
 // management and per-list sync each own their state. The cache and pages use the same exports.
 import * as db from '#lib/shared/db/db.ts';
 import { api, JiraError, user, type Me, type View } from '#lib/shared/jira/api.ts';
+import { currentProfile } from '#lib/modules/session/model/resume.model.ts';
 import { fail, me, unreachable } from '#lib/modules/session/model/session.model.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { findReleases, RELEASES, releases } from './releases.model.ts';
@@ -40,8 +41,7 @@ export const warm = (): Promise<void> => (warming ??= warmAll().finally(() => (w
 
 async function warmAll() {
 	for (const v of views.get()) if (!v.id.startsWith('f-') || favoriteIds.get().has(v.id)) await sync(drafted(v, drafts.get()));
-	await fillInbox();
-	await discover();
+	await Promise.all([discover(), fillInbox()]);
 	for (const b of boards.get()) if (me.get() && !hiddenHere().includes(b.id)) await sync(b, false, BOARD_FRESH, true);
 	// the releases to come, as the boards: what is in each shows at once; a released one syncs when it is opened
 	await findReleases(projects.get().map((p) => p.id.slice(2)));
@@ -130,7 +130,7 @@ async function rediscover(force: boolean) {
 	if (scanSpaces) discovered = Date.now();
 	// who the user is, again: a new name or avatar since signing in
 	const m = me.get();
-	const u = user(await api('GET', 'api/2/myself'));
+	const u = (m && !force && currentProfile(m)) || user(await api('GET', 'api/2/myself'));
 	if (!sameSession(m)) return;
 	if (u) {
 		// A new login in another tab must not reassign the open session's drafts.
@@ -147,5 +147,5 @@ async function rediscover(force: boolean) {
 
 function discoveryError(e: unknown) {
 	if (unreachable(e) || (e instanceof JiraError && e.status === 401)) fail(e);
-	else if (!(e instanceof JiraError && e.status === 404)) console.warn('Jira discovery failed:', e);
+	else if (!(e instanceof JiraError && e.status === 404)) console.warn('Jira discovery failed.');
 }

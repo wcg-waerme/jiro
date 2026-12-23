@@ -4,7 +4,8 @@ import { atom, computed, type WritableAtom } from 'nanostores';
 import { and, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts';
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 import { localChoice } from '#lib/modules/session/model/local-choice.ts';
-import { displayChecks, validDefaults, type Display, type ViewDefaults } from '#lib/shared/jira/view-defaults.ts';
+import * as db from '#lib/shared/db/db.ts';
+import { displayChecks, durableStatuses, validDefaults, type Display, type ViewDefaults } from '#lib/shared/jira/view-defaults.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { currentCloud } from './cloud-preference.ts';
 import { listOf, mergeSelection, options } from './personal-setting.ts';
@@ -152,9 +153,17 @@ export async function saveForEveryone(view: string, change: Change, access: Acce
 	if (displayDrafts.get()[view] === change) discardDisplay(view);
 }
 
+export function restoreStatusChoices(value: unknown) {
+	if (me.get()?.oauth && value && typeof value === 'object')
+		localFacets.set(durableStatuses(value as Record<string, string[]>, {}));
+}
+
 function setChoice(view: string, key: 'people' | 'facets', values: string[]) {
-	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view))
-		return save(key === 'people' ? localPeople : localFacets, view, values);
+	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view)) {
+		save(key === 'people' ? localPeople : localFacets, view, values);
+		if (me.get()?.oauth) void db.set('statusChoices', durableStatuses(localFacets.get(), localPeople.get()));
+		return;
+	}
 	const patch = { [key]: values };
 	if (!temporary(view, patch)) displaySetting(view).edit((current) => merge(current, patch));
 }

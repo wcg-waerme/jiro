@@ -253,7 +253,7 @@
 				<RefreshCw class="size-3 max-md:size-icon-sm {busy ? 'animate-spin' : ''}" />
 			</button>
 		{/if}
-		{#if $me?.oauth}
+		{#if $me}
 			<WorkReview open={(id) => navigation.go(view.id, id)} {report} />
 		{/if}
 		{#if $queue.length}

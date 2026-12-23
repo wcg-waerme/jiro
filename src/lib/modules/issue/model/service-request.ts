@@ -1,3 +1,4 @@
+import { freshWork } from './work-people.ts';
 import { atom } from 'nanostores';
 import { api, JiraError, type Issue, type Me } from '#lib/shared/jira/api.ts';
 import type { Adf } from '#lib/shared/jira/adf.ts';
@@ -188,6 +189,7 @@ export async function sendCustomerDocument(issue: Ticket, account: Me, body: Adf
 	if (account.kind !== 'cloud' || body?.type !== 'doc' || !body.content?.length) throw new Error('Enter a formatted reply in Jira Cloud.');
 	const release = holdUpdate();
 	try {
+		body = await freshWork(body, account);
 		const { access, permissions } = await verify(issue, account, edit ? ',EDIT_OWN_COMMENTS,EDIT_ALL_COMMENTS' : '');
 		if (access !== 'agent') throw new Error('Could not verify access to this request. Nothing was sent.');
 		assertCurrent(issue, key, account);

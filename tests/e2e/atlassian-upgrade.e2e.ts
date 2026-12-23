@@ -139,6 +139,10 @@ test('pending changes stop migration, but another device can reconnect and resum
 	flow.required = true;
 	await page.goto('/login');
 	await button(page, 'Continue with Atlassian').click();
+	await button(page, 'Review unsent work').click();
+	await page.getByRole('dialog', { name: 'Unsent work' }).locator('summary').click();
+	expect(jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(0);
+	await button(page, 'Approve retry for DEMO-2').click();
 	await expect.poll(() => jira.writes.filter((w) => w.path.endsWith('/comment'))).toHaveLength(1);
 	expect(flow.started).toBe(1);
 });
@@ -272,7 +276,10 @@ test('reconnect rechecks policy before replay, purges downloads and preserves th
 	// Inspect persisted data after permitting reads again, without another page load.
 	state.mode = 'allow';
 	await page.evaluate(async (path) => (await import(path)).revalidate(true), '/src/lib/modules/session/model/resume.model.ts');
-	await expect.poll(() => snapshot(page)).toMatchObject({ issue: false, list: false, cacheable: true });
+	// The old page must not write pre-minimization data back out of memory.
+	await expect.poll(() => snapshot(page)).toMatchObject({ issue: false, list: false, cacheable: false });
+	await page.reload();
+	await expect.poll(() => snapshot(page)).toMatchObject({ cacheable: true });
 });
 
 test('a revoked OAuth login does not replay an offline comment after restoring a page', async ({ page }) => {
@@ -344,7 +351,7 @@ test('overdue and undated work stays local until reviewed by its owner', async (
 	const panel = page.getByRole('dialog', { name: 'Unsent work' });
 	await expect(panel).toContainText('DEMO-1');
 	await expect(panel).not.toContainText('DEMO-3');
-	await button(page, 'Remind in 30 days').click();
+	await button(page, 'Keep draft').click();
 	await expect(review).toHaveText('Review (1)');
 	await panel.locator('summary').click();
 	await expect(panel).toContainText('Check old comment first');
@@ -373,6 +380,7 @@ test('review cannot approve a replacement write from a different tab', async ({ 
 
 test('a queued mention holds subsequent work on that issue only', async ({ page }) => {
 	const { jira } = await cachedOAuth(page);
+	await page.route('**/api/jira/**/api/3/user?*', r => r.fulfill({ json: { accountId: 'member', active: true, displayName: 'Member' } }));
 	await page.evaluate(async path => {
 		const db = await import(path);
 		const entry = (key: string, body: unknown) => {
@@ -407,7 +415,7 @@ test('recent structured mentions prompt local review again only on a real edit',
 		const { draftsFor } = await import('/src/lib/modules/issue/model/' + 'drafts.model.ts');
 		const drafts = draftsFor(site, 'me');
 		const item = { type: 'doc', content: [{ type: 'paragraph',
-			content: [{ type: 'mention', attrs: { id: 'member', label } }] }] };
+			content: [{ type: 'mention', attrs: { id: 'member', label } }, { type: 'text', text: label }] }] };
 		drafts.setKey('DEMO-1:jsm:internal', item);
 		drafts.setKey('DEMO-2', 'free text only');
 		draftsFor(site, 'another').setKey('DEMO-3', item);
@@ -563,4 +571,130 @@ test('an unmarked legacy comment with a lost response needs a new decision befor
 	await expect(review).toHaveText('Review (1)');
 	await expect(row(page)).toBeVisible();
 	expect(sent()).toHaveLength(1);
+});
+
+for (const outcome of ['updated', 'closed', 'forbidden']) test('a second person in minimized work · ' + outcome, async ({ page }) => {
+	const { jira, state } = await cachedOAuth(page);
+	const requests: string[] = [];
+	await page.route('**/api/jira/**/api/3/user?*', r => {
+		requests.push(new URL(r.request().url()).search);
+		return r.fulfill(outcome === 'forbidden' ? { status: 403, json: {} } :
+			{ json: { accountId: 'member', active: outcome !== 'closed', displayName: 'New name' } });
+	});
+	await page.evaluate(async ({ path, site }) => {
+		const db = await import(path);
+		const mention = { type: 'mention', attrs: { id: 'member', text: '@Old name', label: 'Old name' } };
+		const doc = { type: 'doc', content: [{ type: 'paragraph', content: [
+			{ type: 'text', text: 'Author text' }, mention
+		] }] };
+		const suffix = JSON.stringify([site, 'me']);
+		localStorage.setItem('jiro.drafts.' + suffix + '.DEMO-3:jsm:formatted', JSON.stringify(doc));
+		localStorage.setItem('jiro.drafts.' + JSON.stringify([site, 'other']) + '.DEMO-3', JSON.stringify('Other draft'));
+		await db.writeQueue([{ key: 'DEMO-2', label: 'Comment', method: 'POST', path: 'api/3/issue/DEMO-2/comment',
+			savedAt: Date.now(), body: { body: doc }, submission: { id: 'unique', author: 'me', known: [], attempted: false } }]);
+	}, { path: '/src/lib/shared/db/db.ts', site });
+	state.mode = 'minimize';
+	await page.reload();
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (2)');
+	const inspect = () => page.evaluate(async ({ path, site }) => {
+		const db = await import(path);
+		const prefix = 'jiro.drafts.';
+		return { draft: localStorage.getItem(prefix + JSON.stringify([site, 'me']) + '.DEMO-3:jsm:formatted'),
+			other: localStorage.getItem(prefix + JSON.stringify([site, 'other']) + '.DEMO-3'), queue: await db.readQueue() };
+	}, { path: '/src/lib/shared/db/db.ts', site });
+	const stored = await inspect();
+	expect(JSON.stringify(stored)).not.toContain('Old name');
+	expect(stored.draft).toContain('Author text');
+	expect(stored.other).toBe('"Other draft"');
+	expect(stored.queue[0].verifyPeople).toBe(true);
+	const sent = () => jira.writes.filter(w => w.path.endsWith('/comment'));
+	expect(sent()).toHaveLength(0);
+	await review.click();
+	const panel = page.getByRole('dialog', { name: 'Unsent work' });
+	await panel.locator('summary').click();
+	await button(page, 'Approve retry for DEMO-2').click();
+	await expect.poll(() => requests.length).toBe(1);
+	expect(requests).toEqual(['?accountId=member']);
+	if (outcome === 'updated') {
+		await expect.poll(sent).toHaveLength(1);
+		expect(JSON.stringify(sent())).toContain('@New name');
+		await expect.poll(async () => (await inspect()).queue.length).toBe(0);
+	} else {
+		await expect.poll(async () => (await inspect()).queue[0]?.reviewRequired).toBe(true);
+		await page.reload();
+		await expect(review).toHaveText('Review (2)');
+		await review.click();
+		await panel.locator('summary').click();
+		page.once('dialog', d => d.accept());
+		await button(page, 'Discard queued change').click();
+		await expect.poll(async () => (await inspect()).queue.length).toBe(0);
+		expect(sent()).toHaveLength(0);
+	}
+	state.mode = 'allow';
+	await page.reload();
+	await expect(row(page)).toBeVisible();
+	expect((await inspect()).draft).toEqual(stored.draft);
+	await page.locator('[popovertarget="workspace"]').click();
+	page.once('dialog', d => d.accept());
+	await page.getByRole('button', { name: /^Sign out of / }).click();
+	await expect(page).toHaveURL(/\/login$/);
+	expect(await inspect()).toMatchObject({ draft: null, other: '"Other draft"' });
+});
+
+test('OAuth keeps numeric status choices, never partial people or named conditions', async ({ page }) => {
+	const { state } = await cachedOAuth(page);
+	state.mode = 'minimize';
+	await page.reload();
+	await expect(row(page)).toBeVisible();
+	const path = '/src/lib/modules/views/model/display.model.ts';
+	await page.evaluate(async path => {
+		const m = await import(path);
+		m.setFacets('mine', ['s:123', 'c:Done']);
+		m.setFacets('reported', ['c:Done', 'l:Private']);
+		m.setFacets('recent', ['c:Done']);
+		m.choose('recent', ['member']);
+	}, path);
+	const read = () => page.evaluate(async path => (await import(path)).chosenFacets.get(), path);
+	await expect.poll(async () => page.evaluate(async path => (await (await import(path)).load()).kv.statusChoices,
+		'/src/lib/shared/db/db.ts')).toEqual({ mine: ['s:123', 'c:Done'] });
+	await page.reload();
+	await expect.poll(read).toEqual({ mine: ['s:123', 'c:Done'] });
+});
+
+test('existing token users also review old drafts and changes before replay', async ({ page }) => {
+	const jira = await fakeJira(page);
+	await signIn(page);
+	await expect(row(page)).toBeVisible();
+	await page.evaluate(async path => {
+		const db = await import(path);
+		await db.writeQueue([{ key: 'DEMO-2', method: 'POST', path: 'api/3/issue/DEMO-2/comment',
+			body: { body: 'Old pending comment' }, label: 'Comment', savedAt: Date.now() - 91 * 86_400_000 }]);
+		localStorage.setItem('jiro.drafts.["https://demo.atlassian.net","me"].DEMO-1', JSON.stringify('Still needed'));
+	}, '/src/lib/shared/db/db.ts');
+	await page.reload();
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (2)');
+	await review.click();
+	const panel = page.getByRole('dialog', { name: 'Unsent work' });
+	await expect(panel).toContainText('Still needed');
+	await button(page, 'Keep draft').click();
+	await expect(review).toHaveText('Review (1)');
+	await panel.locator('summary').click();
+	await expect(panel).toContainText('90-day review');
+	expect(jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(0);
+	await button(page, 'Confirm and retry for DEMO-2').click();
+	await expect.poll(() => jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(1);
+	await expect(review).toHaveCount(0);
+});
+
+test('a suspended OAuth tab handles a late cache barrier even after the policy was relaxed', async ({ page }) => {
+	await cachedOAuth(page);
+	const cacheable = await page.evaluate(async path => {
+		const db = await import(path);
+		window.dispatchEvent(new StorageEvent('storage', { key: db.barrier, newValue: 'already-cleared' }));
+		db.verified('allow');
+		return db.canCache();
+	}, '/src/lib/shared/db/db.ts');
+	expect(cacheable).toBe(false);
 });

@@ -1,18 +1,40 @@
+import { draftPrefix } from '#lib/shared/db/work-data.ts';
 // Device-local clocks describe unsent work, never the acquisition date of a Jira profile.
-export const reviewPeriod = 30 * 86_400_000;
-type Age = { savedAt?: number; reviewedAt?: number };
+const day = 86_400_000;
+export const reviewPeriod = 30 * day;
+const decisionPeriod = 90 * day;
+// reviewedAt can be a reminder deferral. Only an explicit decision renews the longer clock.
+export type WorkAge = { savedAt?: number; reviewedAt?: number; confirmedAt?: number };
+export type Decision = 'Unknown age' | '90-day review' | null;
 const valid = (date: unknown, now: number): date is number =>
 	typeof date === 'number' && Number.isSafeInteger(date) && date > 0 && date <= now;
 
-export function needsReview(age: Age, now = Date.now()) {
-	const last = age.reviewedAt ?? age.savedAt;
-	return !valid(last, now) || now - last >= reviewPeriod;
+export function decisionDue(age: WorkAge, now = Date.now()): Decision {
+	const start = age.confirmedAt ?? age.savedAt;
+	if (!valid(start, now)) return 'Unknown age';
+	return now - start >= decisionPeriod ? '90-day review' : null;
 }
 
-export const draftPrefix = (site: string, account: string) => 'jiro.drafts.' + JSON.stringify([site, account]) + '.';
+export function needsReview(age: WorkAge, now = Date.now()) {
+	const last = age.reviewedAt ?? age.savedAt;
+	return !!decisionDue(age, now) || !valid(last, now) || now - last >= reviewPeriod;
+}
+
+// Recompute at the point of action. A short reminder or an earlier retry button
+// cannot silently count as a decision if the deadline passed during verification.
+export function reviewClock(age: WorkAge, decision: Decision, now = Date.now()): WorkAge | null {
+	if (decision !== decisionDue(age, now)) return null;
+	return {
+		...(age.savedAt !== undefined && { savedAt: age.savedAt }),
+		reviewedAt: now,
+		...(decision || age.confirmedAt !== undefined ? { confirmedAt: decision ? now : age.confirmedAt } : {})
+	};
+}
+
+export { draftPrefix };
 const clockKey = (key: string) => 'jiro.age.' + key;
 
-function ageOf(key: string): Age {
+function ageOf(key: string): WorkAge {
 	try {
 		const value = JSON.parse(localStorage.getItem(clockKey(key)) ?? '{}');
 		if (value && typeof value === 'object') return value;
@@ -49,10 +71,24 @@ export function draftsDue(site: string, account: string, now = Date.now()) {
 		.map(key => key.slice(prefix.length));
 }
 
-export function keepDraft(site: string, account: string, slot: string) {
+// Read the content only for the owner in the verified review panel.
+export function draftReview(site: string, account: string, slot: string, now = Date.now()) {
 	const key = draftPrefix(site, account) + slot;
-	if (localStorage.getItem(key) === null) return;
-	localStorage.setItem(clockKey(key), JSON.stringify({ ...ageOf(key), reviewedAt: Date.now() }));
+	const age = ageOf(key);
+	const decision = decisionDue(age, now);
+	const deadline = (age.confirmedAt ?? age.savedAt ?? now) + decisionPeriod;
+	const days = decision ? 0 : Math.min(30, Math.ceil((deadline - now) / day));
+	return { key, slot, decision, days, raw: localStorage.getItem(key), clock: localStorage.getItem(clockKey(key)) };
+}
+
+export function keepDraft(site: string, account: string, expected: ReturnType<typeof draftReview>) {
+	const key = draftPrefix(site, account) + expected.slot;
+	if (expected.key !== key || expected.raw === null || localStorage.getItem(key) !== expected.raw ||
+		localStorage.getItem(clockKey(key)) !== expected.clock) return false;
+	const next = reviewClock(ageOf(key), expected.decision);
+	if (!next) return false;
+	localStorage.setItem(clockKey(key), JSON.stringify(next));
+	return true;
 }
 
 // Only inspect the existing local payload. Avoid creating a second directory or
@@ -71,10 +107,10 @@ export function referencesPeople(body: unknown): boolean {
 	return false;
 }
 
-type ReviewItem = Age & { body: unknown; reviewRequired?: boolean; method?: string; path?: string; submission?: unknown };
+type ReviewItem = WorkAge & { body: unknown; reviewRequired?: boolean; method?: string; path?: string; submission?: unknown };
 export const unmarkedComment = (item: ReviewItem) =>
 	item.method === 'POST' && !!item.path?.endsWith('/comment') && !item.submission;
 
-export function replayNeedsReview(item: ReviewItem, now = Date.now()) {
-	return !!item.reviewRequired || needsReview(item, now) || (!item.reviewedAt && (unmarkedComment(item) || referencesPeople(item.body)));
+export function replayNeedsReview(item: ReviewItem, now = Date.now(), oauth = true) {
+	return !!item.reviewRequired || needsReview(item, now) || (oauth && !item.reviewedAt && (unmarkedComment(item) || referencesPeople(item.body)));
 }
