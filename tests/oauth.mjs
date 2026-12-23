@@ -18,6 +18,7 @@ Object.assign(process.env, {
 	ORIGIN: origin, JIRO_SECRET: crypto.randomUUID(), JIRO_HOSTS: host + ',other.atlassian.net',
 	JIRO_OAUTH_SITE: site, JIRO_DATA_DIR: dir, JIRO_OAUTH_CLIENT_ID: 'test', JIRO_OAUTH_CLIENT_SECRET: clientSecret
 });
+delete process.env.JIRO_PRIVACY_INVENTORY;
 delete process.env.JIRO_PRIVACY_MINIMIZE;
 delete process.env.JIRO_READONLY;
 delete process.env.JIRO_DEMO;
@@ -96,6 +97,16 @@ const request = (path, method = 'GET', body, headers = {}) => direct('http://127
 	method, headers: { origin, 'content-type': 'application/json', ...headers }, redirect: 'manual', body: JSON.stringify(body)
 });
 const cookie = (res, name) => res.headers.getSetCookie().find((v) => v.startsWith(name + '='))?.split(';')[0];
+async function sessionExpiry(headers) {
+	const { unseal } = await import('../src/lib/server/seal.ts');
+	const sessions = JSON.parse(await unseal(decodeURIComponent(headers.cookie.slice('jiro='.length)), process.env.JIRO_SECRET));
+	const selected = sessions.find(s => s.sessionId === headers['x-jiro-session']);
+	assert.ok(selected?.oauth);
+	const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+	try { return db.prepare('SELECT expires FROM grants WHERE handle = ?').get(selected.token)?.expires; }
+	finally { db.close(); }
+}
+
 async function login(account) {
 	const start = await request('oauth', 'POST');
 	const location = new URL((await start.json()).url);
@@ -114,7 +125,7 @@ async function login(account) {
 	if (account === 'wrong' || account === 'unknown') return assert.equal(response.headers.get('location'), '/login?oauth=error');
 	assert.equal(response.headers.get('location'), '/login?oauth=finish');
 	const pending = { cookie: cookie(response, '__Host-jiro-pending') };
-	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') {
+	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_INVENTORY === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') {
 		const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
 		try {
 			const { unseal } = await import('../src/lib/server/seal.ts');
@@ -129,7 +140,7 @@ async function login(account) {
 	const me = await done.json();
 	assert.equal(me.site, site);
 	assert.equal(me.user.id, account);
-	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') assert.deepEqual(me.user, { id: account, name: '' });
+	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_INVENTORY === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') assert.deepEqual(me.user, { id: account, name: '' });
 	else assert.equal(me.user.name, account);
 	assert.equal(me.token, undefined);
 	const jar = cookie(done, 'jiro');
@@ -220,11 +231,15 @@ try {
 	assert.equal((await request('oauth', 'POST', undefined, { origin: 'https://other.example.org' })).status, 403);
 	await login('wrong');
 	await checkUpgrade();
+	const beforeOwner = Date.now();
 	const owner = await login('owner'), guest = await login('guest');
+	const expires = await sessionExpiry(owner);
+	assert.ok(expires >= beforeOwner + 30 * 86_400_000 && expires <= Date.now() + 30 * 86_400_000);
 	const proxy = 'jira/' + host + '/api/2/issue/ABC-1';
 	const reads = await Promise.all([1, 2, 3].map(() => request(proxy, 'GET', undefined, owner).then((r) => r.json())));
 	assert.ok(reads.every((r) => r.who === 'owner'));
 	assert.equal(refreshed, 1);
+	assert.equal(await sessionExpiry(owner), expires);
 	assert.equal((await request(proxy, 'POST', {}, owner)).status, 401);
 	assert.equal(writes, 1);
 	const charts = 'jira/' + host + '/greenhopper/1.0/rapid/charts/velocity?rapidViewId=';
@@ -319,6 +334,21 @@ try {
 		assert.equal(inspect.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'privacy%'").get().n, 0);
 	} finally { inspect.close(); }
 	delete process.env.JIRO_PRIVACY_MINIMIZE;
+	process.env.JIRO_PRIVACY_INVENTORY = '1';
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	const tracked = await login('inventory-only');
+	assert.ok(await sessionExpiry(tracked));
+	await request('logout', 'POST', { site, sessionId: tracked['x-jiro-session'] }, tracked);
+	assert.equal(await sessionExpiry(tracked), undefined);
+	const inventory = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+	try {
+		const { unseal } = await import('../src/lib/server/seal.ts');
+		const rows = inventory.prepare('SELECT data, oldest FROM privacy_subjects').all();
+		const subjects = await Promise.all(rows.map(async ({ data }) => JSON.parse(await unseal(data, process.env.JIRO_SECRET))));
+		assert.ok(subjects.some(person => person.account === 'inventory-only'));
+		assert.ok(rows.every(row => row.oldest > 0 && row.oldest <= Date.now()));
+	} finally { inventory.close(); }
+	delete process.env.JIRO_PRIVACY_INVENTORY;
 	process.env.JIRO_PRIVACY_REPORTING = '1';
 	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
 	await login('unknown');

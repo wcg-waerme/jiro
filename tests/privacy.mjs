@@ -2,19 +2,25 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { seal } from '../src/lib/server/seal.ts';
-import { prepareSubject, privacyGeneration, report, tag } from '../src/lib/server/privacy.ts';
+import {
+	expireUntracked, inventory, prepareRemoval, prepareSubject, privacyGeneration, reconcileAge, reconcileAttempt, report, ReportingError, tag
+} from '../src/lib/server/privacy.ts';
 import { privacyMonitor } from '../src/lib/server/report-health.ts';
+import './privacy-alerts.mjs';
 
 const site = 'https://demo.atlassian.net';
 const c = { site, key: crypto.randomUUID(), id: 'synthetic' };
 const day = 86_400_000;
 const now = Date.now();
 
-function fixture(t) {
-	const db = new DatabaseSync(':memory:');
+function fixture(t, file = ':memory:') {
+	const db = new DatabaseSync(file);
 	db.exec('CREATE TABLE grants (handle TEXT PRIMARY KEY, expires INTEGER NOT NULL, data TEXT NOT NULL) STRICT');
-	t.after(() => db.close());
+	t.after(() => { if (db.isOpen) db.close(); });
 	const add = async (account, options = {}) => {
 		const handle = crypto.randomUUID();
 		const grant = { site, account, session: crypto.randomUUID(), collected: now, ...options };
@@ -33,14 +39,176 @@ function fixture(t) {
 	return { add, calls, run, handles, db };
 }
 
-test('oldest copy per account, no pending-only, expired, unknown or foreign reports, durable cycle', async t => {
+test('a process restart after lost delivery must not repeat a possibly accepted report', async t => {
+	const dir = mkdtempSync(join(tmpdir(), 'jiro-privacy-interrupt-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, 'fixture.sqlite');
+	const { db, calls, add, run } = fixture(t, file);
+	await add('synthetic');
+	fixture.response = () => { throw new Error('dropped after dispatch'); };
+	await assert.rejects(run(), /incomplete/);
+	db.close();
+	const restarted = new DatabaseSync(file);
+	t.after(() => restarted.close());
+	fixture.response = () => new Response(null, { status: 204 });
+	await assert.rejects(report(restarted, c, async () => 'Bearer synthetic', now + day), { reason: 'uncertain' });
+	assert.equal(calls.length, 1);
+	const attempt = restarted.prepare('SELECT * FROM privacy_attempts').get();
+	assert.equal(attempt.tag, tag(c, 'synthetic'));
+	assert.equal(restarted.prepare('SELECT COUNT(*) AS n FROM privacy').get().n, 0);
+	const rejected = { result: 'rejected', retryUntil: now + 2 * day };
+	await assert.rejects(reconcileAttempt(restarted, c, { ...attempt, started: attempt.started - 1 }, rejected), { reason: 'uncertain' });
+	await assert.rejects(reconcileAttempt(restarted, { ...c, id: 'foreign' }, attempt, rejected), { reason: 'invalid' });
+	await reconcileAttempt(restarted, c, attempt, rejected);
+	assert.equal(await report(restarted, c, async () => 'Bearer synthetic', now + day), 'throttled');
+	assert.equal(calls.length, 1);
+	await report(restarted, c, async () => 'Bearer synthetic', now + 2 * day);
+	assert.equal(calls.length, 2);
+	await assert.rejects(reconcileAttempt(restarted, c, attempt, rejected), { reason: 'uncertain' });
+});
+
+for (const result of ['unchanged', 'updated', 'closed']) test('offline reconciliation of verified ' + result + ' after interruption', async t => {
+	const { db, calls, add, run, handles } = fixture(t);
+	const original = await add('one');
+	const unrelated = await add('two');
+	fixture.response = () => calls.length === 1 ? new Response('{') : new Response(null, { status: 204 });
+	await assert.rejects(run(), { reason: 'invalid' });
+	assert.equal(calls.length, 2);
+	await assert.rejects(run(), { reason: 'uncertain' });
+	assert.equal(calls.length, 2);
+	const attempt = db.prepare('SELECT * FROM privacy_attempts').get();
+	const accepted = { result, acceptedAt: attempt.started, cycleDays: 4 };
+	for (const bad of [{ result: 'other' }, { acceptedAt: now - 1 }, { cycleDays: 0 }, { cycleDays: null }])
+		await assert.rejects(reconcileAttempt(db, c, attempt, { ...accepted, ...bad }), { reason: 'invalid' });
+	assert.deepEqual(handles().sort(), [original, unrelated].sort());
+	await reconcileAttempt(db, c, attempt, accepted);
+	assert.deepEqual(handles().sort(), result === 'unchanged' ? [original, unrelated].sort() : [unrelated]);
+	const schedule = db.prepare('SELECT * FROM privacy WHERE tag = ?').get(attempt.tag);
+	assert.equal(schedule.due, attempt.started + 4 * day);
+	assert.equal(schedule.lastSuccess, attempt.started);
+	await run(now + day);
+	assert.equal(calls.length, 2);
+});
+
+test('a failed schedule write cannot partially erase a grant or release a pending attempt', async t => {
+	const { db, calls, add, run, handles } = fixture(t);
+	const original = await add('one');
+	fixture.response = () => {
+		db.exec("CREATE TRIGGER broken BEFORE INSERT ON privacy BEGIN SELECT RAISE(FAIL, 'test'); END");
+		return Response.json({ accounts: [{ accountId: 'one', status: 'closed' }] });
+	};
+	await assert.rejects(run(), { reason: 'temporary' });
+	await assert.rejects(run(), { reason: 'uncertain' });
+	assert.equal(calls.length, 1);
+	assert.deepEqual(handles(), [original]);
+	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM privacy_subjects').get().n, 1);
+});
+
+for (const status of [204, 429, 503]) test('restart respects persisted ' + status + ' timing across a new authorization', async t => {
+	const dir = mkdtempSync(join(tmpdir(), 'jiro-privacy-cycle-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, 'fixture.sqlite');
+	const { db, calls, add, run } = fixture(t, file);
+	await add('synthetic', { expiry: now + 60_000 });
+	fixture.response = () => new Response(null, { status, headers: { 'Cycle-Period': '2', 'Retry-After': '90000' } });
+	if (status === 204) await run();
+	else await assert.rejects(run(), { reason: 'throttled' });
+	const due = db.prepare('SELECT due FROM privacy').get().due;
+	assert.ok(due >= now + (status === 204 ? 2 * day : 90_000_000));
+	db.close();
+	const restarted = new DatabaseSync(file);
+	t.after(() => restarted.close());
+	const check = time => report(restarted, c, async () => 'Bearer synthetic', time);
+	assert.equal(await check(due - 1), status === 204 ? undefined : 'throttled');
+	assert.equal(restarted.prepare('SELECT COUNT(*) AS n FROM grants').get().n, 0);
+	await assert.rejects(check(due), { reason: 'no-session' });
+	assert.equal(calls.length, 1);
+	const renewed = { site, account: 'synthetic', session: crypto.randomUUID(), collected: due };
+	restarted.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(crypto.randomUUID(), due + day, await seal(JSON.stringify(renewed), c.key));
+	fixture.response = () => new Response(null, { status: 204 });
+	await check(due);
+	assert.equal(calls.length, 2);
+	assert.equal(JSON.parse(calls[1].body).accounts[0].updatedAt, new Date(now).toISOString());
+});
+
+test('expiry before the first pass retains the earliest known age for the next authorization', async t => {
+	const { db, calls, add, run, handles } = fixture(t);
+	const oldest = now - 40 * day;
+	const expired = await add('expired', { expiry: now, collected: oldest });
+	await assert.rejects(run(), { reason: 'no-session' });
+	assert.equal(calls.length, 0);
+	assert.equal(handles().includes(expired), false);
+	assert.equal(db.prepare('SELECT oldest FROM privacy_subjects').get().oldest, oldest);
+	await add('expired');
+	await run();
+	assert.equal(JSON.parse(calls[0].body).accounts[0].updatedAt, new Date(oldest).toISOString());
+});
+
+test('legacy grants cannot substitute login or expiry time for the oldest retrieval', async t => {
+	const { db, calls, add, run, handles } = fixture(t);
+	const old = await add('legacy', { expiry: now, collected: undefined });
+	await add('legacy');
+	await assert.rejects(run(), { reason: 'unknown-age' });
+	assert.equal(handles().includes(old), false);
+	assert.equal(calls.length, 0);
+	assert.equal(db.prepare('SELECT count(*) AS n FROM privacy_unresolved').get().n, 1);
+	const id = tag(c, 'legacy');
+	const verified = now - 60 * day;
+	await assert.rejects(reconcileAge(db, c, id, now + day), { reason: 'invalid' });
+	await assert.rejects(reconcileAge(db, { ...c, id: 'foreign' }, id, verified), { reason: 'invalid' });
+	await reconcileAge(db, c, id, verified);
+	assert.equal(db.prepare('SELECT count(*) AS n FROM privacy_unresolved').get().n, 0);
+	await run();
+	assert.equal(JSON.parse(calls[0].body).accounts[0].updatedAt, new Date(verified).toISOString());
+});
+
+test('local inventory never calls the provider and blocks reconciliation while a legacy grant survives', async t => {
+	const { db, calls, add, run } = fixture(t);
+	const handle = await add('legacy', { collected: undefined, session: 'old' });
+	const id = tag(c, 'legacy');
+	const { unknownAge } = await inventory(db, c, now);
+	assert.equal(unknownAge, true);
+	assert.equal(calls.length, 0);
+	assert.equal(JSON.stringify(db.prepare('SELECT * FROM privacy_unresolved').get()).includes('legacy'), false);
+	await assert.rejects(reconcileAge(db, c, id, now), { reason: 'unknown-age' });
+	(await prepareRemoval(db, c, handle, 'old'))();
+	await add('legacy', { collected: now - day });
+	await add('unrelated');
+	await assert.rejects(run(), { reason: 'unknown-age' });
+	assert.equal(calls.length, 1);
+	assert.equal(JSON.parse(calls[0].body).accounts[0].accountId, 'unrelated');
+	await reconcileAge(db, c, id, now);
+	await run();
+	assert.equal(JSON.parse(calls[1].body).accounts[0].updatedAt, new Date(now - day).toISOString());
+});
+
+test('logout before the first pass retains the acquisition and a staged logout cannot resurrect an erasure', async t => {
+	const { db, calls, handles, add, run } = fixture(t);
+	const handle = await add('one', { collected: now - day, session: 'first' });
+	await assert.rejects(prepareRemoval(db, c, handle, 'wrong'), { reason: 'invalid' });
+	const remove = await prepareRemoval(db, c, handle, 'first');
+	assert.deepEqual(handles(), [handle]);
+	remove();
+	assert.deepEqual(handles(), []);
+	assert.equal(db.prepare('SELECT oldest FROM privacy_subjects').get().oldest, now - day);
+	assert.equal(calls.length, 0);
+	const fresh = await add('one', { session: 'second' });
+	const late = await prepareRemoval(db, c, fresh, 'second');
+	fixture.response = () => Response.json({ accounts: [{ accountId: 'one', status: 'updated' }] });
+	await run();
+	late();
+	assert.equal(JSON.parse(calls[0].body).accounts[0].updatedAt, new Date(now - day).toISOString());
+	assert.equal(db.prepare('SELECT count(*) AS n FROM privacy_subjects').get().n, 0);
+});
+
+test('oldest copy per account, no pending-only, unknown or foreign reports, durable cycle', async t => {
 	const { add, calls, run, handles, db } = fixture(t);
 	await add('one');
 	await add('one', { collected: now - day });
 	await add('unknown');
 	await add('other', { site: 'https://other.atlassian.net' });
 	await add('pending', { pending: true });
-	const expired = await add('expired', { expiry: now });
+	const expired = await add('expired-pending', { expiry: now, pending: true });
 	fixture.response = () => new Response(null, { status: 204, headers: { 'Cycle-Period': '3' } });
 	await run();
 	assert.equal(handles().includes(expired), false);
@@ -85,7 +253,7 @@ test('rate limit survives another pass and blocks subsequent accounts', async t 
 });
 
 test('permission failures, redirects, network errors and unrelated actions do not erase or mark success', async t => {
-	const { add, run, calls, handles } = fixture(t);
+	const { add, run, calls, handles, db } = fixture(t);
 	const handle = await add('one');
 	for (const response of [
 		() => new Response(null, { status: 403 }),
@@ -96,6 +264,9 @@ test('permission failures, redirects, network errors and unrelated actions do no
 		fixture.response = response;
 		await assert.rejects(run(), /incomplete/);
 		assert.deepEqual(handles(), [handle]);
+		assert.equal(db.prepare('SELECT count(*) AS n FROM privacy').get().n, 0);
+		const attempt = db.prepare('SELECT * FROM privacy_attempts').get();
+		if (attempt) await reconcileAttempt(db, c, attempt, { result: 'rejected', retryUntil: null });
 	}
 	assert.equal(calls.length, 4);
 });
@@ -174,13 +345,15 @@ for (const status of ['closed', 'updated']) test('valid ' + status + ' erases be
 });
 
 test('ambiguous responses do not erase any grant, including on an invalid cycle', async t => {
-	const { add, run, handles } = fixture(t);
+	const { add, run, handles, db } = fixture(t);
 	const handle = await add('one');
 	const closed = { accountId: 'one', status: 'closed' };
 	for (const accounts of [null, [], [closed, closed], [{ ...closed, accountId: 'two' }], [{ ...closed, status: 'other' }]]) {
 		fixture.response = () => Response.json({ accounts }, { headers: { 'Cycle-Period': 'bad' } });
 		await assert.rejects(run(), { reason: 'invalid' });
 		assert.deepEqual(handles(), [handle]);
+		await assert.rejects(run(), { reason: 'uncertain' });
+		await reconcileAttempt(db, c, db.prepare('SELECT * FROM privacy_attempts').get(), { result: 'rejected', retryUntil: null });
 	}
 });
 
@@ -208,21 +381,6 @@ test('legacy schedule migrates without resetting a future cycle', async t => {
 	await run(now + 8 * day);
 	assert.equal(calls.length, 2);
 	assert.ok(db.prepare('SELECT lastSuccess FROM privacy').get().lastSuccess > now);
-});
-
-test('operational events contain only bounded states, remind hourly and recover once', () => {
-	const events = [];
-	let time = now;
-	const health = privacyMonitor(event => events.push(event), () => time);
-	health('ok');
-	health('no-session');
-	health('no-session');
-	time += 3_600_000;
-	health('no-session');
-	health('ok');
-	health('ok');
-	const down = { source: 'jiro.privacy', state: 'unavailable', reason: 'no-session' };
-	assert.deepEqual(events, [down, down, { source: 'jiro.privacy', state: 'recovered', reason: 'ok' }]);
 });
 
 test('missing authorization and provider backoff cannot hide an overdue review', async t => {
@@ -265,5 +423,33 @@ test('an old placeholder in the register never reaches a designated reporter', a
 	db.prepare('UPDATE privacy_subjects SET tag = ?, data = ?').run(tag(c, 'unknown'),
 		await seal(JSON.stringify({ account: 'unknown' }), c.key));
 	await assert.rejects(report(db, { ...c, reporter: 'owner' }, async () => 'Bearer synthetic'), { reason: 'invalid' });
+	assert.equal(calls.length, 0);
+});
+
+test('ambiguous gateway and timeout replies hold the exact attempt even after a later pass', async t => {
+	const { db, calls, add, run, handles } = fixture(t);
+	const original = await add('fixture');
+	for (const status of [202, 408, 500, 502, 504]) {
+		const count = calls.length;
+		fixture.response = () => new Response(null, { status });
+		await assert.rejects(run(), { reason: 'uncertain' });
+		await assert.rejects(run(now + day), { reason: 'uncertain' });
+		assert.equal(calls.length, count + 1);
+		assert.deepEqual(handles(), [original]);
+		assert.equal(db.prepare('SELECT count(*) AS n FROM privacy').get().n, 0);
+		await reconcileAttempt(db, c, db.prepare('SELECT * FROM privacy_attempts').get(), { result: 'rejected', retryUntil: null });
+	}
+});
+
+test('ordinary OAuth expiry removes stale grants and pending flows without any inventory', async t => {
+	const { db, add, handles, calls } = fixture(t);
+	await add('expired', { expiry: now });
+	await add('abandoned', { pending: true, expiry: now - 1 });
+	const valid = await add('active', { expiry: now + 1 });
+	expireUntracked(db, now);
+	assert.deepEqual(handles(), [valid]);
+	expireUntracked(db, now + 1);
+	assert.deepEqual(handles(), []);
+	assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'privacy%'").get().n, 0);
 	assert.equal(calls.length, 0);
 });

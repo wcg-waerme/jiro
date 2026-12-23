@@ -1,4 +1,6 @@
 import { env } from 'node:process';
 
-// An installation can reduce retained data before it has permission to send reports.
-export const minimizeData = () => env.JIRO_PRIVACY_REPORTING === '1' || env.JIRO_PRIVACY_MINIMIZE === '1';
+// Register subjects locally only after explicit approval. Outbound reporting
+// requires its own opt-in and always includes the two local safeguards.
+export const inventoryEnabled = () => env.JIRO_PRIVACY_REPORTING === '1' || env.JIRO_PRIVACY_INVENTORY === '1';
+export const minimizeData = () => inventoryEnabled() || env.JIRO_PRIVACY_MINIMIZE === '1';

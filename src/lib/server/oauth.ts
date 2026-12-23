@@ -1,5 +1,6 @@
-import { minimizeData } from '#lib/server/minimization.ts';
-import { knownAccount, prepareSubject, privacyGeneration, report } from './privacy.ts';
+import { inventoryEnabled, minimizeData } from '#lib/server/minimization.ts';
+import { bindInventory, requireInventory, ensureSchedule, expireUntracked, inventory, knownAccount, prepareRemoval, prepareSubject, privacyGeneration, report, ReportingError, tag } from './privacy.ts';
+import { ensureSettings, touchSettings } from './preference-review.ts';
 import { env, getBuiltinModule } from 'node:process';
 import { join, isAbsolute } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -28,13 +29,25 @@ export function config() {
 type Config = NonNullable<ReturnType<typeof config>>;
 
 let database: DatabaseSync | undefined;
-function grants(c: Config) {
+function grants(c: Pick<Config, 'dir'>) {
 	if (database) return database;
 	// Lazy so the token-only path needs neither SQLite nor a writable filesystem.
 	const db = new (getBuiltinModule('node:sqlite')!.DatabaseSync)(join(c.dir, 'grants.sqlite'));
 	db.exec('CREATE TABLE IF NOT EXISTS grants (handle TEXT PRIMARY KEY, expires INTEGER NOT NULL, data TEXT NOT NULL) STRICT');
+	db.exec('CREATE INDEX IF NOT EXISTS grant_expiry ON grants(expires)');
 	database = db;
 	return db;
+}
+
+export function expireSessions() {
+	const target = installation();
+	if (target && !inventoryEnabled()) expireUntracked(grants(target));
+}
+
+export function reportingStore() {
+	const target = installation();
+	if (!target || env.JIRO_PRIVACY_REPORTING !== '1') throw new ReportingError('invalid');
+	return grants(target);
 }
 
 type Tokens = { access: string; refresh: string; expires: number };
@@ -42,6 +55,7 @@ type Grant = Tokens & { collected?: number; cloud: string; site: string; account
 const gateway = (cloud: string) => 'https://api.atlassian.com/ex/jira/' + cloud;
 const auth = 'https://auth.atlassian.com';
 const flowTTL = 600_000;
+const sessionTTL = 30 * 86_400_000;
 
 export async function begin(c: Config, current?: Session, account?: string, reconnect = false) {
 	const state = crypto.randomUUID();
@@ -94,7 +108,6 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 	const grant: Grant = { ...tokens, collected, site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
 	const pending = crypto.randomUUID();
 	const db = grants(c);
-	db.prepare('DELETE FROM grants WHERE expires <= ?').run(Date.now());
 	const data = await seal(JSON.stringify({ grant, user, previous: flow.previous, account: flow.account }), c.key);
 	if (generation !== privacyGeneration()) return null;
 	db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(pending, Date.now() + flowTTL, data);
@@ -105,28 +118,30 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 export async function finish(c: Config, pending: string, current?: Session, account?: string) {
 	const db = grants(c);
 	const generation = privacyGeneration();
-	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data, expires').get(pending, Date.now());
+	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data').get(pending, Date.now());
 	if (!row) return null;
 	const { grant, user, previous, account: expected } = JSON.parse(await unseal(String(row.data), c.key) || '{}');
 	if (!grant || grant.site !== c.site || previous !== binding(current) || expected !== account ||
 		(expected && (!current || current.oauth || expected !== grant.account))) return null;
 	if (!knownAccount(grant.account) || user?.id !== grant.account) return null;
-	// A callback from an earlier build can still be pending during an upgrade.
-	grant.collected ??= Number(row.expires) - flowTTL;
+	// A pending callback from before collection tracking must restart the flow.
+	if (!Number.isSafeInteger(grant.collected) || grant.collected <= 0 || grant.collected > Date.now()) return null;
 	const token = crypto.randomUUID();
-	const session: Session = { site: c.site, kind: 'cloud', oauth: true, sessionId: grant.session, token };
+	const until = Date.now() + sessionTTL;
+	const session: Session = { site: c.site, kind: 'cloud', oauth: true, sessionId: grant.session, token, until };
 	const data = await seal(JSON.stringify(grant), c.key);
-	const reporting = env.JIRO_PRIVACY_REPORTING === '1';
-	const remember = reporting
+	const remember = inventoryEnabled()
 		? await prepareSubject(db, c, grant.account, grant.collected) : undefined;
+	if (remember) ensureSettings(db);
 	// Prepare the replacement cookie before committing the one-way switch. A failed
 	// grant or marker write leaves the old session usable and sends no new cookie.
 	function commit() {
 		if (generation !== privacyGeneration()) return false;
 		db.exec('BEGIN IMMEDIATE');
 		try {
-			db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, Date.now() + 30 * 86_400_000, data);
+			db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(token, until, data);
 			remember?.();
+			if (remember) touchSettings(db, tag(c, grant.account));
 			if (expected) upgrade(c.dir, c.site, expected);
 			db.exec('COMMIT');
 			return true;
@@ -138,9 +153,16 @@ export async function finish(c: Config, pending: string, current?: Session, acco
 	return { session, user: minimizeData() ? { id: grant.account, name: '' } : user, commit };
 }
 
-export function forget(s: Session) {
-	const c = config();
-	if (s.oauth && c && c.site === s.site) grants(c).prepare('DELETE FROM grants WHERE handle = ?').run(s.token);
+export async function prepareForget(s: Session) {
+	const target = installation();
+	if (!s.oauth || !target || target.site !== s.site) return () => {};
+	const db = grants(target);
+	if (inventoryEnabled()) {
+		const c = config();
+		if (!c) throw new ReportingError('invalid');
+		return prepareRemoval(db, c, s.token, s.sessionId);
+	}
+	return () => db.prepare('DELETE FROM grants WHERE handle = ?').run(s.token);
 }
 
 async function resolve(s: Session, c: Config): Promise<Grant | null> {
@@ -152,33 +174,53 @@ async function resolve(s: Session, c: Config): Promise<Grant | null> {
 	if (grant.expires > Date.now() + 60_000) return grant;
 	const tokens = await exchange(c, { grant_type: 'refresh_token', refresh_token: grant.refresh });
 	if (!tokens) {
-		forget(s);
+		(await prepareForget(s))();
 		return null;
 	}
 	const renewed = { ...grant, ...tokens };
 	const sealed = await seal(JSON.stringify(renewed), c.key);
-	// A logout during renewal must never resurrect the session.
-	const result = db.prepare('UPDATE grants SET data = ? WHERE handle = ? AND data = ?').run(sealed, s.token, row.data);
+	// A refresh crossing logout or the original 30-day deadline never revives or extends the session.
+	const result = db.prepare('UPDATE grants SET data = ? WHERE handle = ? AND data = ? AND expires > ?')
+		.run(sealed, s.token, row.data, Date.now());
 	return result.changes ? renewed : null;
 }
 
 // One process owns the volume. Concurrent reads share a single rotating refresh token exchange.
 const pending = new Map<string, Promise<Grant | null>>();
-export async function credentials(s: Session) {
+export async function credentials(s: Session, interactive = true) {
 	const c = config();
 	if (!s.oauth || !s.sessionId || !c || s.site !== c.site) return null;
 	const current = pending.get(s.token) ?? resolve(s, c).finally(() => pending.delete(s.token));
 	pending.set(s.token, current);
 	const grant = await current;
 	if (!grant || grant.session !== s.sessionId) return null;
+	// Recheck after the last await. A concurrent logout or erasure must win over activity.
+	const db = grants(c);
+	if (!db.prepare('SELECT 1 FROM grants WHERE handle = ? AND expires > ?').get(s.token, Date.now())) return null;
+	if (interactive && inventoryEnabled()) touchSettings(db, tag(c, grant.account));
 	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account };
+}
+
+// An inventory-only pass has no network dependency or outbound alert target.
+export async function runPrivacyInventory(onReview: (due: boolean) => void) {
+	const c = config();
+	if (!c || !inventoryEnabled()) throw new ReportingError('invalid');
+	const db = grants(c);
+	ensureSchedule(db);
+	const { review, unknownAge } = await inventory(db, c, Date.now());
+	onReview(review);
+	if (unknownAge) throw new ReportingError('unknown-age');
+	bindInventory(db, c);
+	return undefined;
 }
 
 export async function runPrivacyReport(onReview: (due: boolean) => void) {
 	const c = config();
-	if (!c) throw new Error('Reporting requires a configured OAuth installation');
-	return report(grants(c), { ...c, reporter: env.JIRO_PRIVACY_REPORTER_ACCOUNT, onReview }, async (token, sessionId) => {
-		const auth = await credentials({ token, sessionId, site: c.site, kind: 'cloud', oauth: true });
+	if (!c || env.JIRO_PRIVACY_REPORTING !== '1') throw new ReportingError('invalid');
+	const db = grants(c);
+	requireInventory(db, c);
+	return report(db, { ...c, reporter: env.JIRO_PRIVACY_REPORTER_ACCOUNT, onReview }, async (token, sessionId) => {
+		const auth = await credentials({ token, sessionId, site: c.site, kind: 'cloud', oauth: true }, false);
 		return auth?.authorization;
 	});
 }

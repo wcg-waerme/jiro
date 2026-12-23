@@ -2,11 +2,11 @@ import type { Cookies } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_SECRET } from '$app/env/private';
 import { listed, reach } from './guard.ts';
 import { seal, unseal } from './seal.ts';
-import { forget, installation } from './oauth.ts';
+import { prepareForget, installation } from './oauth.ts';
 import { binding, requiresOAuth } from './upgrades.ts';
 
 /** Where Jira is and how to sign in to it: Cloud takes an email and an API token, Server/DC a personal access token. */
-export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string; oauth?: true; account?: string };
+export type Session = { site: string; kind: 'cloud' | 'server'; email?: string; token: string; sessionId?: string; oauth?: true; until?: number; account?: string };
 
 // httpOnly, same site, and sealed with JIRO_SECRET when it is set (seal.ts). A cookie holds 4 KB: about eight sites.
 const COOKIE = 'jiro';
@@ -28,7 +28,8 @@ export async function all(cookies: Cookies): Promise<Session[]> {
 		const s = JSON.parse(await unseal(raw, JIRO_SECRET) || '[]');
 		const sealed = raw.startsWith('v1.');
 		// Old plaintext cookies are never a source of verified identity, even after a later cookie rewrite.
-		return (Array.isArray(s) ? s : [s]).filter((x) => reachable(x?.site) && (!x.oauth || sealed))
+		return (Array.isArray(s) ? s : [s]).filter((x) => reachable(x?.site) && (!x.oauth ||
+			(sealed && (x.until === undefined || x.until > Date.now()))))
 			.map((x) => sealed ? x : { ...x, account: undefined });
 	} catch {
 		return [];
@@ -62,10 +63,14 @@ export async function prepare(cookies: Cookies, site: string, next?: Session) {
 	const list = next ? [...keep, next] : keep;
 	const value = list.length ? await seal(JSON.stringify(list), JIRO_SECRET) : '';
 	if (encodeURIComponent(value).length > 4000) throw new Error('Too many sites');
+	const removals = await Promise.all(old.filter(x => !keep.includes(x) && x.oauth).map(prepareForget));
 	return () => {
-		if (value) cookies.set(COOKIE, value, { path: '/', httpOnly: true, sameSite: 'strict', maxAge: 60 * 60 * 24 * 365 });
+		// Keep unrelated token sites signed in. Each OAuth handle still has its own absolute deadline.
+		const maxAge = list.length === 1 && list[0].oauth && list[0].until
+			? Math.max(0, Math.floor((list[0].until - Date.now()) / 1000)) : 60 * 60 * 24 * 365;
+		if (value) cookies.set(COOKIE, value, { path: '/', httpOnly: true, sameSite: 'strict', maxAge });
 		else cookies.delete(COOKIE, { path: '/' });
-		for (const x of old) if (!keep.includes(x) && x.oauth) forget(x);
+		for (const remove of removals) remove();
 	};
 }
 
