@@ -15,8 +15,13 @@
 	const count = $derived(slots.length + pending.length);
 	const ticket = (slot: string) => slot.split(':')[0];
 	function preview(item: Pending) {
-		if (item.submission && item.body && typeof item.body === 'object' && 'body' in item.body)
-			return JSON.stringify(item.body.body, null, 2);
+		if (item.submission && item.body && typeof item.body === 'object' && 'properties' in item.body) {
+			const { properties, ...comment } = item.body;
+			if (Array.isArray(properties)) {
+				const other = properties.filter(p => p?.key !== 'jiro.submission');
+				return JSON.stringify(other.length ? { ...comment, properties: other } : comment, null, 2);
+			}
+		}
 		return JSON.stringify(item.body, null, 2);
 	}
 
@@ -32,11 +37,19 @@
 		untrack(refresh);
 		const timer = setInterval(refresh, 60_000);
 		const hide = () => { visible = false; };
+		let pendingRefresh: number | undefined;
+		const edited = () => {
+			window.clearTimeout(pendingRefresh);
+			pendingRefresh = window.setTimeout(refresh, 300);
+		};
+		window.addEventListener('jiro-draft-change', edited);
 		window.addEventListener('storage', refresh);
 		window.addEventListener('offline', hide);
 		document.addEventListener('visibilitychange', hide);
 		return () => {
 			clearInterval(timer);
+			window.clearTimeout(pendingRefresh);
+			window.removeEventListener('jiro-draft-change', edited);
 			window.removeEventListener('storage', refresh);
 			window.removeEventListener('offline', hide);
 			document.removeEventListener('visibilitychange', hide);
@@ -71,7 +84,7 @@
 	{#if visible && trigger && $me?.oauth}
 		<Popover anchor={trigger.getBoundingClientRect()} owner={trigger} label="Unsent work" class="w-80" onclose={() => (visible = false)}>
 			<div class="grid gap-3 p-3 text-small">
-				<p>Review work at least 30 days old, undated items and queued changes with people. Check names and audience before retrying. Nothing is deleted automatically.</p>
+				<p>Review older or undated work, references to people and changes from a previous sign-in. Check names and audience before retrying. Nothing is deleted automatically.</p>
 				{#each slots as slot}
 					<div class="flex justify-between gap-2">
 						<button class="text-accent" onclick={() => { visible = false; open(ticket(slot)); }}>{ticket(slot)} · {slot.split(':')[2] && slot.includes(':jsm:') ? slot.split(':')[2] : 'draft'}</button>

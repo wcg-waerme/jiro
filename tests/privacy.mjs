@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { seal } from '../src/lib/server/seal.ts';
-import { prepareSubject, privacyGeneration, report } from '../src/lib/server/privacy.ts';
+import { prepareSubject, privacyGeneration, report, tag } from '../src/lib/server/privacy.ts';
 import { privacyMonitor } from '../src/lib/server/report-health.ts';
 
 const site = 'https://demo.atlassian.net';
@@ -244,4 +244,26 @@ test('missing authorization and provider backoff cannot hide an overdue review',
 		{ source: 'jiro.privacy.review', state: 'unavailable', reason: 'review' },
 		{ source: 'jiro.privacy.review', state: 'recovered', reason: 'ok' }
 	]);
+});
+
+test('reject placeholder subjects and invalid ages before persistence or reporting', async t => {
+	const { db, add, calls, run } = fixture(t);
+	for (const id of ['unknown', '', ' ', 1])
+		await assert.rejects(prepareSubject(db, c, id, now), { reason: 'invalid' });
+	for (const date of [0, -1, now + day, 1.5])
+		await assert.rejects(prepareSubject(db, c, 'one', date), { reason: 'invalid' });
+	await add('one', { collected: now + day });
+	await assert.rejects(run(), { reason: 'invalid' });
+	assert.equal(db.prepare('SELECT count(*) AS n FROM privacy_subjects').get().n, 0);
+	assert.equal(calls.length, 0);
+});
+
+test('an old placeholder in the register never reaches a designated reporter', async t => {
+	const { db, add, calls } = fixture(t);
+	(await prepareSubject(db, c, 'one', now))();
+	await add('owner');
+	db.prepare('UPDATE privacy_subjects SET tag = ?, data = ?').run(tag(c, 'unknown'),
+		await seal(JSON.stringify({ account: 'unknown' }), c.key));
+	await assert.rejects(report(db, { ...c, reporter: 'owner' }, async () => 'Bearer synthetic'), { reason: 'invalid' });
+	assert.equal(calls.length, 0);
 });

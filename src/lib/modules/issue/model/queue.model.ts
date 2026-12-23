@@ -17,7 +17,7 @@ const COMMENT = /^api\/[23]\/issue\/[^/]+\/comment(?:\/[^/]+)?$/;
 type Submission = { id: string; author: string; known: string[]; attempted: boolean };
 
 /** A write awaiting confirmation, including a comment still in flight. */
-export type Pending = { savedAt?: number; reviewedAt?: number; key: string; method: string; path: string; body: unknown; label: string; submission?: Submission };
+export type Pending = { savedAt?: number; reviewedAt?: number; reviewRequired?: boolean; key: string; method: string; path: string; body: unknown; label: string; submission?: Submission };
 export const queue = atom<Pending[]>([]);
 /** Something to tell the user that no caller is left to tell: a queued write Jira refused later. The page shows it. */
 export const notice = atom('');
@@ -202,7 +202,7 @@ export async function approvePending(index: number, expected: Pending) {
 	const approved = await serialized(async () => {
 		const items = queue.get();
 		if (!sameSession(session) || JSON.stringify(items[index]) !== JSON.stringify(expected)) return false;
-		const next = items.map((entry, i) => i === index ? { ...entry, reviewedAt: Date.now() } : entry);
+		const next = items.map((entry, i) => i === index ? { ...entry, reviewRequired: false, reviewedAt: Date.now() } : entry);
 		await db.writeQueue(next);
 		if (!sameSession(session)) return false;
 		queue.set(next);

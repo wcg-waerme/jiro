@@ -56,6 +56,7 @@ let policy: CachePolicy = 'allow';
 export const barrier = 'jiro.cache.barrier';
 let observed: string | null = null;
 let oauth = false;
+let loginOwner: { site: string; sessionId?: string } | undefined;
 export const currentBarrier = () => !oauth || observed === localStorage.getItem(barrier);
 export const canCache = () => policy === 'allow' && currentBarrier();
 export function suspend() { policy = 'unknown'; }
@@ -71,6 +72,7 @@ export async function use(account: Account) {
 	const target = scope(account);
 	site = target;
 	oauth = !!account.oauth;
+	loginOwner = oauth ? { site: account.site, sessionId: account.sessionId } : undefined;
 	policy = oauth ? 'unknown' : 'allow';
 	const sql = await database();
 	if (!sql) return;
@@ -163,7 +165,18 @@ export async function everySite<T>(key: string): Promise<T[]> {
 // The caller holds the cross-tab queue lock. A failed read must never be treated as an empty queue.
 export async function writeQueue(entries: unknown[]) {
 	const sql = await database();
-	if (sql) await sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, 'queue', ${JSON.stringify(entries)})`;
+	const owner = loginOwner;
+	if (!owner) {
+		if (sql) await sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, 'queue', ${JSON.stringify(entries)})`;
+		return;
+	}
+	// A late write from a retired tab must never replace the new login's review holds.
+	if (!sql || !owner.sessionId) throw new Error('Cannot verify the local queue.');
+	const written = await sql.select`INSERT OR REPLACE INTO kv
+		SELECT ${site}, 'queue', ${JSON.stringify(entries)} FROM kv
+		WHERE site = ${owner.site} AND key = 'me' AND json_extract(value, '$.oauth') = 1
+		AND json_extract(value, '$.sessionId') = ${owner.sessionId} RETURNING site`;
+	if (!written.length) throw new Error('The local session changed. Reopen Jiro.');
 }
 
 export async function readQueue<T>(account?: Account): Promise<T[] | undefined> {
@@ -218,10 +231,15 @@ export async function login(next: Account, previous?: Account) {
 				await tx.exec`UPDATE OR REPLACE kv SET site = ${target} WHERE site = ${old}
 					AND key IN ('favorites', 'inboxSince', 'seen', 'search', 'views')`;
 			}
-			const pending = await tx.select<{ value: string }>`SELECT value FROM kv
+			const pending = await tx.select<{ site: string; value: string }>`SELECT site, value FROM kv
 				WHERE site IN (${old}, ${target}) AND key = 'queue' ORDER BY site = ${old}`;
 			if (pending.length) {
-				const queue = pending.flatMap(({ value }) => JSON.parse(value));
+				// Preserve unsent work, but a new OAuth grant must not inherit a prior retry decision.
+				const queue = pending.flatMap(({ site, value }) => {
+					const items: Record<string, unknown>[] = JSON.parse(value);
+					if (site !== target) return items;
+					return items.map(({ reviewedAt, ...entry }) => ({ ...entry, reviewRequired: true }));
+				});
 				await tx.exec`INSERT OR REPLACE INTO kv VALUES (${target}, 'queue', ${JSON.stringify(queue)})`;
 			}
 			await tx.exec`DELETE FROM kv WHERE site = ${old}`;

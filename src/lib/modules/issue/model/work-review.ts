@@ -35,7 +35,17 @@ export function trackDraft(key: string, created: boolean, cleared: boolean) {
 
 export function draftsDue(site: string, account: string, now = Date.now()) {
 	const prefix = draftPrefix(site, account);
-	return Object.keys(localStorage).filter(key => key.startsWith(prefix) && needsReview(ageOf(key), now))
+	return Object.keys(localStorage).filter(key => {
+		if (!key.startsWith(prefix)) return false;
+		const age = ageOf(key);
+		if (needsReview(age, now)) return true;
+		if (age.reviewedAt) return false;
+		try {
+			const draft = JSON.parse(localStorage.getItem(key) ?? 'null');
+			if (typeof draft === 'string') return false;
+			return draft?.type !== 'doc' || referencesPeople(draft);
+		} catch { return true; }
+	})
 		.map(key => key.slice(prefix.length));
 }
 
@@ -54,13 +64,13 @@ export function referencesPeople(body: unknown): boolean {
 		if (!part || typeof part !== 'object') continue;
 		if ('type' in part && part.type === 'mention') return true;
 		for (const [key, value] of Object.entries(part)) {
-			if (value && /^(accountId|assignee|reporter|reviewers?|watchers?|requestParticipants)$/i.test(key)) return true;
+			if (value && /^(accountIds?|assignee|reporter|reviewers?|watchers?|requestParticipants?|approvers?|raiseOnBehalfOf)$/i.test(key)) return true;
 			if (value && typeof value === 'object') work.push(value);
 		}
 	}
 	return false;
 }
 
-export function replayNeedsReview(item: Age & { body: unknown }, now = Date.now()) {
-	return needsReview(item, now) || (!item.reviewedAt && referencesPeople(item.body));
+export function replayNeedsReview(item: Age & { body: unknown; reviewRequired?: boolean }, now = Date.now()) {
+	return !!item.reviewRequired || needsReview(item, now) || (!item.reviewedAt && referencesPeople(item.body));
 }

@@ -1,4 +1,4 @@
-import { prepareSubject, privacyGeneration, report } from './privacy.ts';
+import { knownAccount, prepareSubject, privacyGeneration, report } from './privacy.ts';
 import { env, getBuiltinModule } from 'node:process';
 import { join, isAbsolute } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -82,13 +82,15 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 	const sites = await get('https://api.atlassian.com/oauth/token/accessible-resources', tokens.access);
 	const cloud = sites.find((item: { url: string; scopes: string[] }) => item.url === c.site && item.scopes?.includes('read:jira-work'))?.id;
 	if (!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(cloud)) return null;
+	const collected = Date.now();
 	const me = await get(gateway(cloud) + '/rest/api/3/myself', tokens.access);
-	if (!me.accountId || !me.displayName || me.active === false || (flow.account && me.accountId !== flow.account)) return null;
+	if (!knownAccount(me.accountId) || !me.displayName || me.active === false || (flow.account && me.accountId !== flow.account)) return null;
 	// A revoked legacy token no longer proves its owner's identity. Only reconnect an
 	// independently verified OAuth account whose switch was already recorded elsewhere.
 	if (flow.reconnect && !requiresOAuth(c.dir, c.site, me.accountId)) return null;
-	const user = { id: me.accountId, name: me.displayName, avatar: me.avatarUrls?.['48x48'] };
-	const grant: Grant = { ...tokens, collected: Date.now(), site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
+	const user = env.JIRO_PRIVACY_REPORTING === '1' ? { id: me.accountId, name: '' }
+		: { id: me.accountId, name: me.displayName, avatar: me.avatarUrls?.['48x48'] };
+	const grant: Grant = { ...tokens, collected, site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
 	const pending = crypto.randomUUID();
 	const db = grants(c);
 	db.prepare('DELETE FROM grants WHERE expires <= ?').run(Date.now());
@@ -102,16 +104,20 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 export async function finish(c: Config, pending: string, current?: Session, account?: string) {
 	const db = grants(c);
 	const generation = privacyGeneration();
-	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data').get(pending, Date.now());
+	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data, expires').get(pending, Date.now());
 	if (!row) return null;
 	const { grant, user, previous, account: expected } = JSON.parse(await unseal(String(row.data), c.key) || '{}');
 	if (!grant || grant.site !== c.site || previous !== binding(current) || expected !== account ||
 		(expected && (!current || current.oauth || expected !== grant.account))) return null;
+	if (!knownAccount(grant.account) || user?.id !== grant.account) return null;
+	// A callback from an earlier build can still be pending during an upgrade.
+	grant.collected ??= Number(row.expires) - flowTTL;
 	const token = crypto.randomUUID();
 	const session: Session = { site: c.site, kind: 'cloud', oauth: true, sessionId: grant.session, token };
 	const data = await seal(JSON.stringify(grant), c.key);
-	const remember = env.JIRO_PRIVACY_REPORTING === '1'
-		? await prepareSubject(db, c, grant.account, grant.collected ?? Date.now()) : undefined;
+	const reporting = env.JIRO_PRIVACY_REPORTING === '1';
+	const remember = reporting
+		? await prepareSubject(db, c, grant.account, grant.collected) : undefined;
 	// Prepare the replacement cookie before committing the one-way switch. A failed
 	// grant or marker write leaves the old session usable and sends no new cookie.
 	function commit() {
@@ -128,7 +134,7 @@ export async function finish(c: Config, pending: string, current?: Session, acco
 			throw error;
 		}
 	}
-	return { session, user, commit };
+	return { session, user: reporting ? { id: grant.account, name: '' } : user, commit };
 }
 
 export function forget(s: Session) {

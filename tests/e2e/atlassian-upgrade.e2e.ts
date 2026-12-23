@@ -389,3 +389,64 @@ test('a queued mention holds subsequent work on that issue only', async ({ page 
 	await button(page, 'Approve retry for DEMO-2').click();
 	await expect.poll(sent).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-2']);
 });
+
+test('recent structured mentions prompt local review again only on a real edit', async ({ page }) => {
+	const { jira } = await cachedOAuth(page);
+	const write = (label: string) => page.evaluate(async ({ label, site }) => {
+		const { draftsFor } = await import('/src/lib/modules/issue/model/' + 'drafts.model.ts');
+		const drafts = draftsFor(site, 'me');
+		const item = { type: 'doc', content: [{ type: 'paragraph',
+			content: [{ type: 'mention', attrs: { id: 'member', label } }] }] };
+		drafts.setKey('DEMO-1:jsm:internal', item);
+		drafts.setKey('DEMO-2', 'free text only');
+		draftsFor(site, 'another').setKey('DEMO-3', item);
+	}, { label, site });
+	await write('First');
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (1)');
+	await review.click();
+	await expect(page.getByRole('dialog', { name: 'Unsent work' })).toContainText('DEMO-1 · internal');
+	await button(page, 'Remind in 30 days').click();
+	await expect(review).toHaveCount(0);
+	await write('First');
+	await page.reload();
+	await expect(row(page)).toBeVisible();
+	await expect(review).toHaveCount(0);
+	await write('Edited');
+	await expect(review).toHaveText('Review (1)');
+	expect(jira.writes.filter(w => w.path.endsWith('/comment'))).toHaveLength(0);
+});
+
+test('a new OAuth login holds previous approvals and an old tab cannot overwrite them', async ({ page }) => {
+	const { jira } = await cachedOAuth(page);
+	const queued = await page.evaluate(async path => {
+		const db = await import(path);
+		const [old] = await db.everySite('me');
+		const item = { key: 'DEMO-2', label: 'Comment', method: 'POST', path: 'api/3/issue/DEMO-2/comment',
+			body: { body: 'Kept across grants' }, savedAt: Date.now(), reviewedAt: Date.now() };
+		await db.writeQueue([item]);
+		await db.login({ ...old, sessionId: 'next-session' }, old);
+		let staleRejected = false;
+		try { await db.writeQueue([]); } catch { staleRejected = true; }
+		return { staleRejected, entries: await db.readQueue() };
+	}, '/src/lib/shared/db/db.ts');
+	expect(queued.staleRejected).toBe(true);
+	expect(queued.entries).toHaveLength(1);
+	expect(queued.entries[0]).not.toHaveProperty('reviewedAt');
+	expect(queued.entries[0].reviewRequired).toBe(true);
+	jira.sessionId = 'next-session';
+	await page.reload();
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (1)');
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect(row(page)).toBeVisible();
+	const sent = () => jira.writes.filter(w => w.path.endsWith('/comment'));
+	expect(sent()).toHaveLength(0);
+	await review.click();
+	const panel = page.getByRole('dialog', { name: 'Unsent work' });
+	await panel.locator('summary').click();
+	await expect(panel).toContainText('Kept across grants');
+	await button(page, 'Approve retry for DEMO-2').click();
+	await expect.poll(sent).toHaveLength(1);
+	await expect(review).toHaveCount(0);
+});

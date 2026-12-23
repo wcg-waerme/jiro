@@ -23,6 +23,14 @@ export class ReportingError extends Error {
 	}
 }
 
+export function knownAccount(account: unknown): account is string {
+	return typeof account === 'string' && !!account.trim() && account !== 'unknown';
+}
+
+function checkCollection(time: number, now: number) {
+	if (!Number.isSafeInteger(time) || time <= 0 || time > now) throw new ReportingError('invalid');
+}
+
 export function tag(c: Settings, account: string) {
 	return createHmac('sha256', c.key).update(JSON.stringify(['privacy', c.id, c.site, account])).digest('hex');
 }
@@ -53,6 +61,8 @@ export function ensureSubjects(db: DatabaseSync) {
 // A local queue can outlive a grant. Write only sealed identity metadata with the
 // login, before the first scheduled pass or a possible immediate sign-out.
 export async function prepareSubject(db: DatabaseSync, c: Settings, account: string, oldest: number) {
+	if (!knownAccount(account)) throw new ReportingError('invalid');
+	checkCollection(oldest, Date.now());
 	ensureSubjects(db);
 	const id = tag(c, account);
 	const data = await seal(JSON.stringify({ account }), c.key);
@@ -69,7 +79,8 @@ async function inventory(db: DatabaseSync, c: Settings, now: number) {
 	ensureSubjects(db);
 	for (const row of db.prepare('SELECT * FROM privacy_subjects').all()) {
 		const { account } = await decode(row.data, c);
-		if (!account || tag(c, account) !== row.tag) throw new ReportingError('invalid');
+		checkCollection(Number(row.oldest), now);
+		if (!knownAccount(account) || tag(c, account) !== row.tag) throw new ReportingError('invalid');
 		known.add(account);
 		entries.set(account, { id: row.tag, oldest: Number(row.oldest), sessions: [] });
 	}
@@ -77,9 +88,10 @@ async function inventory(db: DatabaseSync, c: Settings, now: number) {
 	const rows = db.prepare('SELECT handle, data, expires FROM grants ORDER BY expires DESC').all();
 	for (const row of rows) {
 		const { grant, pending } = await readGrant(row.data, c);
-		if (grant.site !== c.site || !grant.account || grant.account === 'unknown') continue;
+		if (grant.site !== c.site || !knownAccount(grant.account)) continue;
 		const id = tag(c, grant.account);
 		const collected = grant.collected ?? Number(row.expires) - (pending ? 600_000 : 30 * day);
+		checkCollection(collected, Math.max(now, Date.now()));
 		const entry: Entry = entries.get(grant.account) ?? { id, oldest: collected, sessions: [] };
 		entry.oldest = Math.min(entry.oldest, collected);
 		if (!pending) entry.sessions.push({ handle: String(row.handle), session: grant.session });

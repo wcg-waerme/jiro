@@ -20,3 +20,13 @@ test('only structured references add a review before automatic OAuth replay', ()
 	}
 	expect(replayNeedsReview({ body: { text: 'mention @someone' }, savedAt })).toBe(false);
 });
+
+test('a fresh login hold overrides even a recent review', () => {
+	const now = Date.now();
+	const entry = { body: { text: 'unsent' }, savedAt: now, reviewedAt: now };
+	expect(replayNeedsReview({ ...entry, reviewRequired: true }, now)).toBe(true);
+	expect(replayNeedsReview({ ...entry, reviewRequired: false }, now)).toBe(false);
+	for (const field of ['accountIds', 'requestParticipant', 'approvers', 'raiseOnBehalfOf']) {
+		expect(replayNeedsReview({ body: { fields: { [field]: ['member'] } }, savedAt: now }, now)).toBe(true);
+	}
+});

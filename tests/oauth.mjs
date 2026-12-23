@@ -65,7 +65,8 @@ globalThis.fetch = async (target, init) => {
 	const prefix = '/ex/jira/' + (who === 'second' ? other : tenant) + '/rest/';
 	assert.ok(url.pathname.startsWith(prefix));
 	const path = url.pathname.slice(prefix.length);
-	if (path === 'api/3/myself') return Response.json({ displayName: who, accountId: who });
+	if (path === 'api/3/myself') return Response.json({ displayName: who, accountId: who,
+		avatarUrls: { '48x48': 'https://example.invalid/avatar' } });
 	if (path === 'greenhopper/1.0/rapid/charts/velocity') {
 		assert.equal(init.method, 'GET');
 		assert.equal(init.redirect, 'manual');
@@ -109,14 +110,26 @@ async function login(account) {
 	assert.equal((await request(back + 'x', 'GET', undefined, headers)).headers.get('location'), '/login?oauth=error');
 	assert.equal(exchange, before);
 	const response = await request(back, 'GET', undefined, headers);
-	if (account === 'wrong') return assert.equal(response.headers.get('location'), '/login?oauth=error');
+	if (account === 'wrong' || account === 'unknown') return assert.equal(response.headers.get('location'), '/login?oauth=error');
 	assert.equal(response.headers.get('location'), '/login?oauth=finish');
 	const pending = { cookie: cookie(response, '__Host-jiro-pending') };
+	if (process.env.JIRO_PRIVACY_REPORTING === '1') {
+		const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+		try {
+			const { unseal } = await import('../src/lib/server/seal.ts');
+			const handle = pending.cookie.split('=')[1];
+			const row = db.prepare('SELECT data FROM grants WHERE handle = ?').get(handle);
+			const saved = JSON.parse(await unseal(row.data, process.env.JIRO_SECRET));
+			assert.deepEqual(saved.user, { id: account, name: '' });
+		} finally { db.close(); }
+	}
 	const done = await request('oauth/finish', 'POST', undefined, pending);
 	assert.equal((await request('oauth/finish', 'POST', undefined, pending)).status, 401);
 	const me = await done.json();
 	assert.equal(me.site, site);
 	assert.equal(me.user.id, account);
+	if (process.env.JIRO_PRIVACY_REPORTING === '1') assert.deepEqual(me.user, { id: account, name: '' });
+	else assert.equal(me.user.name, account);
 	assert.equal(me.token, undefined);
 	const jar = cookie(done, 'jiro');
 	assert.ok(jar.startsWith('jiro=v1.'));
@@ -296,6 +309,8 @@ try {
 	assert.deepEqual(unlisted.defaults, defaults);
 	// Hidden defaults remain stored. An existing named criterion needs review.
 	process.env.JIRO_PRIVACY_REPORTING = '1';
+	await login('unknown');
+	await login('minimal');
 	assert.equal((await team(guest)).status, 422);
 	for (const facet of ['m:Example', 'l:Example', 's:Example', 't:Example', 'j:Example', 'y:Example']) {
 		assert.equal((await team(owner, 'PUT', { ...layout, revision: unlisted.revision,

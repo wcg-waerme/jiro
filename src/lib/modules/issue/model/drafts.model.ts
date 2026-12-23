@@ -31,9 +31,12 @@ export function draftsFor(site?: string, accountId?: string) {
 	const write = store.setKey;
 	store.setKey = (slot, value) => {
 		const key = prefix + slot;
-		const created = typeof localStorage !== 'undefined' && localStorage.getItem(key) === null;
+		const before = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
 		write(slot, value);
-		trackDraft(key, created, value === undefined);
+		if (value === undefined || before !== JSON.stringify(value)) {
+			trackDraft(key, before === null, value === undefined);
+			if (typeof window !== 'undefined') window.dispatchEvent(new Event('jiro-draft-change'));
+		}
 	};
 	return store;
 }
