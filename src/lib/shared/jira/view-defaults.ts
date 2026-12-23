@@ -40,3 +40,17 @@ export function validDefaults(data: unknown): data is ViewDefaults {
 	return !!entries.length && JSON.stringify(data).length <= 4096 &&
 		entries.every(([key, value]) => Object.hasOwn(sharedChecks, key) && sharedChecks[key as keyof ViewDefaults](value));
 }
+
+// The API and offline preflight must agree, including for hidden sidebar entries.
+export function restrictedDefaults(defaults: ViewDefaults) {
+	return !!defaults.facets?.some(value => !/^(s:[0-9]{1,20}|c:(To Do|In Progress|Done))$/.test(value));
+}
+
+// Only restore complete quick filters for built-in views. Dropping just the people
+// or a named criterion would silently change the meaning of the saved selection.
+export function durableStatuses(facets: Record<string, string[]>, people: Record<string, string[]>) {
+	return Object.fromEntries(Object.entries(facets).filter(([id, values]) =>
+		['mine', 'reported', 'recent', 'inbox'].includes(id) && !people[id]?.length &&
+		Array.isArray(values) && values.length && validDefaults({ facets: values }) &&
+		!restrictedDefaults({ facets: values })));
+}

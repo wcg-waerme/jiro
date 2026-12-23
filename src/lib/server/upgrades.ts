@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { getBuiltinModule } from 'node:process';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { ensureUpgrades } from './recovery-catalog.ts';
 import type { Session } from './session.ts';
 
 // Keep this decision across sign-out, grant expiry and cookie key rotation. There is no
@@ -11,7 +12,7 @@ let database: DatabaseSync | undefined;
 function store(dir: string) {
 	if (database) return database;
 	const db = new (getBuiltinModule('node:sqlite')!.DatabaseSync)(join(dir, 'upgrades.sqlite'));
-	db.exec('CREATE TABLE IF NOT EXISTS upgrades (identity TEXT PRIMARY KEY) STRICT');
+	ensureUpgrades(db);
 	database = db;
 	return db;
 }

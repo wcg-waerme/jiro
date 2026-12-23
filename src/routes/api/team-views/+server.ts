@@ -1,3 +1,4 @@
+import { ensureViews } from '#lib/server/recovery-catalog.ts';
 import { minimizeData } from '#lib/server/minimization.ts';
 import { json } from '@sveltejs/kit';
 import { JIRO_READONLY } from '$app/env/private';
@@ -7,7 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { config, credentials } from '#lib/server/oauth.ts';
 import { read } from '#lib/server/session.ts';
 import { symbols, sharingScope, type FilterSharing, type TeamView } from '#lib/shared/jira/team-view.ts';
-import { validDefaults } from '#lib/shared/jira/view-defaults.ts';
+import { restrictedDefaults, validDefaults } from '#lib/shared/jira/view-defaults.ts';
 import type { RequestHandler } from './$types';
 
 // An empty symbol means this view publishes defaults without appearing in sidebars.
@@ -16,9 +17,7 @@ let database: DatabaseSync | undefined;
 function store(dir: string) {
 	if (database) return database;
 	const db = new (getBuiltinModule('node:sqlite')!.DatabaseSync)(join(dir, 'views.sqlite'));
-	db.exec('CREATE TABLE IF NOT EXISTS views (cloud TEXT, id TEXT, symbol TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY (cloud, id)) STRICT');
-	if (!db.prepare('PRAGMA table_info(views)').all().some((column) => column.name === 'defaults'))
-		db.exec('ALTER TABLE views ADD COLUMN defaults TEXT');
+	ensureViews(db);
 	database = db;
 	return db;
 }
@@ -29,13 +28,6 @@ type Filter = FilterSharing & {
 const shared = (f: Filter) => sharingScope(f) === 'Shared';
 const reply = (data: unknown, status = 200) => json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 const expand = 'expand=owner,sharePermissions,editPermissions,jql,favourite';
-
-// A shared layout may outlive its sidebar entry. In reporting mode keep only
-// status IDs and built-in categories, never labels, team names or other free text.
-function restricted(defaults: { facets?: string[] }) {
-	return minimizeData() &&
-		defaults.facets?.some(value => !/^(s:[0-9]{1,20}|c:(To Do|In Progress|Done))$/.test(value));
-}
 
 const handle: RequestHandler = async ({ request, cookies }) => {
 	const c = config();
@@ -70,7 +62,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 					if (defaults && !validDefaults(defaults)) return reply({}, 503);
 					if (!symbol && !defaults) continue;
 					// Never silently widen a legacy filter by dropping individual criteria.
-					if (defaults && restricted(defaults)) return reply({}, 422);
+					if (defaults && minimizeData() && restrictedDefaults(defaults)) return reply({}, 422);
 					result.push({ id: 'f-' + f.id, name: f.name, jql: f.jql, favourite: !!f.favourite, owner: f.owner?.accountId === account,
 						symbol, defaults, revision: String(row.revision) });
 				}
@@ -90,7 +82,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		if (!res.ok) return reply({}, [401, 403, 404].includes(res.status) ? res.status : 503);
 		const f = await res.json() as Filter;
 		if (String(f.id) !== id || f.owner?.accountId !== account || !shared(f)) return reply({}, 403);
-		if (layout && restricted(body.defaults)) return reply({}, 422);
+		if (layout && minimizeData() && restrictedDefaults(body.defaults)) return reply({}, 422);
 		const next = crypto.randomUUID();
 		const data = layout ? JSON.stringify(body.defaults) : null;
 		// Compare-and-swap the revision in every branch, including first publication and removal.
