@@ -44,13 +44,19 @@ For shared sidebar placement, use two accounts signed in with Atlassian. As the 
 
 `views.sqlite` stores the Jira cloud ID, filter ID, optional icon, optional shared display defaults and a revision. Personal overrides stay in Jira preferences. Shared defaults exclude people and user filters. Confirm that changing an icon preserves defaults and that removing placement leaves the defaults available. The catalog checks [Jira filter visibility](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-filters/) in the current user's session. Choosing **Remove from sidebars** leaves the original Jira filter and personal stars intact.
 
-`grants.sqlite` holds encrypted OAuth grants. The httpOnly session cookie carries an opaque handle. Sign-out deletes the matching grant. Sessions expire after 30 days, unfinished logins after ten minutes. Expired records are purged during subsequent logins and reporting passes. With reporting enabled, sealed account references and reporting schedules can outlive sign-out. See the [retention and recovery gates](privacy.md). Revoke the app in Atlassian to withdraw provider access. Do not back up or restore grants. Losing the database or rotating the sealing secret requires a fresh login.
+`grants.sqlite` holds encrypted OAuth grants. The httpOnly session cookie carries an opaque handle. Sign-out deletes the matching grant. Sessions expire after 30 days, unfinished logins after ten minutes. Refresh cannot extend the original deadline. Expired records are rejected immediately and swept on startup and during periodic maintenance. With inventory or reporting enabled, sealed account references and reporting schedules can outlive sign-out. See the [retention and recovery gates](privacy.md). Revoke the app in Atlassian to withdraw provider access. Exclude the live session database and its journals from backups. Use the separate encrypted checkpoint for the register. Losing the database or rotating the sealing secret requires a fresh login.
 
 `upgrades.sqlite` holds a digest of each site and account that switched. Preserve this file across releases and restores. Losing it, reverting to a release without the check or removing the OAuth site and data directory can reopen token access. Keep the site and directory mounted while repairing client settings. Keep the installation private until its access policy is restored.
 
-## Back up and restore shared views and sign-in choices
+## Back up and restore
 
-Configure restricted, encrypted off-host backups before the first account switches. Run the following in the application container. Each database is created on first use. Check any missing file against the features in use. SQLite takes a consistent snapshot of each database while Jiro is running.
+Set up protected off-host storage before the first account switches. Rehearse a restore in isolation. Keep keys under separate custody and preserve the original client and site binding. Keep encrypted copies for 30 days on a rolling basis and test restoration quarterly.
+
+**Inventory or reporting enabled, including previously enabled installations.** Follow the [offline checkpoint and reconciliation procedure](recovery.md). Include the subject register, review state, delivery holds and any later decisions. Do not rely on the two snapshots below. Resolve uncertain submissions before taking a checkpoint.
+
+### Installations with no reporting history
+
+Quiesce writers and run the following in the application container with a restricted umask and encrypted storage. The temporary snapshots are ordinary database files. Do not transfer or retain unencrypted copies. Each database is created on first use. Check any missing file against the features in use. SQLite takes a consistent snapshot of each database while Jiro is running.
 
 ```sh
 node --input-type=module <<'JS'
