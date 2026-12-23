@@ -456,3 +456,57 @@ test('ordinary OAuth expiry removes stale grants and pending flows without any i
 	assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'privacy%'").get().n, 0);
 	assert.equal(calls.length, 0);
 });
+
+test('live cache subjects join the right register once with the oldest copy and no durable profile', async t => {
+	const { db, calls, add } = fixture(t);
+	const reporter = await add('owner');
+	const ages = new Map([['owner', now - 2], ['author', now - 1], ['unknown', now]]);
+	t.mock.method(jiraCache, 'people', () => ages);
+	t.mock.method(jiraCache, 'oldest', (_, account) => ages.get(account));
+	const send = () => report(db, { ...c, reporter: 'owner' }, async handle => {
+		assert.equal(handle, reporter);
+		return 'Bearer synthetic';
+	}, now);
+	await send();
+	await send();
+	assert.deepEqual(calls.map(call => JSON.parse(call.body).accounts[0]), [
+		{ accountId: 'owner', updatedAt: new Date(now - 2).toISOString() },
+		{ accountId: 'author', updatedAt: new Date(now - 1).toISOString() }
+	]);
+	assert.equal(db.prepare('SELECT count(*) n FROM privacy_subjects').get().n, 1);
+	assert.equal(db.prepare('SELECT count(*) n FROM privacy_attempts').get().n, 0);
+	ages.set('replacement', now - 2);
+	await report(db, { ...c, reporter: 'owner' }, async () => { ages.set('replacement', now - 1); return 'Bearer synthetic'; }, now);
+	assert.deepEqual(JSON.parse(calls.at(-1).body).accounts, [{ accountId: 'replacement', updatedAt: new Date(now - 1).toISOString() }]);
+	ages.set('disappears', now);
+	await report(db, { ...c, reporter: 'owner' }, async () => { ages.clear(); return 'Bearer synthetic'; }, now);
+	assert.equal(calls.length, 3);
+});
+
+test('an uncertain transient report stays recoverable after eviction without persisting an ID', async t => {
+	const { db, add, calls } = fixture(t);
+	await add('owner');
+	const reporter = { ...c, reporter: 'owner' };
+	const ages = new Map([['visitor', now]]);
+	t.mock.method(jiraCache, 'people', () => ages);
+	t.mock.method(jiraCache, 'oldest', (_, account) => ages.get(account));
+	const send = () => report(db, reporter, async () => 'Bearer synthetic', now);
+	fixture.response = () => {
+		if (calls.length === 2) throw new Error('dropped');
+		return new Response(null, { status: 204 });
+	};
+	await assert.rejects(send(), { reason: 'uncertain' });
+	const attempt = db.prepare('SELECT * FROM privacy_attempts').get();
+	assert.equal(attempt.tag, tag(c, 'visitor'));
+	assert.doesNotMatch(JSON.stringify(attempt), /visitor/);
+	ages.clear();
+	await assert.rejects(send(), { reason: 'uncertain' });
+	assert.equal(calls.length, 2);
+	const evidence = { result: 'closed', acceptedAt: Date.now(), cycleDays: 8 };
+	await assert.rejects(reconcileAttempt(db, { ...c, id: 'foreign' }, attempt, evidence), { reason: 'invalid' });
+	const flush = t.mock.method(jiraCache, 'clear');
+	await reconcileAttempt(db, c, attempt, evidence);
+	assert.equal(flush.mock.callCount(), 1);
+	assert.equal(db.prepare('SELECT due FROM privacy WHERE tag=?').get(attempt.tag).due, evidence.acceptedAt + 8 * day);
+	assert.equal(db.prepare('SELECT count(*) n FROM privacy_attempts').get().n, 0);
+});

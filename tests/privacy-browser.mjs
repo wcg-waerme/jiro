@@ -1,5 +1,5 @@
 // After bun run build, run node tests/privacy-browser.mjs [chromium|webkit] [allow|minimize|profiles] [runs].
-// Synthetic, single-origin fixture. Measures actual network response bodies, including the shell and
+// Synthetic loopback fixture. Measures actual network response bodies, including the shell and
 // worker, through the end of each burst. Ready times exclude that settling period.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -22,8 +22,11 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 	let browser, net;
 	try {
 		net = await serve(handler, mode === 'minimize');
+		// WebKit on macOS can share OPFS across persistent Playwright profiles.
+		// Keep the second device on its own origin, including its offline restart.
+		const second = engine === 'webkit' && mode === 'profiles' ? await net.listen() : net.baseURL;
 		const launch = name => ({ chromium, webkit })[engine].launchPersistentContext(join(profile, name), {
-			baseURL: net.baseURL, serviceWorkers: 'allow', reducedMotion: 'reduce',
+			baseURL: name === 'second' ? second : net.baseURL, serviceWorkers: 'allow', reducedMotion: 'reduce',
 			proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1' }
 		});
 		if (mode === 'profiles') {

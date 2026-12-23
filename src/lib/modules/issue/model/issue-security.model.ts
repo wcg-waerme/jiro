@@ -1,3 +1,4 @@
+import { hasRestrictions } from '#lib/shared/jira/issue-access.ts';
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
 import { dropIssues } from '#lib/shared/db/db.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
@@ -59,12 +60,11 @@ async function visibility(account: Me, ticket: Ticket): Promise<Visibility> {
 	verify(account);
 	const f = issue?.fields;
 	if (issue?.key !== key || !issue.id || f?.project?.key !== project) throw changed();
-	const restrictions = f.issuerestriction;
 	return {
 		id: issue.id, key, project,
 		// An omitted field is unknown. Only an explicit null means that no level is set.
 		level: f.security === null ? null : level(f.security),
-		restricted: !!restrictions?.shouldDisplay || Object.keys(restrictions?.issuerestrictions ?? {}).length > 0
+		restricted: hasRestrictions(f.issuerestriction)
 	};
 }
 

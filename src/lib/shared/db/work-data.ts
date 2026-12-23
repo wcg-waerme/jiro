@@ -19,6 +19,12 @@ function mentionKind(node: JsonObject) {
 	};
 }
 
+export function isPersonMention(node: JsonObject) {
+	const { userType, accessLevel } = mentionKind(node);
+	return typeof node.attrs?.id === 'string' && !!node.attrs.id.trim() &&
+		(!userType || userType === 'DEFAULT') && accessLevel !== 'UNKNOWN';
+}
+
 function transform(value: unknown, names?: Map<string, string>): unknown {
 	if (Array.isArray(value)) return value.map(item => transform(item, names));
 	if (!object(value)) return value;
@@ -86,9 +92,7 @@ export async function resolveWork<T>(body: T, lookup: (id: string) => Promise<un
 		if (Array.isArray(value)) return value.forEach(visit);
 		if (!object(value)) return;
 		if (mention(value)) {
-			const { userType, accessLevel } = mentionKind(value);
-			if (typeof value.attrs?.id !== 'string' || !value.attrs.id.trim() ||
-				(userType && userType !== 'DEFAULT') || accessLevel === 'UNKNOWN') throw new UnresolvedPerson();
+			if (!isPersonMention(value)) throw new UnresolvedPerson();
 			ids.add(value.attrs.id);
 		} else if (account(value)) ids.add(value.accountId);
 		else Object.values(value).forEach(visit);

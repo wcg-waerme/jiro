@@ -1,8 +1,9 @@
+import { issueDetailQuery, ordinaryAccess } from '#lib/shared/jira/issue-access.ts';
 // The issues Jiro knows, kept in SQLite (db.ts): fetching one in full, what its fields are, what the user has read.
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { api, DETAIL, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
+import { api, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { pinsOf, stats, type Meta, type Opt } from '#lib/shared/jira/fields.ts';
 import { mediaUuid, redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
@@ -116,7 +117,7 @@ async function fetchIssue(key: string, current: () => boolean) {
 		const cloud = me.get()!.kind === 'cloud';
 		const slow = api('GET', `${path(key)}?fields=status&expand=transitions,changelog`);
 		slow.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
-		const raw = await api('GET', `${path(key, true)}?fields=${DETAIL.join(',')}&expand=names,schema`);
+		const raw = await api('GET', path(key, true) + issueDetailQuery, undefined, { content: 'issues' });
 		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
@@ -147,7 +148,8 @@ async function fetchIssue(key: string, current: () => boolean) {
 		learn(issue);
 		const readComments = cloud && !pending && projectKind(issue) !== 'service' &&
 			(embedded.length || raw.fields.comment?.total || !raw.fields.comment || cached?.comments?.some((c) => c.pending));
-		const comments = readComments && cloudComments(path(key, true) + '/comment', current, embedded).then((all) => {
+		const ordinary = ordinaryAccess(raw.fields);
+		const comments = readComments && cloudComments(path(key, true) + '/comment', current, embedded, ordinary).then((all) => {
 			const now = issues.get()[key];
 			if (current() && now && now.comments === issue.comments && now.updated === issue.updated) put({ ...now, comments: all });
 		}).catch((e) => {
@@ -354,7 +356,8 @@ export const people = computed([issues, known, me], (all, k, m) => {
 // suggestions out of that permission picker.
 export async function directoryUsers(q: string): Promise<User[]> {
 	const cloud = me.get()?.kind === 'cloud';
-	const r: any[] = await api('GET', cloud ? `api/3/user/search?query=${encodeURIComponent(q)}&maxResults=20` : `api/2/user/search?username=${encodeURIComponent(q)}&maxResults=20`);
+	const r: any[] = await api('GET', cloud ? `api/3/user/search?query=${encodeURIComponent(q)}&maxResults=20` : `api/2/user/search?username=${encodeURIComponent(q)}&maxResults=20`,
+		undefined, cloud ? { content: 'profiles' } : undefined);
 	return r.filter((u) => (!u.accountType || u.accountType === 'atlassian') && u.active !== false && (!cloud || u.accountId)).map((u) => user(u)!).filter((u) => u.id && u.name);
 }
 

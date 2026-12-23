@@ -16,7 +16,7 @@ Use the **oldest retained retrieval** for each affected person across relevant c
 | Location and purpose | Contents, people and age evidence | Correction or removal |
 | --- | --- | --- |
 | Server grants and pending callbacks in `grants.sqlite` | Sealed credentials, site, Cloud and account IDs, session and expiry. Record collection immediately before fetching the signing user's profile. New minimized pending records omit display name and avatar. Legacy grants without retrieval time remain undated. | Pending login expires in ten minutes. OAuth expires absolutely after 30 days even through refreshes. Successful logout deletes its grant immediately. Expired access is refused at once. Cleanup runs on startup and at five-minute maintenance intervals under valid configuration. A verified provider action retires the subject's pending and active grants. |
-| Optional OAuth read cache in Node memory | Per-session field IDs, priority labels and icons, type and status picker values and validators. Keys digest the installation, client, site, account, session, credential version and exact request. No separate profile index. Treat labels and icons as potentially identifying. | Expires after at most 15 minutes, normally 60 seconds. Logout, access failures, renewal and verified privacy actions invalidate cached copies. No files, backups or restore path. See [OAuth read cache](#oauth-read-cache). |
+| Optional OAuth read cache in Node memory | Per-session field IDs, priority labels and icons, type and status picker values and validators. Keys digest the installation, client, site, account, session, credential version and exact request. Optional short-lived content includes structured account IDs and retrieval times. Treat labels, images and icons as potentially identifying. | Expires after at most 15 minutes, normally 60 seconds. Logout, access failures, renewal and verified privacy actions invalidate cached copies. No files, backups or restore path. See [OAuth read cache](#oauth-read-cache). |
 | Register and schedules in the same file | Sealed account ID, keyed subject tag, earliest verified retrieval, absence of sessions, due time, last success, pauses and pending attempts. The client binding, tags and upgrade markers remain linkable. Inventory includes completed logins and surviving grants, including sessions retiring at logout. | Keep the minimum across devices and logout. Review after 30 days without a session. Unknown ages remain separate even if another login has a date. Verified closure or update clears the subject and review state. A cooldown can survive until due. |
 | Personal settings review and alerts | One keyed UTC day and pending flag per enrolled subject. No visit history. Three alert channels keep only bounded state, timestamp and a pending delivery ID. | Review after 90 days of inactivity. See below. Successful recovery clears the corresponding incident. Acknowledging a review never changes Jira. |
 | Session cookie and local login | An HTTP-only cookie contains an opaque OAuth handle with a deadline. An unrelated token login can extend cookie storage, never the grant. Local OAuth profile retains site, account ID, login identifiers and kind. No independent profile age. | Sign-out removes the matching login. Confirmed revocation retires only that browser session. Minimized profiles omit name and avatar. A failed policy check cannot authorize cleanup. |
@@ -33,12 +33,41 @@ Use the **oldest retained retrieval** for each affected person across relevant c
 
 The OAuth Compose overlay leaves this optimization off. Set `JIRO_JIRA_CACHE_MIB` to an integer from 1 to 128 per Node process to enable it. Start small and compare representative repeated loads. Set it to 0 and restart to disable it and empty memory. `JIRO_JIRA_CACHE_SECONDS` sets an absolute ceiling of 1–900 seconds. The default is 60. Zero or an invalid lifetime disables retention while concurrent reads can still share work. The budget limits retained payload bytes. Allow headroom for keys, timers, active requests and the rest of the app. Bound or disable crash dumps and protect swap separately.
 
-- A request needs a checked OAuth grant and the matching session header. The credential and session deadlines cap retention. Ordinary token traffic does not use this cache. No new scopes, services, backups or browser storage are required.
+- A request needs a checked OAuth grant and the matching session header. Browser image elements use the session selected by the authenticated cookie. The credential and session deadlines cap retention. Ordinary token traffic does not use this cache. No new scopes, services, backups or browser storage are required.
 - The field discovery call needs up to four custom-field IDs. Explicit field choices still take precedence. Full field selectors stay live. The priority picker can reuse names and icon URLs. An external change can leave a cached hint or priority stale for the remaining server lifetime. This deadline bounds server reuse only. An open page can keep its catalog, and field IDs can survive a reload. Never use these hints for permission decisions. Issue types and workflow states require Jira to confirm the same representation with an authenticated conditional GET. With no usable validator they stay live.
-- Only a successful, recognized metadata projection can survive a request. No-store, no-cache, unexpected variants and cookies prevent retention. Explicit cache bypass goes to Jira. Deadlines do not slide. Reads evict least recently used data under pressure. No stale fallback on errors. The response to the browser remains `no-store`.
-- Concurrent identical issue reads, JQL searches and selected directories can share the in-progress JSON response. A later request always goes to Jira. Comment endpoints, JSM requests, user profiles, permissions and files bypass sharing. Response sampling stops at 512 KiB. Large responses continue streaming independently. At most 1,024 entries, 32 simultaneous shared reads and eight followers per read. Process-local counters contain totals only.
-- Credential renewal, logout and denied requests evict session entries. Jira writes fence pending reads across sessions. A verified `closed` or `updated` action clears all entries. No ticket, person, search result or document is added to the retained data or to a second reporting register. Review actual catalog content before activation. If configuration labels or icons identify individuals, use zero retention until the inventory and reporting coverage include those subjects.
+- Only recognized successful responses can survive a request. No-store, no-cache, unexpected variants and cookies prevent retention. Explicit cache bypass goes to Jira. Deadlines do not slide. Reads evict least recently used data under pressure. No stale fallback on errors. The response to the browser remains `no-store`.
+- Concurrent identical issue reads, JQL searches and selected directories can share the in-progress JSON response. A later request always goes to Jira. By default, comment endpoints, JSM requests, user profiles, permissions and files bypass sharing. Response sampling stops at 512 KiB. Large responses continue streaming independently. At most 1,024 entries, 32 simultaneous shared reads and eight followers per read. Process-local counters contain totals only.
+- Credential renewal, logout and denied requests evict session entries. Jira writes fence pending reads across sessions. A verified `closed` or `updated` action clears all entries. Review actual catalog content before activation. If configuration labels or icons identify individuals, use zero retention until the inventory and reporting coverage include those subjects.
 - In an isolated environment, verify actual response directives, ETags, loss of Space access, token revocation and concurrent logout. Compare like-for-like upstream counts, transferred bytes and user-visible readiness. Keep only aggregate results. No improvement on the first upstream round trip is assumed.
+
+### Opt in to content by category
+
+Leave `JIRO_JIRA_CONTENT_CACHE` empty to retain only eligible catalogs. To evaluate all categories with synthetic data, start one isolated process per installation with the following environment. Local inventory includes minimization and does not send reports. Follow the [preparation steps](#prepare-in-stages) for an existing installation. Configuration changes require a restart.
+
+```dotenv
+JIRO_JIRA_CACHE_MIB=8
+JIRO_JIRA_CACHE_SECONDS=60
+JIRO_PRIVACY_INVENTORY=1
+JIRO_JIRA_CONTENT_CACHE=issues,lists,comments,profiles,images
+```
+
+Choose any subset. An unknown key disables every content category. Content requires a nonzero budget, a positive lifetime and inventory or reporting. In reporting mode it also requires a configured `JIRO_PRIVACY_REPORTER_ACCOUNT` with a working OAuth session for the approved app. Missing configuration disables content retention. A failed authorization during reporting raises the normal reporting incident.
+
+| Key | Maximum | Eligible reads |
+| --- | ---: | --- |
+| `issues` | 15 s | Full Cloud details for ordinary Spaces with an explicit null security level and no indicated restrictions. Embedded comments also require the comments opt-in. |
+| `lists` | 30 s | Cloud JQL pages with summary and project fields. Skip the page on any ineligible row, including a missing security level, service Space or embedded comments. |
+| `comments` | 15 s | Ordinary comment pages also need a matching retained issue under the same session. They expire with it. JSM, restricted replies and write verification stay live. |
+| `profiles` | 60 s | User directory results reduced to ID, display name, account type, active flag and one avatar URL. Current identity, submission and permission checks stay live. |
+| `images` | 30 s | Direct raster previews and inline Jira attachment images up to 512 KiB. No redirects, retries, downloads, range requests, media probes, external avatar CDNs, SVG or video. |
+
+Every reuse needs a new authorized Jira GET with the same strong ETag confirmed by HTTP 304. A 200 replaces the copy only if it qualifies. A missing or mismatched 304 validator triggers a fresh read. A denial or outage never returns an old body. The configured ceiling, provider directives, original deadline and credential expiry can shorten the times above. The browser continues to receive `no-store`. Simultaneous identical reads can share one in-flight request. Do not expect fewer sequential API calls.
+
+For `lists`, Jiro keeps the browser request as POST. The server can use [enhanced GET](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/) for recognized bounded queries, requesting both security level and issue restrictions to check eligibility. The query then appears in the outgoing URL. Disable URL logging and tracing on that path before enabling it. Other queries keep POST. A 400, 405, 414 or 431 retries once via the original POST. Never apply a GET validator to POST.
+
+The worker includes live structured account IDs and supported person mentions for the same site and client at inventory time, using the earliest retained timestamp. It checks transient subjects again before sending. Expired RAM-only copies leave no permanent profile. An attempted report can leave a keyed tag, installation binding and timing in the normal delivery and recovery state. No issue body, search, picture or directory entry goes into that register. Jiro cannot identify people from free text or pixels. Assess those uses separately.
+
+Before enabling each key, verify authenticated 304s and changed or denied responses after permission and visibility changes with two test identities. Compare response sizes and timings against the same workload without the cache. Leave unsupported keys out of the list. Clear the variable and restart to remove content copies without changing catalogs, sign-in or reporting.
 
 ## Work, devices and review
 
@@ -67,6 +96,7 @@ Run with synthetic data in isolation. Keep protected evidence of the client, rev
 ```sh
 bun run check && bun test && bun run build
 node tests/oauth.mjs
+node tests/oauth.mjs --content
 node --test tests/jira-cache.mjs tests/privacy.mjs tests/privacy-worker.mjs tests/privacy-recovery.mjs
 node tests/privacy-startup.mjs
 bun run test:e2e --project=chromium account-filters device-cleanup atlassian-upgrade

@@ -29,7 +29,11 @@ export const rest = (path: string) => `/api/jira/${host}/${path}`;
 let quiet = 0;
 
 // Only contract-aware callers can receive a reduced catalog instead of the full Jira payload.
-type CallOptions = { keepalive?: boolean; catalog?: boolean };
+type CallOptions = {
+  keepalive?: boolean;
+  catalog?: boolean;
+  content?: "issues" | "lists" | "comments" | "profiles";
+};
 
 /**
  * One call to Jira's REST API (`path` after /rest/); a non-2xx answer throws Jira's own message. `body`: JSON, or a
@@ -63,6 +67,7 @@ async function call<T>(method: string, path: string, body?: unknown, options?: C
     method,
     headers: {
       ...(options?.catalog && { "X-Jiro-Catalog": "1" }),
+      ...(options?.content && { "X-Jiro-Content": options.content }),
       ...(sessionId && { "X-Jiro-Session": sessionId }),
       ...(body !== undefined && !form && { "Content-Type": "application/json" }),
     },

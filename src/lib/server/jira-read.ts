@@ -1,4 +1,6 @@
+import { issueDetailQuery } from '../shared/jira/issue-access.ts';
 import { createHash } from 'node:crypto';
+import { contentRead } from './jira-content.ts';
 import { catalogKind } from './jira-catalog.ts';
 
 export type ReadAuthority = {
@@ -17,27 +19,40 @@ export const maxBody = 512 * 1024;
 
 // Conservative equality. Reordering repeated query parameters or normalizing JQL
 // can change the request. Keep neither the URL nor the request body as a map key.
-export function readKey({ request, path, url, body, auth }: JiraCall) {
+export function readKey(call: JiraCall, enabled = new Set<string>()) {
+	const { request, path, url, body, auth } = call;
 	const { headers, method } = request;
-	if (!auth || headers.get('X-Jiro-Session') !== auth.session || headers.has('range')) return;
+	if (!auth || headers.has('range')) return;
+	const session = headers.get('X-Jiro-Session');
+	const content = contentRead(call, enabled);
+	// A browser <img> sends the same authenticated cookie but no custom header.
+	if (session !== auth.session && !(session === null && content?.category === 'images')) return;
 	if (method === 'GET') {
-		if (!sharedRead.test(path)) return;
+		if (!content && !sharedRead.test(path)) return;
 	} else if (method !== 'POST' || !searchPath.test(path) || !body?.byteLength ||
 		body.byteLength > 64 * 1024 || !json.test(headers.get('content-type') ?? '')) return;
 	const kind = catalogKind(path, url, request);
-	const hash = createHash('sha256').update(JSON.stringify([
-		auth.origin, auth.client, auth.site, auth.account, auth.version, method, url,
-		headers.get('accept'), headers.get('content-type'), kind
-	]));
-	if (body) hash.update(new Uint8Array(body));
-	return { key: sessionHash(auth.session) + hash.digest('hex'), kind };
+	const prefix = sessionHash(auth.session);
+	const context = [auth.origin, auth.client, auth.site, auth.account, auth.version, method,
+		headers.get('accept'), headers.get('content-type'), kind];
+	function digest(target: string, category?: string) {
+		const hash = createHash('sha256').update(JSON.stringify([...context, target, category]));
+		if (body) hash.update(new Uint8Array(body));
+		return prefix + hash.digest('hex');
+	}
+	if (content?.category === 'comments') {
+		const issue = url.split('?')[0].slice(0, -'/comment'.length) + issueDetailQuery;
+		content.parent = digest(issue, 'issues');
+	}
+	return { key: digest(url, content?.category), kind, content };
 }
 
 // Read at most one bounded prefix on a second stream. On overflow the original
 // branch (including that prefix) still streams to its caller without truncation.
-export async function boundedJson(res: Response) {
+const raster = /^image\/(?:png|jpeg|webp|gif|avif)(?:\s*;|$)/i;
+export async function boundedBody(res: Response, image = false) {
 	const type = res.headers.get('content-type');
-	if (!res.body || !type || !json.test(type) || res.headers.has('content-range') ||
+	if (!res.body || !type || !(image ? raster : json).test(type) || res.headers.has('content-range') ||
 		Number(res.headers.get('content-length')) > maxBody) return;
 	const reader = res.clone().body!.getReader();
 	const chunks = [];

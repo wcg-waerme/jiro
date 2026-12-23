@@ -53,8 +53,8 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 			asked.searchParams.set('redirect', media ? 'true' : 'false');
 			if (file[1] === 'thumbnail') asked.searchParams.set('fallbackToDefault', 'false');
 		}
-		const send = async (validator?: string) => (await reach(asked.href, {
-			method: request.method,
+		const send = async (validator?: string, listUrl?: string) => (await reach(listUrl ?? asked.href, {
+			method: listUrl ? 'GET' : request.method,
 			redirect: chart || media || grant ? 'manual' : 'follow',
 			headers: {
 				...(validator ? { 'If-None-Match': validator } : {}),
@@ -64,14 +64,14 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 				// The one-byte range identifies the internal probe. Upstream it can elicit a
 				// partial file without a Location header. Preserve ranges for actual media seeks.
 				...(!media && request.headers.has('Range') ? { Range: request.headers.get('Range')! } : {}),
-				...(body?.byteLength ? { 'Content-Type': request.headers.get('Content-Type') ?? 'application/json' } : {}),
+				...(!listUrl && body?.byteLength ? { 'Content-Type': request.headers.get('Content-Type') ?? 'application/json' } : {}),
 				// JSM's temporary file endpoint requires explicit opt-in on some sites.
 				...(/^servicedeskapi\/servicedesk\/\d+\/attachTemporaryFile$/.test(params.path) && request.method === 'POST'
 					? { 'X-ExperimentalApi': 'opt-in' } : {}),
 				// Jira's XSRF check refuses API writes without it
 				'X-Atlassian-Token': 'no-check'
 			},
-			body
+			body: listUrl ? undefined : body
 		}, grant ? 'api.atlassian.com' : JIRO_HOSTS)).res;
 		const res = await jiraCache.run({ request, path: params.path, url: asked.href, body, auth: grant?.access }, send);
 		if (chart && (await inspectChart(chart, auth, res)) === false) {

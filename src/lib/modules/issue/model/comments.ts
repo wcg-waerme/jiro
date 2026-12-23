@@ -2,12 +2,13 @@ import { api, normalizeComment, type Change, type Comment } from '#lib/shared/ji
 
 /** Search can omit parentId (JRACLOUD-99839), and issue details can contain just one page.
  * Also used newest-first to reconcile a lost write. Never treat a partial scan as a negative. */
-export async function* commentPages(path: string, current: () => boolean, newest = false) {
+export async function* commentPages(path: string, current: () => boolean, newest = false, ordinary = false) {
 	const ids = new Set<string>();
 	const size = newest ? 50 : 100;
 	while (current()) {
 		const offset = ids.size;
-		const page = await api('GET', `${path}?orderBy=${newest ? '-created' : 'created'}&maxResults=${size}&startAt=${offset}`);
+		const page = await api('GET', `${path}?orderBy=${newest ? '-created' : 'created'}&maxResults=${size}&startAt=${offset}`,
+			undefined, ordinary && !newest ? { content: 'comments' } : undefined);
 		if (!current()) return;
 		if (!Array.isArray(page?.comments) || (page.startAt != null && page.startAt !== offset)) throw new Error('Invalid comment page');
 		for (const c of page.comments) {
@@ -25,10 +26,10 @@ export async function* commentPages(path: string, current: () => boolean, newest
 	}
 }
 
-export async function cloudComments(path: string, current: () => boolean, embedded: Comment[]) {
+export async function cloudComments(path: string, current: () => boolean, embedded: Comment[], ordinary = false) {
 	const byId = new Map(embedded.map((c) => [c.id, c]));
 	const result: Comment[] = [];
-	for await (const page of commentPages(path, current)) {
+	for await (const page of commentPages(path, current, false, ordinary)) {
 		for (const raw of page) {
 			const c = normalizeComment(raw);
 			// Some proxies return only the relationship and author. Keep the issue's rich text.

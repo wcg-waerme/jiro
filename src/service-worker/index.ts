@@ -72,8 +72,17 @@ async function picture(req: Request) {
 	const generation = host && retired.get(host);
 	const retiredSession = () => snapshot !== policy || (host && generation !== retired.get(host));
 	const bypass = async () => ({ response: await fetch(req, { cache: 'no-store' }) });
-	if (await snapshot !== 'allow' || retiredSession()) return bypass();
 	const attachment = own && /^\/api\/jira\/[^/]+\/api\/3\/attachment\/(content|thumbnail)\//.test(url.pathname);
+	const decision = await snapshot;
+	if (retiredSession()) return bypass();
+	if (decision === 'minimize' && attachment) {
+		// WebKit can forward a worker fetch with Sec-Fetch-Dest: empty. Preserve
+		// the original image intent only for our own authenticated proxy.
+		const headers = new Headers(req.headers);
+		headers.set('X-Jiro-Content', 'images');
+		return { response: await fetch(req, { cache: 'no-store', mode: 'same-origin', headers }) };
+	}
+	if (decision !== 'allow') return bypass();
 	// A viewer retry bypasses both caches. A good replacement belongs under the original key.
 	const retry = attachment && url.searchParams.has('jiro-retry');
 	if (retry) url.searchParams.delete('jiro-retry');

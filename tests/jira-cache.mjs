@@ -2,23 +2,12 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { test } from 'node:test';
-import { JiraCache } from '../src/lib/server/jira-cache.ts';
+import { call, create } from './jira-cache-fixture.mjs';
+import './jira-content.mjs';
 import { maxBody, readKey } from '../src/lib/server/jira-read.ts';
 import { projectCatalog } from '../src/lib/server/jira-catalog.ts';
 import { fieldHints } from '../src/lib/shared/jira/field-roles.ts';
 
-const authority = {
-	origin: 'https://app.example.org', client: 'app', account: 'one', session: 'session-a',
-	site: 'https://example.atlassian.net', version: 1, until: Date.now() + 3_600_000, active: () => true
-};
-function call(path = 'api/2/field', { method = 'GET', query = '', auth = {}, headers = {}, body } = {}) {
-	const grant = { ...authority, ...auth };
-	const url = 'https://api.atlassian.com/ex/jira/cloud/rest/' + path + query;
-	const request = new Request(url, { method, headers: {
-		'X-Jiro-Session': grant.session, 'X-Jiro-Catalog': '1', 'Content-Type': 'application/json', ...headers
-	} });
-	return { request, path, url, auth: grant, body: body && new TextEncoder().encode(body).buffer };
-}
 const fields = [
 	{ id: 'customfield_1', name: 'Team', schema: { type: 'team' }, accountId: 'unneeded', description: 'do not retain' },
 	{ id: 'customfield_2', name: 'Start', schema: { type: 'date', custom: 'jira:jpo-custom-field-baseline-start' } },
@@ -27,7 +16,6 @@ const fields = [
 ];
 const hints = { fieldHints: { team: 'customfield_1', start: 'customfield_2', reviewer: 'customfield_3', sprint: 'customfield_4' } };
 const catalog = (headers = {}) => Response.json(fields, { headers });
-const create = (options = {}) => new JiraCache({ JIRO_JIRA_CACHE_MIB: '1', ...options });
 const json = async promise => (await promise).json();
 
 test('disabled by default, invalid configuration fails closed, no data left across restarts', async () => {

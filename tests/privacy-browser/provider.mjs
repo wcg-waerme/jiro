@@ -53,10 +53,11 @@ export async function serve(handler, minimize) {
 			}
 		});
 	}
-	const server = createServer((req, res) => {
+	function serveRequest(req, res) {
 		if (state.offline) return res.destroy();
 		const url = new URL(req.url, 'http://127.0.0.1');
 		const call = { path: url.pathname, bytes: 0 };
+		if (call.path === probe) call.workerImage = req.headers['x-jiro-content'] === 'images';
 		state.calls.push(call);
 		busy++;
 		res.on('close', () => { busy--; last = performance.now(); });
@@ -72,11 +73,17 @@ export async function serve(handler, minimize) {
 			res.destroy();
 		});
 		handler(req, res);
-	});
-	server.listen(0, '127.0.0.1');
-	await once(server, 'listening');
+	}
+	const servers = [];
+	async function listen() {
+		const server = createServer(serveRequest);
+		servers.push(server);
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		return 'http://127.0.0.1:' + server.address().port;
+	}
 	return Object.assign(state, {
-		baseURL: 'http://127.0.0.1:' + server.address().port,
+		baseURL: await listen(), listen,
 		async settle() {
 			const start = performance.now();
 			do {
@@ -85,6 +92,11 @@ export async function serve(handler, minimize) {
 			} while (busy || performance.now() - Math.max(start, last) < 200);
 			if (state.failed) throw new Error('Fake Jira fixture failed');
 		},
-		close() { server.close(); server.closeAllConnections(); }
+		close() {
+			for (const server of servers) {
+				server.close();
+				server.closeAllConnections();
+			}
+		}
 	});
 }

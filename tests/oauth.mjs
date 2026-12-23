@@ -19,7 +19,11 @@ Object.assign(process.env, {
 	ORIGIN: origin, JIRO_SECRET: crypto.randomUUID(), JIRO_HOSTS: host + ',other.atlassian.net',
 	JIRO_OAUTH_SITE: site, JIRO_DATA_DIR: dir, JIRO_OAUTH_CLIENT_ID: 'test', JIRO_OAUTH_CLIENT_SECRET: clientSecret
 });
-delete process.env.JIRO_PRIVACY_INVENTORY;
+const contentOnly = process.argv.includes('--content');
+if (contentOnly) {
+	process.env.JIRO_PRIVACY_INVENTORY = '1';
+	process.env.JIRO_JIRA_CONTENT_CACHE = 'issues,comments,lists,profiles,images';
+} else delete process.env.JIRO_PRIVACY_INVENTORY;
 delete process.env.JIRO_PRIVACY_MINIMIZE;
 delete process.env.JIRO_READONLY;
 delete process.env.JIRO_DEMO;
@@ -70,7 +74,7 @@ globalThis.fetch = async (target, init) => {
 	assert.ok(url.pathname.startsWith(prefix));
 	const path = url.pathname.slice(prefix.length);
 	if (readFixture) {
-		const response = await readFixture(path, init, who);
+		const response = await readFixture(path, init, who, url);
 		if (response) return response;
 	}
 	if (path === 'api/3/myself') return Response.json({ displayName: who, accountId: who,
@@ -297,7 +301,7 @@ async function checkCache() {
 	}
 }
 
-try {
+async function checkOAuth() {
 	await checkCache();
 	assert.equal((await request('oauth', 'POST', undefined, { origin: 'https://other.example.org' })).status, 403);
 	await login('wrong');
@@ -440,6 +444,13 @@ try {
 	await request('logout', 'POST', { site, sessionId: owner['x-jiro-session'] }, owner);
 	assert.equal((await request(proxy, 'GET', undefined, owner)).status, 401);
 	console.log('OAuth, token migration, session rotation, team permissions, conflict detection and SQLite snapshot verified.');
+}
+
+try {
+	if (contentOnly) {
+		const { checkContent } = await import('./oauth-content.mjs');
+		await checkContent({ login, request, site, host, provider: handler => { readFixture = handler; } });
+	} else await checkOAuth();
 } finally {
 	globalThis.fetch = direct;
 	server.close();

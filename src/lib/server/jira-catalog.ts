@@ -67,6 +67,10 @@ export function lifetime(headers: Headers, ceiling: number, now: number): number
 // conditional request for each reuse, even if the previous response was fresh.
 export function catalogValidator(kind: string, headers: Headers) {
 	if (kind === 'field' || kind === 'priority') return '';
+	return entityTag(headers);
+}
+
+export function entityTag(headers: Headers) {
 	const etag = headers.get('etag');
 	return etag && /^(?:W\/)?"[\x21\x23-\x7e]{1,200}"$/.test(etag) ? etag : null;
 }

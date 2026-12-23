@@ -204,7 +204,7 @@ test('restore applies an independently pinned final inventory and preserves migr
 	views.exec("DELETE FROM views WHERE id='1'");
 	views.prepare("UPDATE views SET defaults = ?, revision = ? WHERE id='2'").run('{"facets":["c:Done"]}', crypto.randomUUID());
 	insert.run(cloud, '1800', 'Inbox', crypto.randomUUID(), null);
-	grants.prepare('INSERT INTO privacy_attempts VALUES (?,?)').run(tag(c, 'new'), now);
+	grants.prepare('INSERT INTO privacy_attempts (tag, started) VALUES (?,?)').run(tag(c, 'new'), now);
 	await assert.rejects(reconcile(dir, c, snapshot));
 	grants.exec('DELETE FROM privacy_attempts');
 	const { sha256 } = run(0, ['reconcile', base, delta]);

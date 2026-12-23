@@ -58,7 +58,7 @@ export async function profiles(net, launch) {
 		const offset = net.calls.length;
 		await image(page, false);
 		await net.settle();
-		assert(net.calls.slice(offset).some(call => call.path === probe));
+		assert(net.calls.slice(offset).some(call => call.path === probe && call.workerImage));
 		assert(!await present(page));
 	}
 	const first = await launch('first');
@@ -66,6 +66,23 @@ export async function profiles(net, launch) {
 	try {
 		const active = await prepare(first, 'First unsent draft');
 		second = await launch('second');
+		// Independent browser profiles must not share the SQLite backing files.
+		const other = second.pages()[0] ?? await second.newPage();
+		await other.goto('/api/privacy');
+		const marker = await active.evaluate(async () => {
+			const name = crypto.randomUUID();
+			await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
+			return name;
+		});
+		try {
+			const shared = await other.evaluate(async name => {
+				for await (const key of (await navigator.storage.getDirectory()).keys()) if (key === name) return true;
+				return false;
+			}, marker);
+			assert(!shared, 'Test profiles share the same origin-private file system');
+		} finally {
+			await active.evaluate(async name => (await navigator.storage.getDirectory()).removeEntry(name), marker);
+		}
 		await prepare(second, 'Second unsent draft');
 		await net.settle();
 		await second.close();

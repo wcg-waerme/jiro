@@ -18,7 +18,7 @@ const day = 86_400_000;
 const endpoint = 'https://api.atlassian.com/app/report-accounts/';
 type Identity = { account: string; site: string; session: string; collected?: number };
 type Session = { handle: string; session: string };
-type Entry = { id: string; oldest: number; sessions: Session[] };
+type Entry = { id: string; oldest: number; sessions: Session[]; transient?: boolean; registered?: number };
 type Authorize = (handle: string, session: string) => Promise<string | undefined>;
 type Settings = { key: string; site: string; id: string; reporter?: string; onReview?: (due: boolean) => void };
 export const reportFailures = ['no-session', 'unauthorized', 'forbidden', 'temporary', 'throttled', 'invalid', 'review', 'uncertain', 'unknown-age', 'alert-route'] as const;
@@ -186,6 +186,19 @@ export async function inventory(db: DatabaseSync, c: Settings, now: number) {
 		}
 	}
 	enrollSettings(db);
+	// A RAM-only subject never becomes a login or a durable profile. An existing
+	// subject can have an earlier copy here than in the grant register.
+	for (const [account, oldest] of jiraCache.people(c, Math.max(now, Date.now()))) {
+		if (!knownAccount(account)) continue;
+		const id = tag(c, account);
+		if (unresolved.has(id)) continue;
+		const entry = entries.get(account);
+		if (entry) {
+			if (oldest >= entry.oldest) continue;
+			entry.registered = entry.oldest;
+			entry.oldest = oldest;
+		} else entries.set(account, { id, oldest, sessions: [], transient: true });
+	}
 	return { entries, review, unknownAge: unresolved.size > 0 };
 }
 
@@ -213,9 +226,8 @@ function pause(db: DatabaseSync, until: number) {
 
 // Never route Jira operations through a different account. Only the fixed reporting
 // endpoint may use the explicitly designated reporter after the subject's sessions.
-async function submit(db: DatabaseSync, account: string, entry: Entry, fallback: Session[], authorize: Authorize, now: number) {
+async function submit(db: DatabaseSync, c: Settings, account: string, entry: Entry, fallback: Session[], authorize: Authorize, now: number) {
 	let failure: Failure = 'no-session';
-	const accounts = [{ accountId: account, updatedAt: new Date(entry.oldest).toISOString() }];
 	for (const s of [...entry.sessions, ...fallback]) {
 		let authorization;
 		try {
@@ -225,9 +237,15 @@ async function submit(db: DatabaseSync, account: string, entry: Entry, fallback:
 			continue;
 		}
 		if (!authorization) continue;
+		// The oldest entry can expire while authorization is in progress.
+		// Another entry for the same person can still be live.
+		const live = jiraCache.oldest(c, account);
+		if (entry.transient && live === undefined) return;
+		const oldest = Math.min(live ?? Infinity, entry.transient ? Infinity : entry.registered ?? entry.oldest);
+		const accounts = [{ accountId: account, updatedAt: new Date(oldest).toISOString() }];
 		const attempt = { tag: entry.id, started: Math.max(now, Date.now()) };
-		const intent = db.prepare('INSERT OR IGNORE INTO privacy_attempts (tag, started) VALUES (?, ?)');
-		if (!intent.run(attempt.tag, attempt.started).changes) throw new ReportingError('uncertain');
+		const intent = db.prepare('INSERT OR IGNORE INTO privacy_attempts (tag, started, transient) VALUES (?, ?, ?)');
+		if (!intent.run(attempt.tag, attempt.started, entry.transient ? clientBinding(c) : null).changes) throw new ReportingError('uncertain');
 		let response;
 		try {
 			response = await fetch(endpoint, {
@@ -268,6 +286,10 @@ export function requireInventory(db: DatabaseSync, c: Settings) {
 export function ensureSchedule(db: DatabaseSync) {
 	db.exec('CREATE TABLE IF NOT EXISTS privacy (tag TEXT PRIMARY KEY, due INTEGER NOT NULL, lastSuccess INTEGER) STRICT');
 	db.exec('CREATE TABLE IF NOT EXISTS privacy_attempts (tag TEXT PRIMARY KEY, started INTEGER NOT NULL) STRICT');
+	// A lost receipt for an ephemeral account can be reconciled by its keyed
+	// tag and client binding after restart, without persisting the account ID.
+	if (!db.prepare('PRAGMA table_info(privacy_attempts)').all().some(row => row.name === 'transient'))
+		db.exec('ALTER TABLE privacy_attempts ADD COLUMN transient TEXT');
 	if (!db.prepare('PRAGMA table_info(privacy)').all().some(row => row.name === 'lastSuccess'))
 		db.exec('ALTER TABLE privacy ADD COLUMN lastSuccess INTEGER');
 }
@@ -286,7 +308,10 @@ export async function report(db: DatabaseSync, c: Settings, authorize: Authorize
 		if (Number(due.get(entry.id)?.due) > now || held.get(entry.id)) continue;
 		try {
 			const fallback = c.reporter && c.reporter !== account ? entries.get(c.reporter)?.sessions : undefined;
-			const { response, attempt } = await submit(db, account, entry, fallback ?? [], authorize, now);
+			if (entry.transient && jiraCache.oldest(c, account) === undefined) continue;
+			const result = await submit(db, c, account, entry, fallback ?? [], authorize, now);
+			if (!result) continue;
+			const { response, attempt } = result;
 			const at = Math.max(now, Date.now());
 			if (response.status === 429 || response.status === 503) {
 				complete(db, attempt, () => pause(db, retryAt(response.headers.get('Retry-After'), at)));
@@ -310,7 +335,7 @@ export async function report(db: DatabaseSync, c: Settings, authorize: Authorize
 			const next = at + Number(cycle) * day;
 			const valid = /^[1-9]\d*$/.test(cycle) && Number.isSafeInteger(next);
 			// A malformed interval must never veto a verified erasure.
-			await accepted(db, c, account, attempt, at, valid ? next : at + 7 * day, response.status === 200);
+			await accepted(db, c, attempt, at, valid ? next : at + 7 * day, response.status === 200);
 			if (!valid) throw new ReportingError('invalid');
 		} catch (error) {
 			failure ??= error instanceof ReportingError ? error.reason : 'temporary';
@@ -327,11 +352,15 @@ type Evidence = { result: 'rejected'; retryUntil: number | null }
 	| { result: 'unchanged' | 'closed' | 'updated'; acceptedAt: number; cycleDays: number };
 
 export async function reconcileAttempt(db: DatabaseSync, c: Settings, attempt: Attempt, evidence: Evidence, now = Date.now()) {
-	const row = db.prepare(`SELECT s.data FROM privacy_attempts a JOIN privacy_subjects s ON a.tag = s.tag
+	const row = db.prepare(`SELECT a.*, s.data FROM privacy_attempts a LEFT JOIN privacy_subjects s ON a.tag = s.tag
 		WHERE a.tag = ? AND a.started = ?`).get(attempt.tag, attempt.started);
 	if (!row) throw new ReportingError('uncertain');
-	const { account } = await decode(row.data, c);
-	if (!knownAccount(account) || tag(c, account) !== attempt.tag) throw new ReportingError('invalid');
+	if (row.transient != null && (row.transient !== clientBinding(c) || !/^[a-f0-9]{64}$/.test(attempt.tag)))
+		throw new ReportingError('invalid');
+	if (row.data != null || row.transient == null) {
+		const { account } = await decode(row.data, c);
+		if (!knownAccount(account) || tag(c, account) !== attempt.tag) throw new ReportingError('invalid');
+	}
 	checkCollection(attempt.started, now);
 	if (evidence.result === 'rejected') {
 		const until = evidence.retryUntil;
@@ -343,10 +372,10 @@ export async function reconcileAttempt(db: DatabaseSync, c: Settings, attempt: A
 	const next = acceptedAt + cycleDays * day;
 	if (!['unchanged', 'closed', 'updated'].includes(evidence.result) || acceptedAt < attempt.started ||
 		!Number.isSafeInteger(cycleDays) || cycleDays < 1 || !Number.isSafeInteger(next)) throw new ReportingError('invalid');
-	await accepted(db, c, account, attempt, acceptedAt, next, evidence.result !== 'unchanged');
+	await accepted(db, c, attempt, acceptedAt, next, evidence.result !== 'unchanged');
 }
 
-async function accepted(db: DatabaseSync, c: Settings, account: string, attempt: Attempt, at: number, next: number, erase: boolean) {
+async function accepted(db: DatabaseSync, c: Settings, attempt: Attempt, at: number, next: number, erase: boolean) {
 	const schedule = () => db.prepare('INSERT OR REPLACE INTO privacy (tag, due, lastSuccess) VALUES (?, ?, ?)').run(attempt.tag, next, at);
 	if (!erase) return complete(db, attempt, schedule);
 	ensureSettings(db);
@@ -358,7 +387,7 @@ async function accepted(db: DatabaseSync, c: Settings, account: string, attempt:
 		for (const row of rows) {
 			if (typeof row.handle !== 'string') throw new ReportingError('invalid');
 			const { grant } = await readGrant(row.data, c);
-			if (grant.site === c.site && grant.account === account) targets.push(row.handle);
+			if (grant.site === c.site && tag(c, grant.account) === attempt.tag) targets.push(row.handle);
 		}
 		if (db.prepare('SELECT total_changes() AS n').get()!.n !== changes) continue;
 		complete(db, attempt, () => {

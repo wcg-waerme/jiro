@@ -2,6 +2,7 @@
 // comes from v3 on Cloud (ADF document trees, edited in Tiptap) and v2 on Server/DC (wiki markup, kept as plain text).
 import type { Adf, File } from "./adf.ts";
 import { api } from "./client.ts";
+import { hasRestrictions } from "./issue-access.ts";
 
 export { api, JiraError, rest, useSite } from "./client.ts";
 
@@ -169,8 +170,6 @@ const LISTED = [
 ];
 /** What a list fetches of an issue: the above, and the dates Insights counts (they still show as an opened issue's fields). */
 export const FIELDS = [...LISTED, "resolutiondate", "statuscategorychangedate", "duedate", "resolution", "parent"];
-/** An opened issue's fields: all of them, the custom ones too (fields.ts picks what shows). */
-export const DETAIL = ["*all"];
 
 // fields Jiro shows in its own places; the rest become `props`
 export const OWN = new Set([...LISTED, "description", "comment", "attachment", "parent", "subtasks", "issuelinks", "timetracking", "worklog", "watches"]);
@@ -362,7 +361,7 @@ export function normalize(raw: any): Issue {
       const it = items(v, raw.schema[id]);
       if (it.length) issue.props[id] = { name: raw.names[id] ?? id, items: it };
     }
-    if (f.issuerestriction?.shouldDisplay || Object.keys(f.issuerestriction?.issuerestrictions ?? {}).length)
+    if (hasRestrictions(f.issuerestriction))
       issue.props.issuerestriction = { name: 'Restrictions', items: [{ text: 'Restricted' }] };
   }
   if (f.attachment) issue.attachments = f.attachment.map(attachment);
@@ -413,7 +412,7 @@ export async function search(
         fields,
         maxResults: 100,
         nextPageToken: next,
-      });
+      }, { content: "lists" });
       out.push(...r.issues);
       next = r.nextPageToken;
     } while (next && out.length < cap);
