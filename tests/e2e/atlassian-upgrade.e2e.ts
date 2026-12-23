@@ -185,7 +185,10 @@ test('reporting mode reloads OAuth issues from Jira and keeps local drafts', asy
 	await provider(page, () => jira.sessionId = 'new-session');
 	await account(page);
 	await button(page, 'Switch to Atlassian sign-in').click();
+	// Signed-out and token pages also check privacy. Wait for this OAuth session's verified request.
+	const started = page.waitForRequest(r => r.url().endsWith('/api/2/myself') && r.headers()['x-jiro-session'] === 'new-session');
 	await button(page, 'Confirm and continue with Atlassian').click();
+	await started;
 	await row(page).click();
 	await composer(page).fill('Local draft');
 	await page.locator('aside').getByRole('button', { name: 'Back to list' }).click();
@@ -211,7 +214,10 @@ async function cachedOAuth(page: Page) {
 	await provider(page, () => jira.sessionId = 'new-session');
 	await account(page);
 	await button(page, 'Switch to Atlassian sign-in').click();
+	// Signed-out and token pages also check privacy. Wait for this OAuth session's verified request.
+	const started = page.waitForRequest(r => r.url().endsWith('/api/2/myself') && r.headers()['x-jiro-session'] === 'new-session');
 	await button(page, 'Confirm and continue with Atlassian').click();
+	await started;
 	await expect.poll(() => state.probes).toBeGreaterThan(0);
 	await expect(row(page)).toBeVisible();
 	await expect.poll(() => snapshot(page)).toMatchObject({ issue: true, list: true, schema: 14 });
@@ -369,9 +375,14 @@ test('a queued mention holds subsequent work on that issue only', async ({ page 
 	const { jira } = await cachedOAuth(page);
 	await page.evaluate(async path => {
 		const db = await import(path);
-		const entry = (key: string, body: unknown) => ({
-			key, label: 'Comment', method: 'POST', path: 'api/3/issue/' + key + '/comment', body: { body }, savedAt: Date.now()
-		});
+		const entry = (key: string, body: unknown) => {
+			const id = crypto.randomUUID();
+			return {
+				key, label: 'Comment', method: 'POST', path: 'api/3/issue/' + key + '/comment', savedAt: Date.now(),
+				body: { body, properties: [{ key: 'jiro.submission', value: { id } }] },
+				submission: { id, author: 'me', known: [], attempted: false }
+			};
+		};
 		await db.writeQueue([
 			entry('DEMO-2', { type: 'doc', content: [{ type: 'mention', attrs: { id: 'member' } }] }),
 			entry('DEMO-2', 'Later'), entry('DEMO-1', 'Independent')
@@ -449,4 +460,107 @@ test('a new OAuth login holds previous approvals and an old tab cannot overwrite
 	await button(page, 'Approve retry for DEMO-2').click();
 	await expect.poll(sent).toHaveLength(1);
 	await expect(review).toHaveCount(0);
+});
+
+test('returning at sign-in cleans inactive OAuth downloads without signing in or losing work', async ({ page }) => {
+	let enabled = false;
+	await page.route('**/api/privacy', route => enabled ? route.fulfill({ json: { minimize: true } }) : route.abort());
+	await page.goto('/login');
+	const path = '/src/lib/shared/db/db.ts';
+	await page.evaluate(async ({ path, site }) => {
+		const db = await import(path);
+		const owner = { site, user: { id: 'me' }, oauth: true, sessionId: 'old' };
+		await db.login(owner);
+		await db.use(owner);
+		db.verified('allow');
+		await db.putIssues([{ key: 'DEMO-9' }]);
+		await db.set('favorites', ['cached']);
+		await db.set('views', [{ id: 'local', name: 'Mine', jql: 'reporter = member' }]);
+		await db.writeQueue([{ key: 'DEMO-1', body: 'Keep' }]);
+		const suffix = JSON.stringify([site, 'me']);
+		localStorage.setItem('jiro.drafts.' + suffix + '.DEMO-2', JSON.stringify('Draft'));
+		localStorage.setItem('jiro.people.' + suffix, '["selected"]');
+		localStorage.setItem('jiro.facets.' + suffix, '["r:member"]');
+		localStorage.setItem('jiro.people', 'unowned');
+		localStorage.setItem('jiro.people.' + JSON.stringify([site, 'other']), 'other');
+		await (await caches.open('jiro-files')).put('/stale', new Response('picture'));
+	}, { path, site });
+	await page.reload();
+	const inspect = () => page.evaluate(async ({ path, site }) => {
+		const db = await import(path);
+		const owner = { site, user: { id: 'me' }, oauth: true, sessionId: 'old' };
+		await db.use(owner);
+		db.verified('allow');
+		const { issues, kv } = await db.load();
+		const suffix = JSON.stringify([site, 'me']);
+		return { count: issues.length, favorites: !!kv.favorites, views: await db.localViewCount(owner),
+			queued: kv.queue?.length, draft: !!localStorage.getItem('jiro.drafts.' + suffix + '.DEMO-2'),
+			people: !!localStorage.getItem('jiro.people.' + suffix), facets: !!localStorage.getItem('jiro.facets.' + suffix),
+			unowned: localStorage.getItem('jiro.people'), other: localStorage.getItem('jiro.people.' + JSON.stringify([site, 'other'])),
+			picture: !!await caches.match('/stale') };
+	}, { path, site });
+	const work = { views: 1, queued: 1, draft: true, unowned: 'unowned', other: 'other' };
+	expect(await inspect()).toEqual({ ...work, count: 1, favorites: true, people: true, facets: true, picture: true });
+	enabled = true;
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect.poll(inspect).toEqual({ ...work, count: 0, favorites: false, people: false, facets: false, picture: false });
+});
+
+test('legacy OAuth queries require owner review and cannot be published or removed by a stale decision', async ({ page }) => {
+	const { jira, state } = await cachedOAuth(page);
+	const path = '/src/lib/shared/db/db.ts';
+	const put = (jql: string) => page.evaluate(async ({ path, jql }) => {
+		const db = await import(path);
+		await db.set('views', [{ id: 'local', name: 'Private query', jql }]);
+	}, { path, jql });
+	await put('reporter = first');
+	await page.reload();
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (1)');
+	await expect(page.getByText('reporter = first')).toHaveCount(0);
+	await review.click();
+	await page.getByText('Local view · Private query').click();
+	await expect(page.getByText('reporter = first')).toBeVisible();
+	await put('reporter = second');
+	page.once('dialog', d => d.accept());
+	await button(page, 'Discard local view').click();
+	await expect(page.getByRole('dialog', { name: 'Unsent work' })).toHaveCount(0);
+	state.mode = 'minimize';
+	await page.reload();
+	await review.click();
+	await page.getByText('Local view · Private query').click();
+	await expect(page.getByText('reporter = second')).toBeVisible();
+	page.once('dialog', d => d.dismiss());
+	await button(page, 'Discard local view').click();
+	await expect(review).toHaveText('Review (1)');
+	page.once('dialog', d => d.accept());
+	await button(page, 'Discard local view').click();
+	await expect(review).toHaveCount(0);
+	await page.reload();
+	await expect(row(page)).toBeVisible();
+	await expect(review).toHaveCount(0);
+	expect(jira.writes.filter(w => w.path.includes('/filter'))).toHaveLength(0);
+});
+
+test('an unmarked legacy comment with a lost response needs a new decision before retry', async ({ page }) => {
+	const { jira } = await cachedOAuth(page);
+	await page.evaluate(async path => {
+		const db = await import(path);
+		await db.writeQueue([{ key: 'DEMO-2', method: 'POST', path: 'api/3/issue/DEMO-2/comment',
+			body: { body: 'Legacy' }, label: 'Comment', savedAt: Date.now() }]);
+	}, '/src/lib/shared/db/db.ts');
+	await page.reload();
+	const review = button(page, 'Review unsent work');
+	await expect(review).toHaveText('Review (1)');
+	const sent = () => jira.writes.filter(w => w.path.endsWith('/comment'));
+	expect(sent()).toHaveLength(0);
+	await review.click();
+	await page.getByRole('dialog', { name: 'Unsent work' }).locator('summary').click();
+	jira.dropCommentResponse = true;
+	await button(page, 'Approve retry for DEMO-2').click();
+	await expect.poll(sent).toHaveLength(1);
+	await page.reload();
+	await expect(review).toHaveText('Review (1)');
+	await expect(row(page)).toBeVisible();
+	expect(sent()).toHaveLength(1);
 });

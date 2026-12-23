@@ -71,6 +71,10 @@ export function referencesPeople(body: unknown): boolean {
 	return false;
 }
 
-export function replayNeedsReview(item: Age & { body: unknown; reviewRequired?: boolean }, now = Date.now()) {
-	return !!item.reviewRequired || needsReview(item, now) || (!item.reviewedAt && referencesPeople(item.body));
+type ReviewItem = Age & { body: unknown; reviewRequired?: boolean; method?: string; path?: string; submission?: unknown };
+export const unmarkedComment = (item: ReviewItem) =>
+	item.method === 'POST' && !!item.path?.endsWith('/comment') && !item.submission;
+
+export function replayNeedsReview(item: ReviewItem, now = Date.now()) {
+	return !!item.reviewRequired || needsReview(item, now) || (!item.reviewedAt && (unmarkedComment(item) || referencesPeople(item.body)));
 }

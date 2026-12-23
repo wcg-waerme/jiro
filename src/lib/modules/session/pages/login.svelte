@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { watchStoredData } from '../model/resume.model.ts';
 	import favicon from '#lib/assets/favicon.svg';
 	import type { Kind, Me } from '#lib/shared/jira/api.ts';
 	import { finishUpgrade, lastSite, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
@@ -38,6 +39,7 @@
 		}
 		if (result === 'error') error = 'Atlassian sign-in did not finish. Use the same site, account and browser profile. If the web app opened Safari, return to Jiro and try again.';
 		void loadOptions();
+		return watchStoredData();
 	});
 
 	async function loadOptions() {

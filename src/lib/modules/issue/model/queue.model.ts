@@ -1,4 +1,4 @@
-import { replayNeedsReview } from './work-review.ts';
+import { replayNeedsReview, unmarkedComment } from './work-review.ts';
 import { revalidate } from '#lib/modules/session/model/resume.model.ts';
 // Pending writes, kept in order per issue until Jira answers.
 import { atom } from 'nanostores';
@@ -72,6 +72,12 @@ async function submit(write: Pending, session: Me | null, keepalive: boolean) {
 	// The ticket may have moved while its parent comment was being read.
 	if (COMMENT.test(path)) await checkComment(key, session);
 	if (!sameSession(session) || !queue.get().includes(write)) throw new JiraError('Session changed. Sign in again.', 401);
+	if (session.oauth && unmarkedComment(write)) {
+		// No submission marker can resolve a lost response. Consume approval before dispatch.
+		write.reviewRequired = true;
+		queue.set([...queue.get()]);
+		await db.writeQueue(queue.get());
+	}
 	if (submission && !submission.attempted) {
 		// An offline preflight is safe to retry. Once POST may have left this tab, first reconcile its marker.
 		await db.writeQueue(queue.get().map((w) => w === write ? { ...w, submission: { ...submission, attempted: true } } : w));

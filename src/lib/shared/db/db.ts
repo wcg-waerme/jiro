@@ -75,7 +75,8 @@ export async function use(account: Account) {
 	loginOwner = oauth ? { site: account.site, sessionId: account.sessionId } : undefined;
 	policy = oauth ? 'unknown' : 'allow';
 	const sql = await database();
-	if (!sql) return;
+	// An OAuth profile is not proof of ownership of pre-account browser data.
+	if (!sql || account.oauth) return;
 	// Migrate the original host-only cache once, to its recorded owner.
 	const key = account.site;
 	await sql.transaction(async (tx) => {
@@ -87,27 +88,45 @@ export async function use(account: Account) {
 
 // The installation policy covers every OAuth namespace, including inactive sites.
 // Revocation by itself only retires this session. Keep user-authored work.
-export async function minimize(account: Account, installation: boolean) {
-	suspend();
+export async function minimize(account: Account | undefined, installation: boolean) {
+	if (account) suspend();
 	if (installation && !localStorage.getItem(barrier)) localStorage.setItem(barrier, crypto.randomUUID());
-	observed = localStorage.getItem(barrier);
+	if (account) observed = localStorage.getItem(barrier);
 	const sql = await database();
 	if (!sql) throw new Error('Could not update cache protection.');
 	await sql.transaction(async (tx) => {
 		if (!installation) {
+			if (!account) throw new Error('Missing account.');
 			// A late 401 from another tab cannot retire a newer login, even for the same account.
 			const removed = await tx.select`DELETE FROM kv WHERE site = ${account.site} AND key = 'me'
 				AND json_extract(value, '$.oauth') = 1 AND coalesce(json_extract(value, '$.sessionId'), '') = ${account.sessionId ?? ''}
 				RETURNING site`;
 			if (!removed.length) return;
 		}
-		const targets = new Set([scope(account)]);
+		const targets = new Set(account ? [scope(account)] : []);
 		if (installation) {
 			const rows = await tx.select<{ site: string }>`SELECT site FROM kv UNION SELECT site FROM issues UNION SELECT site FROM lists`;
 			for (const { site } of rows) {
 				if (!site.startsWith('[')) continue;
-				const parts = JSON.parse(site);
-				if (parts.length === 3 && parts[2] === 'oauth') targets.add(site);
+				let parts;
+				try { parts = JSON.parse(site); } catch { continue; }
+				if (Array.isArray(parts) && parts.length === 3 && parts[2] === 'oauth' &&
+					typeof parts[0] === 'string' && typeof parts[1] === 'string') targets.add(site);
+			}
+			const owners = await tx.select<{ value: string }>`SELECT value FROM kv WHERE key = 'me'`;
+			const tokens = new Set<string>();
+			for (const { value } of owners) {
+				const profile = JSON.parse(value);
+				if (profile.oauth) targets.add(scope(profile));
+				else tokens.add(scope(profile));
+			}
+			// Only clear disposable quick choices of known OAuth owners. A live token
+			// profile on the same device can still own its separate preferences.
+			for (const target of targets) {
+				const [host, id] = JSON.parse(target);
+				const suffix = JSON.stringify([host, id]);
+				if (tokens.has(suffix)) continue;
+				for (const key of ['people', 'facets']) localStorage.removeItem('jiro.' + key + '.' + suffix);
 			}
 		}
 		const scopes = JSON.stringify([...targets]);
@@ -118,6 +137,8 @@ export async function minimize(account: Account, installation: boolean) {
 		if (installation) await tx.exec`UPDATE kv SET value = json_set(value, '$.user', json_object('id', json_extract(value, '$.user.id'), 'name', ''))
 			WHERE key = 'me' AND json_extract(value, '$.oauth') = 1`;
 	});
+	// A fresh profile or an old installation can have a media cache but no controlling worker.
+	if (installation) await globalThis.caches?.delete('jiro-files');
 }
 
 // one statement for any number of issues: one message to the worker
@@ -145,7 +166,10 @@ export async function load<List>() {
 			sql.select<{ data: string }>`SELECT data FROM issues WHERE site = ${site}`,
 			sql.select<{ view: string; data: string }>`SELECT view, data FROM lists WHERE site = ${site}`
 		]);
-		for (const r of kv) if (canCache() || (policy === 'minimize' && retained.has(r.key)) || r.key === 'queue') out.kv[r.key] = JSON.parse(r.value);
+		for (const r of kv) {
+			if (oauth && r.key === 'views') continue; // Only load after a verified owner opens review.
+			if (canCache() || (policy === 'minimize' && retained.has(r.key)) || r.key === 'queue') out.kv[r.key] = JSON.parse(r.value);
+		}
 		if (!canCache()) return out;
 		out.issues = issues.map((r) => JSON.parse(r.data));
 		for (const r of lists) out.lists[r.view] = JSON.parse(r.data);
@@ -258,3 +282,38 @@ export const clear = (account: Account) =>
 		await tx.exec`DELETE FROM issues WHERE site = ${site}`;
 		await tx.exec`DELETE FROM lists WHERE site = ${site}`;
 	}));
+
+// Never upload a locally authored query just to inspect it. List only a count
+// before the user opens the review and revalidates the current grant.
+export async function localViewCount(account: Account) {
+	const sql = await database();
+	if (!sql || !account.oauth || scope(account) !== site) return 0;
+	const [row] = await sql.select<{ n: number }>`SELECT json_array_length(value) AS n
+		FROM kv WHERE site = ${site} AND key = 'views' AND json_valid(value)`;
+	return row?.n ?? 0;
+}
+
+export type LocalView = { id: string; name: string; jql: string };
+export async function reviewLocalViews(account: Account, discard?: { index: number; expected: LocalView }) {
+	const sql = await database();
+	const changed = 'Local views or sign-in changed. Reopen the review.';
+	const target = scope(account);
+	if (!sql || !account.oauth || !account.sessionId || target !== site) throw new Error(changed);
+	let views: LocalView[] = [];
+	await sql.transaction(async tx => {
+		const [profile] = await tx.select<{ value: string }>`SELECT value FROM kv WHERE site = ${account.site} AND key = 'me'`;
+		const owner = profile && JSON.parse(profile.value);
+		if (!owner?.oauth || scope(owner) !== target || owner.sessionId !== account.sessionId) throw new Error(changed);
+		const [row] = await tx.select<{ value: string }>`SELECT value FROM kv WHERE site = ${target} AND key = 'views'`;
+		views = row ? JSON.parse(row.value) : [];
+		if (!Array.isArray(views) || views.some(v => typeof v?.name !== 'string' || typeof v.jql !== 'string'))
+			throw new Error('Unable to read the stored queries. No changes made.');
+		if (!discard) return;
+		const { index, expected } = discard;
+		if (!views[index] || JSON.stringify(views[index]) !== JSON.stringify(expected)) throw new Error(changed);
+		views.splice(index, 1);
+		if (views.length) await tx.exec`UPDATE kv SET value = ${JSON.stringify(views)} WHERE site = ${target} AND key = 'views'`;
+		else await tx.exec`DELETE FROM kv WHERE site = ${target} AND key = 'views'`;
+	});
+	return views;
+}

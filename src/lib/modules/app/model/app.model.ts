@@ -61,7 +61,7 @@ export async function load() {
 		db.set('schema', SCHEMA);
 	}
 	me.set(shown ?? null);
-	adoptViews(kv.views);
+	adoptViews(shown?.oauth ? undefined : kv.views);
 	filters.set(kv.filters ?? []);
 	restoreFavorites(kv.favorites);
 	const query = shown && kv.search?.user === shown.user.id && Date.now() - kv.search.at < SEARCH_LIFETIME ? kv.search : undefined;

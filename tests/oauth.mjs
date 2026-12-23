@@ -18,6 +18,7 @@ Object.assign(process.env, {
 	ORIGIN: origin, JIRO_SECRET: crypto.randomUUID(), JIRO_HOSTS: host + ',other.atlassian.net',
 	JIRO_OAUTH_SITE: site, JIRO_DATA_DIR: dir, JIRO_OAUTH_CLIENT_ID: 'test', JIRO_OAUTH_CLIENT_SECRET: clientSecret
 });
+delete process.env.JIRO_PRIVACY_MINIMIZE;
 delete process.env.JIRO_READONLY;
 delete process.env.JIRO_DEMO;
 delete process.env.JIRO_PRIVACY_REPORTING;
@@ -113,7 +114,7 @@ async function login(account) {
 	if (account === 'wrong' || account === 'unknown') return assert.equal(response.headers.get('location'), '/login?oauth=error');
 	assert.equal(response.headers.get('location'), '/login?oauth=finish');
 	const pending = { cookie: cookie(response, '__Host-jiro-pending') };
-	if (process.env.JIRO_PRIVACY_REPORTING === '1') {
+	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') {
 		const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
 		try {
 			const { unseal } = await import('../src/lib/server/seal.ts');
@@ -128,7 +129,7 @@ async function login(account) {
 	const me = await done.json();
 	assert.equal(me.site, site);
 	assert.equal(me.user.id, account);
-	if (process.env.JIRO_PRIVACY_REPORTING === '1') assert.deepEqual(me.user, { id: account, name: '' });
+	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') assert.deepEqual(me.user, { id: account, name: '' });
 	else assert.equal(me.user.name, account);
 	assert.equal(me.token, undefined);
 	const jar = cookie(done, 'jiro');
@@ -308,7 +309,18 @@ try {
 	assert.equal(unlisted.symbol, undefined);
 	assert.deepEqual(unlisted.defaults, defaults);
 	// Hidden defaults remain stored. An existing named criterion needs review.
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: false });
+	process.env.JIRO_PRIVACY_MINIMIZE = '1';
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	await login('minimize-only');
+	assert.equal((await team(guest)).status, 422);
+	const inspect = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+	try {
+		assert.equal(inspect.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'privacy%'").get().n, 0);
+	} finally { inspect.close(); }
+	delete process.env.JIRO_PRIVACY_MINIMIZE;
 	process.env.JIRO_PRIVACY_REPORTING = '1';
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
 	await login('unknown');
 	await login('minimal');
 	assert.equal((await team(guest)).status, 422);

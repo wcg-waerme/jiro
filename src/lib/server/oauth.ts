@@ -1,3 +1,4 @@
+import { minimizeData } from '#lib/server/minimization.ts';
 import { knownAccount, prepareSubject, privacyGeneration, report } from './privacy.ts';
 import { env, getBuiltinModule } from 'node:process';
 import { join, isAbsolute } from 'node:path';
@@ -88,7 +89,7 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 	// A revoked legacy token no longer proves its owner's identity. Only reconnect an
 	// independently verified OAuth account whose switch was already recorded elsewhere.
 	if (flow.reconnect && !requiresOAuth(c.dir, c.site, me.accountId)) return null;
-	const user = env.JIRO_PRIVACY_REPORTING === '1' ? { id: me.accountId, name: '' }
+	const user = minimizeData() ? { id: me.accountId, name: '' }
 		: { id: me.accountId, name: me.displayName, avatar: me.avatarUrls?.['48x48'] };
 	const grant: Grant = { ...tokens, collected, site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
 	const pending = crypto.randomUUID();
@@ -134,7 +135,7 @@ export async function finish(c: Config, pending: string, current?: Session, acco
 			throw error;
 		}
 	}
-	return { session, user: reporting ? { id: grant.account, name: '' } : user, commit };
+	return { session, user: minimizeData() ? { id: grant.account, name: '' } : user, commit };
 }
 
 export function forget(s: Session) {

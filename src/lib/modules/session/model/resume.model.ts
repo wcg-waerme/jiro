@@ -12,7 +12,10 @@ let retired = false;
 
 export function startSession(m: Me) {
 	account = m;
-	if (!m.oauth) return Promise.resolve(true);
+	if (!m.oauth) {
+		watchStoredData();
+		return Promise.resolve(true);
+	}
 	// A 401 during a normal Jira request also retires this login. Do not
 	// mistake a display-name refresh for an account change.
 	me.listen((next, previous) => {
@@ -97,3 +100,28 @@ export function revalidate(force = false): Promise<boolean> {
 }
 
 export const sessionRetired = () => retired;
+
+// A returning device may have no active OAuth session. Confirm the public
+// installation policy without accessing an account or sending local identities.
+export function watchStoredData() {
+	let epoch = 0;
+	async function refresh() {
+		const current = ++epoch;
+		if (document.hidden || !navigator.onLine) return;
+		navigator.serviceWorker?.controller?.postMessage({ type: 'JIRO_RECHECK_PRIVACY' });
+		if (await cachePolicy() !== 'minimize' || epoch !== current) return;
+		await db.minimize(undefined, true);
+	}
+	const check = () => void refresh().catch(() => { /* Retry on the next foreground check. */ });
+	const events = ['online', 'offline', 'pageshow', 'focus'];
+	for (const event of events) window.addEventListener(event, check);
+	document.addEventListener('visibilitychange', check);
+	const timer = setInterval(check, 60_000);
+	check();
+	return () => {
+		epoch++;
+		clearInterval(timer);
+		for (const event of events) window.removeEventListener(event, check);
+		document.removeEventListener('visibilitychange', check);
+	};
+}

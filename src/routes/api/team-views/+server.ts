@@ -1,6 +1,7 @@
+import { minimizeData } from '#lib/server/minimization.ts';
 import { json } from '@sveltejs/kit';
 import { JIRO_READONLY } from '$app/env/private';
-import { env, getBuiltinModule } from 'node:process';
+import { getBuiltinModule } from 'node:process';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { config, credentials } from '#lib/server/oauth.ts';
@@ -32,7 +33,7 @@ const expand = 'expand=owner,sharePermissions,editPermissions,jql,favourite';
 // A shared layout may outlive its sidebar entry. In reporting mode keep only
 // status IDs and built-in categories, never labels, team names or other free text.
 function restricted(defaults: { facets?: string[] }) {
-	return env.JIRO_PRIVACY_REPORTING === '1' &&
+	return minimizeData() &&
 		defaults.facets?.some(value => !/^(s:[0-9]{1,20}|c:(To Do|In Progress|Done))$/.test(value));
 }
 

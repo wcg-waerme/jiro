@@ -124,7 +124,8 @@ export const adoptViews = (v: View[] = []) => (legacy = v);
 
 /** Each legacy view as a favourite filter, its Filter folded into its JQL and its Display carried over. */
 export async function migrate() {
-	while (legacy.length && db.canCache()) {
+	// A later policy change must not publish a previously held query.
+	while (legacy.length && db.canCache() && !me.get()?.oauth) {
 		const old = legacy[0];
 		const v = await saveFilter(old.name, withFilter(old.jql, chosenPeople.get()[old.id] ?? [], chosenFacets.get()[old.id] ?? [], reviewerField.get()), true);
 		if (displays.get()[old.id]) saveLayout(v.id, displays.get()[old.id]);
