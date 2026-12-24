@@ -1,0 +1,84 @@
+import { atom } from 'nanostores';
+import * as db from '#lib/shared/db/db.ts';
+import { JiraError, type Issue } from '#lib/shared/jira/api.ts';
+import { me } from '#lib/modules/session/model/session.model.ts';
+import { sameSession } from './service-request.ts';
+
+export const issues = atom<Record<string, Issue>>({});
+// Lists can contain any issue. Detail and permission reads only need a fence for their own key.
+export let accessRevision = 0;
+const revisions = new Map<string, number>();
+const hidden = new Set<string>();
+const listeners = new Set<(key: string) => void>();
+let session = 0;
+
+me.listen((_, previous) => {
+	if (!previous || sameSession(previous)) return;
+	session++;
+	accessRevision++;
+	revisions.clear();
+	hidden.clear();
+});
+
+export function readGuard(key?: string) {
+	const owner = session;
+	const version = () => key ? revisions.get(key) : accessRevision;
+	const started = version();
+	return () => owner === session && started === version();
+}
+
+export function invalidateIssueRead(key: string) {
+	revisions.set(key, ++accessRevision);
+}
+
+export function onIssueHidden(listener: (key: string) => void) {
+	listeners.add(listener);
+}
+
+// A new primary read or a new search row is positive evidence. An old linked
+// summary embedded in a different ticket is not.
+export function confirmVisible(key: string) {
+	hidden.delete(key);
+}
+
+export function visibleRefs(issue: Issue): Issue {
+	if (!hidden.size) return issue;
+	const parent = issue.parent && hidden.has(issue.parent.key);
+	const children = issue.subtasks?.some(child => hidden.has(child.key));
+	const links = issue.links?.some(link => hidden.has(link.issue.key));
+	if (!parent && !children && !links) return issue;
+	return {
+		...issue,
+		...(parent && { parent: null }),
+		...(children && { subtasks: issue.subtasks!.filter(child => !hidden.has(child.key)) }),
+		...(links && { links: issue.links!.filter(link => !hidden.has(link.issue.key)) })
+	};
+}
+
+/** Only call after a current, primary issue GET. A failed component never proves loss of the ticket. */
+export function hideOnDenial(key: string, error: unknown) {
+	if (!(error instanceof JiraError) || ![403, 404].includes(error.status)) return false;
+	invalidateIssueRead(key);
+	hidden.add(key);
+	const { [key]: _, ...others } = issues.get();
+	const changed: Issue[] = [];
+	for (const issue of Object.values(others)) {
+		const next = visibleRefs(issue);
+		if (next !== issue) changed.push(others[issue.key] = next);
+	}
+	const account = me.get();
+	issues.set(others);
+	if (account) void db.evictIssue(account, key);
+	if (changed.length) void db.putIssues(changed);
+	for (const listener of listeners) listener(key);
+	return true;
+}
+
+// Rollbacks of a pending edit can arrive after the issue disappeared.
+// Keep unsent work in its own stores, never revive a downloaded snapshot.
+export function put(issue: Issue) {
+	if (!issue.key || hidden.has(issue.key)) return;
+	const next = visibleRefs(issue);
+	issues.set({ ...issues.get(), [issue.key]: next });
+	void db.putIssues([next]);
+}

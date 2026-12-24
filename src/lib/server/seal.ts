@@ -9,7 +9,6 @@ const key = (secret: string) => {
 		);
 	return keys.get(secret)!;
 };
-const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 /** `text` sealed with `secret`; as it is with none (no JIRO_SECRET set). */
@@ -17,7 +16,8 @@ export async function seal(text: string, secret?: string): Promise<string> {
 	if (!secret) return text;
 	const iv = crypto.getRandomValues(new Uint8Array(12));
 	const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await key(secret), new TextEncoder().encode(text)));
-	return PREFIX + b64(new Uint8Array([...iv, ...body]));
+	// Large recovery checkpoints would exceed the argument limit of String.fromCharCode(...bytes).
+	return PREFIX + Buffer.concat([iv, body]).toString('base64url');
 }
 
 /**

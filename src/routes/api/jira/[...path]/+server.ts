@@ -1,3 +1,4 @@
+import { minimizeData } from '#lib/server/minimization.ts';
 import { json } from '@sveltejs/kit';
 import { JIRO_HOSTS, JIRO_READONLY } from '$app/env/private';
 import { inert, reach } from '#lib/server/guard.ts';
@@ -7,9 +8,8 @@ import { health, inspectChart } from '#lib/server/chart-health.ts';
 import { credentials } from '#lib/server/oauth.ts';
 import { redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import type { RequestHandler } from './$types';
-
-// searching is a POST that only reads
-const SEARCH = /^api\/[23]\/search(\/jql)?$/;
+import { jiraCache } from '#lib/server/jira-cache.ts';
+import { searchPath } from '#lib/server/jira-read.ts';
 
 /**
  * /api/jira/<host>/<path> → <site>/rest/<path> with that site's credentials. Browsers can't call Jira themselves (no
@@ -27,7 +27,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 	if ((request.method !== 'GET' || expected) && (expected ?? undefined) !== s.sessionId)
 		return json({ error: 'Session changed. Sign in again.' }, { status: 401 });
 	// JIRO_READONLY=1 (.env in development, against a real Jira): nothing but reads reaches it
-	if (JIRO_READONLY && request.method !== 'GET' && !SEARCH.test(params.path)) {
+	if (JIRO_READONLY && request.method !== 'GET' && !searchPath.test(params.path)) {
 		return json({ error: 'Read-only (JIRO_READONLY): nothing was sent to Jira' }, { status: 403 });
 	}
 	// bytes as they came: JSON, or an attachment's multipart form
@@ -53,25 +53,27 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 			asked.searchParams.set('redirect', media ? 'true' : 'false');
 			if (file[1] === 'thumbnail') asked.searchParams.set('fallbackToDefault', 'false');
 		}
-		const { res } = await reach(asked.href, {
-			method: request.method,
+		const send = async (validator?: string, listUrl?: string) => (await reach(listUrl ?? asked.href, {
+			method: listUrl ? 'GET' : request.method,
 			redirect: chart || media || grant ? 'manual' : 'follow',
 			headers: {
+				...(validator ? { 'If-None-Match': validator } : {}),
 				Authorization: grant?.authorization ?? authorization(s),
 				Accept: file ? '*/*' : request.headers.get('Accept') ?? 'application/json',
 				...(file ? { 'Accept-Encoding': 'identity' } : {}),
 				// The one-byte range identifies the internal probe. Upstream it can elicit a
 				// partial file without a Location header. Preserve ranges for actual media seeks.
 				...(!media && request.headers.has('Range') ? { Range: request.headers.get('Range')! } : {}),
-				...(body?.byteLength ? { 'Content-Type': request.headers.get('Content-Type') ?? 'application/json' } : {}),
+				...(!listUrl && body?.byteLength ? { 'Content-Type': request.headers.get('Content-Type') ?? 'application/json' } : {}),
 				// JSM's temporary file endpoint requires explicit opt-in on some sites.
 				...(/^servicedeskapi\/servicedesk\/\d+\/attachTemporaryFile$/.test(params.path) && request.method === 'POST'
 					? { 'X-ExperimentalApi': 'opt-in' } : {}),
 				// Jira's XSRF check refuses API writes without it
 				'X-Atlassian-Token': 'no-check'
 			},
-			body
-		}, grant ? 'api.atlassian.com' : JIRO_HOSTS);
+			body: listUrl ? undefined : body
+		}, grant ? 'api.atlassian.com' : JIRO_HOSTS)).res;
+		const res = await jiraCache.run({ request, path: params.path, url: asked.href, body, auth: grant?.access }, send);
 		if (chart && (await inspectChart(chart, auth, res)) === false) {
 			void res.body?.cancel().catch(() => {});
 			return json({ error: 'Sprint history is unavailable' }, { status: 502 });
@@ -87,7 +89,7 @@ const proxy: RequestHandler = async ({ params: p, url, request, cookies }) => {
 		const headers = new Headers({
 			'Content-Type': type,
 			// Jira preferences are account data even when returned as plain text.
-			'Cache-Control': !file && !chart && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
+			'Cache-Control': !minimizeData() && !file && !chart && res.ok && !type.includes('json') && !params.path.endsWith('/mypreferences') ? 'private, max-age=86400' : 'no-store',
 			// an attachment opens under Jiro's address: an HTML or SVG one must run nothing here
 			...inert(type)
 		});

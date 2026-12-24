@@ -1,16 +1,19 @@
+import { ordinaryAccess } from '#lib/shared/jira/issue-access.ts';
 // The issues Jiro knows, kept in SQLite (db.ts): fetching one in full, what its fields are, what the user has read.
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { api, DETAIL, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
+import { api, FIELDS, JiraError, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { pinsOf, stats, type Meta, type Opt } from '#lib/shared/jira/fields.ts';
 import { mediaUuid, redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
 import { flush, queue } from './queue.model.ts';
 import { projectKind, sameSession } from './service-request.ts';
+import { completeHistory, primaryIssue, truncated } from './issue-details.ts';
 import { cloudComments } from './comments.ts';
 
-export const issues = atom<Record<string, Issue>>({});
+import { confirmVisible, hideOnDenial, issues, put, readGuard } from './issue-reads.ts';
+export { accessRevision, invalidateIssueRead, issues, put } from './issue-reads.ts';
 
 /** Resolve only the current site's issue links, without fetching or copying issue data into the document. */
 export function linkedIssue(url: URL) {
@@ -59,12 +62,6 @@ export function sprintChange(issue: Issue, sprint: Sprint | null): Partial<Issue
 	return { sprint, props };
 }
 
-/** Shows the issue as it is now and keeps it. */
-export function put(issue: Issue) {
-	issues.set({ ...issues.get(), [issue.key]: issue });
-	db.putIssues([issue]);
-}
-
 // rich text (description, comments) goes through v3 on Cloud, where it is ADF; v2's wiki markup is all Server/DC has
 export const path = (key: string, rich = false) => `api/${rich && me.get()?.kind === 'cloud' ? 3 : 2}/issue/${encodeURIComponent(key)}`;
 
@@ -81,14 +78,7 @@ export async function mediaIdOf(id: string): Promise<string | undefined> {
 	if (res.ok) return mediaUuid(res.headers.get('X-Jiro-Media-Id')) ?? redirectedMediaId(res.headers.get('X-Jira-Location'));
 }
 
-const opening = new Map<string, Promise<void>>();
-// A newer permission check takes precedence over detail requests still in flight.
-// A full list response begun before an access change may still contain protected data.
-export let accessRevision = 0;
-export function invalidateIssueRead(key: string) {
-	opening.delete(key);
-	accessRevision++;
-}
+const opening = new Map<string, { promise: Promise<void>; inbox: boolean; current: () => boolean }>();
 me.listen((_, previous) => { if (previous && !sameSession(previous)) opening.clear(); });
 
 /**
@@ -97,29 +87,46 @@ me.listen((_, previous) => { if (previous && !sameSession(previous)) opening.cle
  * (a prefetch and the opening share it); `fresh`: a new one anyway, after a change.
  */
 export function open(key: string, fresh = false): Promise<void> {
-	let p = fresh ? undefined : opening.get(key);
-	if (!p) {
-		const account = me.get();
-		p = fetchIssue(key, () => opening.get(key) === p && sameSession(account))
-			.finally(() => opening.get(key) === p && opening.delete(key));
-		opening.set(key, p);
-	}
-	return p;
+	return requestIssue(key, fresh ? 'fresh' : 'detail');
 }
 
-async function fetchIssue(key: string, current: () => boolean) {
+export function readInboxIssue(key: string) {
+	return requestIssue(key, 'inbox');
+}
+
+function requestIssue(key: string, mode: 'detail' | 'fresh' | 'inbox') {
+	const account = me.get();
+	const inbox = mode === 'inbox' && !!account?.oauth && account.kind === 'cloud';
+	const existing = opening.get(key);
+	// A user opening the ticket needs transitions immediately. A background
+	// refresh may join that read, but must never delay it or overwrite it.
+	if (existing?.current() && mode !== 'fresh' && (inbox || !existing.inbox)) return existing.promise;
+	const valid = readGuard(key);
+	const current = () => valid() && opening.get(key)?.promise === promise && sameSession(account);
+	const promise: Promise<void> = fetchIssue(key, current, inbox).finally(() => {
+		if (opening.get(key)?.promise === promise) opening.delete(key);
+	});
+	opening.set(key, { promise, inbox, current });
+	return promise;
+}
+
+async function fetchIssue(key: string, current: () => boolean, inbox: boolean): Promise<void> {
 	try {
 		await flush();
 		if (!current()) return;
-		// transitions cost Jira the most (about half of the whole answer's time): asked apart, with the changelog, so the
-		// issue shows first and its status picker and changes follow
 		const cloud = me.get()!.kind === 'cloud';
-		const slow = api('GET', `${path(key)}?fields=status&expand=transitions,changelog`);
-		slow.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
-		const raw = await api('GET', `${path(key, true)}?fields=${DETAIL.join(',')}&expand=names,schema`);
+		// Inbox needs the same comments and change history, but no workflow
+		// actions. Interactive opens still show the detail before transitions.
+		const slow = inbox ? undefined : api('GET', `${path(key)}?fields=status&expand=transitions,changelog`);
+		slow?.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
+		const raw = await primaryIssue(path(key, true), inbox, issues.get()[key], current).catch((e) => {
+			if (current() && hideOnDenial(key, e)) fail(e);
+			throw e;
+		});
 		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
+		confirmVisible(issue.key);
 		const embedded = issue.comments ?? [];
 		// The initial detail can omit relationships. Keep known parents until the
 		// dedicated list arrives, and never replace pending edits with a stale GET.
@@ -130,44 +137,78 @@ async function fetchIssue(key: string, current: () => boolean) {
 			for (const c of embedded) c.parentId ??= parents.get(c.id);
 		}
 		sprintOf(issue, raw);
-		// until the rest arrives: the last known changes, and transitions while the status is the same
-		issue.history = cached?.history;
+		// Only an interactive open will refresh actions and epic children.
+		// Never carry old access to either into a background update.
+		if (!inbox) {
+			issue.history = cached?.history;
+			if (cached?.status.id === issue.status.id) issue.transitions = cached.transitions;
+			if (raw.fields.issuetype?.hierarchyLevel > 0) issue.subtasks = cached?.subtasks;
+		}
 		// the team comes with a view's sync, which knows the Team field's id
 		issue.team = cached?.team;
 		issue.start = cached?.start;
 		issue.reviewers = cached?.reviewers;
 		if (issue.sprint === undefined) issue.sprint = cached?.sprint;
-		if (cached?.status.id === issue.status.id) issue.transitions = cached.transitions;
 		// the files' media ids found last time: the text shows its files at once
 		const ids = new Map(cached?.attachments?.map((a) => [a.id, a.mediaId]));
 		issue.attachments = issue.attachments?.map((a) => ({ ...a, mediaId: ids.get(a.id) }));
-		// an epic's issues come from a search below: the last ones meanwhile
-		if (raw.fields.issuetype?.hierarchyLevel > 0) issue.subtasks = cached?.subtasks;
+		const page = raw.fields.comment;
+		const service = projectKind(issue) === 'service';
+		const incomplete = !page || page.startAt > 0 || page.total > embedded.length;
+		// Only the interactive Jira thread needs parent IDs that a complete
+		// expansion can omit. JSM keeps its own visibility flags, including unknown.
+		const readComments = cloud && !pending && (incomplete ||
+			(!service && (embedded.length && (!inbox || page.total == null) || cached?.comments?.some(c => c.pending))));
+		const combined = inbox && !!issue.history;
+		const pagedHistory = cloud && truncated(raw.changelog);
+		if (combined && !readComments && !pagedHistory && !pending) issue.detailed = issue.updated;
 		put(issue);
-		learn(issue);
-		const readComments = cloud && !pending && projectKind(issue) !== 'service' &&
-			(embedded.length || raw.fields.comment?.total || !raw.fields.comment || cached?.comments?.some((c) => c.pending));
-		const comments = readComments && cloudComments(path(key, true) + '/comment', current, embedded).then((all) => {
-			const now = issues.get()[key];
-			if (current() && now && now.comments === issue.comments && now.updated === issue.updated) put({ ...now, comments: all });
-		}).catch((e) => {
-			// A site can deny the dedicated endpoint. The embedded comments are still usable.
+		if (!inbox) learn(issue);
+		if (combined && !readComments && !pagedHistory) return;
+		const comments = readComments ? cloudComments(path(key, true) + '/comment', current, embedded, ordinaryAccess(raw.fields)).catch((e) => {
 			if (current() && e?.status === 401) fail(e);
-		});
-		// ponytail: an epic's first 100 issues
-		const kids = raw.fields.issuetype?.hierarchyLevel > 0 ? search(me.get()!.kind, `parent = ${key} ORDER BY created ASC`, FIELDS, 100) : null;
-		// A refused changelog or child search should neither delay nor discard working inline images.
-		const details = Promise.all([slow, kids]).then(([late, children]) => {
+			// A refused page cannot revoke the parent or confirm a partial scan.
+			if (!incomplete && (e?.status === 403 || e?.status === 404)) return embedded;
+		}).then((all) => {
 			const now = issues.get()[key];
-			if (!current() || !now || now.updated !== issue.updated || now.status.id !== issue.status.id) return;
-			const full = normalize({ ...raw, changelog: late.changelog, transitions: late.transitions });
-			const subtasks = children?.map((r) => {
-				const c = normalize(r);
-				return { key: c.key, summary: c.summary, status: c.status, type: c.type, typeIcon: c.typeIcon };
+			if (!all || !current() || !now || now.comments !== issue.comments || now.updated !== issue.updated) return false;
+			put({ ...now, comments: all });
+			return true;
+		}) : !pending;
+		const latest = () => {
+			const now = issues.get()[key];
+			return current() && now?.updated === issue.updated && now?.status.id === issue.status.id ? now : undefined;
+		};
+		// A refused secondary request never discards independently authorized
+		// comments, images or the ticket. Actions remain usable while history pages load.
+		const enrich = async () => {
+			const kids = !inbox && raw.fields.issuetype?.hierarchyLevel > 0 ?
+				search(me.get()!.kind, `parent = ${key} ORDER BY created ASC`, FIELDS, 100) : null;
+			const fallback = () => api('GET', path(key) + '?fields=status&expand=changelog').catch((e) => {
+				if (e?.status === 403 || e?.status === 404) return {};
+				throw e;
 			});
-			put({ ...now, history: full.history, detailed: now.updated, transitions: full.transitions, ...(subtasks && { subtasks }) });
-		}).catch((e) => { if (current()) fail(e); });
-		const missing = cloud && issue.attachments?.filter((a) => !a.mediaId);
+			const [late, children] = await Promise.all([combined ? raw : slow ?? fallback(), kids]);
+			const now = latest();
+			if (!now) return;
+			if (!combined) {
+				const full = normalize({ ...raw, changelog: late.changelog, transitions: late.transitions });
+				const subtasks = children?.map((r) => {
+					const c = normalize(r);
+					return { key: c.key, summary: c.summary, status: c.status, type: c.type, typeIcon: c.typeIcon };
+				});
+				put({ ...now, history: full.history, transitions: full.transitions, ...(subtasks && { subtasks }) });
+			}
+			if (cloud && truncated(late.changelog)) {
+				const changelog = await completeHistory(path(key, true), late.changelog, current);
+				const live = latest();
+				if (!live || !changelog) return;
+				put({ ...live, history: normalize({ ...raw, changelog }).history });
+			}
+			return true;
+		};
+		const details = enrich().catch((e) => { if (current() && e instanceof JiraError) fail(e); });
+		const missing = !inbox && cloud && issue.attachments?.filter((a) => !a.mediaId);
 		if (missing && missing.length) {
 			// Merge by attachment ID into the latest issue. Uploads and removals can finish while we wait.
 			const media = new Map(await Promise.all(missing.map(async (a) => [a.id, await mediaIdOf(a.id)] as const)));
@@ -176,14 +217,16 @@ async function fetchIssue(key: string, current: () => boolean) {
 				put({ ...now, attachments: now.attachments.map((a) => a.mediaId ? a : { ...a, mediaId: media.get(a.id) }) });
 			}
 		}
-		await Promise.all([details, comments]);
+		const [historyReady, commentsReady] = await Promise.all([details, comments]);
+		const live = latest();
+		if (live && historyReady && commentsReady) put({ ...live, detailed: live.updated });
 	} catch (e) {
 		if (current()) fail(e);
 	}
 }
 
 export const metaKey = (i: Pick<Issue, 'project' | 'type'>) => `${i.project.key}/${i.type}`;
-const learning = new Set<string>();
+const learning = new Map<string, () => boolean>();
 
 /**
  * The fields of the issue's project and type: which its edit screen has (Jira's word on what is a real property), and
@@ -193,29 +236,33 @@ export async function learn(issue: Issue) {
 	const id = metaKey(issue);
 	const old = fieldMeta.get()[id];
 	// meta from before stages were counted, or Jira's pins read, is learned again at once
-	if ((old?.stages && old.pinned && Date.now() - old.at < 3600_000) || learning.has(id) || !me.get()) return;
-	learning.add(id);
+	if ((old?.stages && old.pinned && Date.now() - old.at < 3600_000) || learning.get(id)?.() || !me.get()) return;
+	const valid = readGuard(issue.key);
+	learning.set(id, valid);
 	try {
 		const fields = Object.fromEntries(
 			Object.entries(await editable(issue))
 				.filter(([f]) => !OWN.has(f))
 				.map(([f, x]) => [f, { name: x.name, schema: x.schema }])
 		);
+		if (!valid()) return;
 		const q = (s: string) => `"${s.replace(/["\\]/g, '\\$&')}"`;
 		// ponytail: 200 recent issues sample a project; more is more requests per hour
 		const sample = Object.keys(fields).length
 			? await search(me.get()!.kind, `project = ${q(issue.project.key)} AND issuetype = ${q(issue.type)} AND updated >= -60d ORDER BY updated DESC`, [...Object.keys(fields), 'status'], 200)
 			: [];
+		if (!valid()) return;
 		// ponytail: Jira's pins are an undocumented preference (Cloud's new issue view); gone or changed, none, and Jiro's own pins still work
 		const pinned = me.get()!.kind === 'cloud' ? await fetch(rest(`api/3/mypreferences?key=${encodeURIComponent(`jira.user.issue.details.pinned-fields.${issue.project.key}`)}`))
 						.then((r) => (r.ok ? r.text() : ''))
 						.then(pinsOf, () => []) : [];
+		if (!valid()) return;
 		fieldMeta.set({ ...fieldMeta.get(), [id]: { at: Date.now(), ...stats(sample, fields), pinned } });
 		db.set('fields', fieldMeta.get());
 	} catch {
 		// no meta: the issue shows its own properties only, and tries again on the next opening
 	} finally {
-		learning.delete(id);
+		if (learning.get(id) === valid) learning.delete(id);
 	}
 }
 
@@ -246,13 +293,15 @@ export function restoreEditable(kept: typeof editmeta = {}) {
 export function editable(issue: Issue): Promise<Record<string, Editable>> {
 	const id = metaKey(issue);
 	if (!editables.has(id)) {
+		const valid = readGuard(issue.key);
 		const p = api('GET', `${path(issue.key)}/editmeta`).then((em) => {
+			if (!valid() || editables.get(id) !== p) throw new Error('Issue access changed.');
 			const fields = Object.fromEntries(Object.entries<any>(em.fields ?? {}).map(([f, x]) => [f, editableOf(x)]));
 			editmeta = { ...editmeta, [id]: fields };
 			db.set('editmeta', editmeta);
 			return fields;
 		});
-		p.catch(() => editables.delete(id));
+		p.catch(() => { if (editables.get(id) === p) editables.delete(id); });
 		editables.set(id, p);
 	}
 	return editmeta[id] ? Promise.resolve(editmeta[id]) : editables.get(id)!;
@@ -320,6 +369,7 @@ const KEY = /^[A-Z][A-Z0-9_]+-\d+$/i;
  * (a key typed: that issue). `except`: the issue itself.
  */
 export async function findIssues(query: string, except: string, early?: (found: Ref[]) => void): Promise<Ref[]> {
+	const valid = readGuard();
 	const q = query.trim().toLowerCase();
 	const asRef = (i: Issue): Ref => ({ key: i.key, summary: i.summary, status: i.status, type: i.type, typeIcon: i.typeIcon });
 	const found = new Map<string, Ref>();
@@ -333,7 +383,7 @@ export async function findIssues(query: string, except: string, early?: (found: 
 			// offline, or no such key: the cached ones
 		}
 	}
-	return [...found.values()].slice(0, 10);
+	return valid() ? [...found.values()].slice(0, 10) : [];
 }
 
 /** People Jira's user search found, by id: kept (SQLite), so a picker has them at once next time, offline too. */
@@ -354,7 +404,8 @@ export const people = computed([issues, known, me], (all, k, m) => {
 // suggestions out of that permission picker.
 export async function directoryUsers(q: string): Promise<User[]> {
 	const cloud = me.get()?.kind === 'cloud';
-	const r: any[] = await api('GET', cloud ? `api/3/user/search?query=${encodeURIComponent(q)}&maxResults=20` : `api/2/user/search?username=${encodeURIComponent(q)}&maxResults=20`);
+	const r: any[] = await api('GET', cloud ? `api/3/user/search?query=${encodeURIComponent(q)}&maxResults=20` : `api/2/user/search?username=${encodeURIComponent(q)}&maxResults=20`,
+		undefined, cloud ? { content: 'profiles' } : undefined);
 	return r.filter((u) => (!u.accountType || u.accountType === 'atlassian') && u.active !== false && (!cloud || u.accountId)).map((u) => user(u)!).filter((u) => u.id && u.name);
 }
 

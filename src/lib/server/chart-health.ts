@@ -1,27 +1,9 @@
-import { env } from 'node:process';
+import { notify } from './report-health.ts';
 import { validChart, type Chart } from '../shared/jira/sprint-chart.ts';
 
 type Mode = 'oauth' | 'token';
 type Outcome = 'ok' | 'missing' | 'server' | 'format' | 'network';
-type Event = { source: 'jiro.sprint'; chart: Chart; auth: Mode; state: 'unavailable' | 'recovered'; reason: Outcome };
-
-async function notify(event: Event) {
-	// No URL, site, board, sprint, user, headers or response data in the event.
-	console.warn(JSON.stringify(event));
-	if (!env.JIRO_REPORT_ALERT_URL) return;
-	try {
-		const url = new URL(env.JIRO_REPORT_ALERT_URL);
-		if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
-		const result = await fetch(url, {
-			method: 'POST', redirect: 'error', signal: AbortSignal.timeout(4000),
-			headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(event)
-		});
-		await result.body?.cancel();
-		if (!result.ok) throw new Error();
-	} catch {
-		console.warn('Jiro sprint alert delivery failed');
-	}
-}
+export type Event = { source: 'jiro.sprint'; chart: Chart; auth: Mode; state: 'unavailable' | 'recovered'; reason: Outcome };
 
 // A bounded set of counters per process. No polling and no Jira data stored.
 export function healthMonitor(send: (event: Event) => void = notify, now = Date.now) {

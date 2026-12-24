@@ -3,6 +3,9 @@
 import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import type { Issue } from '#lib/shared/jira/api.ts';
+import { me } from '#lib/modules/session/model/session.model.ts';
+import { sameSession } from './service-request.ts';
+import { onIssueHidden } from './issue-reads.ts';
 import type { Event } from './events.ts';
 
 /**
@@ -72,6 +75,41 @@ const asked = new Map<string, number>();
 const polling = new Map<string, ReturnType<typeof setTimeout>>();
 // the issue each MR was asked for: whose Inbox line its pipeline's end is
 const issueOf = new Map<string, string>();
+const requests = new Map<string, symbol>();
+
+onIssueHidden(key => {
+	const { [key]: _, ...rest } = linked.get();
+	linked.set(rest);
+	const states = { ...mrs.get() };
+	for (const [url, owner] of issueOf) {
+		if (owner !== key) continue;
+		clearTimeout(polling.get(url));
+		polling.delete(url);
+		requests.delete(url);
+		issueOf.delete(url);
+		asked.delete(url);
+		delete states[url];
+	}
+	mrs.set(states);
+	const keep = pipelineEvents.get().filter(e => e.key !== key);
+	if (keep.length !== pipelineEvents.get().length) {
+		pipelineEvents.set(keep);
+		void db.set('pipelines', keep);
+	}
+});
+
+me.listen((_, previous) => {
+	if (!previous || sameSession(previous)) return;
+	for (const timer of polling.values()) clearTimeout(timer);
+	polling.clear();
+	requests.clear();
+	issueOf.clear();
+	asked.clear();
+	mrs.set({});
+	linked.set({});
+	pipelineEvents.set([]);
+});
+
 // four at a time: a list of issues mustn't fire fifty at GitLab
 // ponytail: a request or two per MR; GitLab's GraphQL takes a project's MRs in one, if lists of hundreds come
 const LANES = 4;
@@ -101,16 +139,22 @@ export function loadMr(url: string, key?: string, force = false) {
 	if (key) issueOf.set(url, key);
 	if (!m || (!force && Date.now() - (asked.get(url) ?? 0) < FRESH)) return Promise.resolve();
 	asked.set(url, Date.now());
+	const request = Symbol();
+	requests.set(url, request);
+	const current = () => requests.get(url) === request;
 	const [, host, project, iid] = m;
 	return queued(async () => {
+		if (!current()) return;
 		try {
 			const res = await fetch(`/api/gitlab/${host}/api/v4/projects/${encodeURIComponent(project)}/merge_requests/${iid}`);
 			const d: any = await res.json().catch(() => ({}));
+			if (!current()) return;
 			if (d.token === false) return set(url, { token: host });
 			if (!res.ok) return set(url, { error: d.error ?? d.message ?? `GitLab answered ${res.status}` });
 			const p = d.head_pipeline;
 			const pipeline: string | null = p?.status ?? null;
 			const job = pipeline === 'failed' ? await failedJob(host, p.project_id, p.id) : undefined;
+			if (!current()) return;
 			const was = mrs.get()[url];
 			const at = d.merged_at ?? d.closed_at ?? d.created_at;
 			set(url, { state: d.state, title: d.title, draft: d.draft, ref: d.references?.full, at, files: d.changes_count ?? undefined, pipeline, pipelineUrl: p?.web_url, job });
@@ -128,7 +172,9 @@ export function loadMr(url: string, key?: string, force = false) {
 			}
 		} catch {
 			// offline: what was known stays
-			asked.delete(url);
+			if (current()) asked.delete(url);
+		} finally {
+			if (current()) requests.delete(url);
 		}
 	});
 }

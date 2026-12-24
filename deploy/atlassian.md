@@ -14,8 +14,9 @@ Production sign-in can go live independently of a development sandbox. Keep both
 2. In the [Atlassian developer console](https://developer.atlassian.com/console/myapps/), select **Create → OAuth 2.0 integration**. Under **Authorization**, configure OAuth 2.0 (3LO) with the exact callback `https://<app-host>/api/oauth/callback` on your Jiro origin. Under **Permissions**, add the APIs and scopes below. Check the [requested list](../src/lib/shared/jira/oauth.ts) against your console, especially the granular user preference scopes.
 3. From **Settings**, supply the client ID and secret as `JIRO_OAUTH_CLIENT_ID` and `JIRO_OAUTH_CLIENT_SECRET` in the protected deployment environment. Keep secrets out of the checkout. Redact callback queries, authorization headers and cookies from logs.
 4. Set `JIRO_DATA_PATH` to an existing absolute path outside the checkout, writable only by the container's node user (UID 1000, directory mode 0700). Apply [the OAuth overlay](compose.oauth.yaml) after the [base file](../compose.production.yaml). Without Compose, set `JIRO_DATA_DIR` to the writable directory in the container. Use a single application process with a persistent local filesystem. Keep this directory outside the web root.
-5. Restrict access to Jiro to the intended audience. Initially only the app owner can authorize it. To allow other accounts, [enable sharing under **Distribution**](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/#distributing-your-oauth-2-0--3lo--apps). This does not publish a Marketplace listing or restrict users to your organization. Atlassian may display a warning for an unreviewed integration.
-6. Confirm that `GET /api/oauth` returns the intended site. A null site means OAuth is disabled. Choose **Continue with Atlassian** and verify the site, account and read access in a browser and the installed web app. The callback must return to the same browser profile. Authorizing an additional site in Atlassian must never change the selected site.
+5. Before changing distribution, review [personal data reporting](privacy.md). The optional worker tracks OAuth grant subjects, including former sessions, and live structured subjects in the optional content cache. It limits downloaded data on updated clients. Do not attest to reporting for an entire deployment until every retained data source has been assessed.
+6. Restrict access to Jiro to the intended audience. Initially only the app owner can authorize it. To allow other accounts, [enable sharing under **Distribution**](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/#distributing-your-oauth-2-0--3lo--apps). This does not publish a Marketplace listing or restrict users to your organization. Atlassian may display a warning for an unreviewed integration.
+7. Confirm that `GET /api/oauth` returns the intended site. A null site means OAuth is disabled. Choose **Continue with Atlassian** and verify the site, account and read access in a browser and the installed web app. The callback must return to the same browser profile. Authorizing an additional site in Atlassian must never change the selected site.
 
 | Purpose | Requested access |
 | --- | --- |
@@ -27,6 +28,8 @@ Production sign-in can go live independently of a development sandbox. Keep both
 | Rotating refresh tokens | `offline_access` |
 
 Existing integrations need the new role and JQL scopes in the console. Sign in with Atlassian again to consent to them. Jiro requests `offline_access` in the authorization URL. Jira permissions and product access still apply. Check token renewal and test creation, edits, attachments, threads, preferences, boards and service requests against the sandbox. Some Jira endpoints may be unavailable to OAuth apps even with the listed scopes. No consent for other products is requested.
+
+The optional [OAuth read cache](privacy.md#oauth-read-cache) is independently configurable and disabled by default. It requires no additional OAuth scopes. Issue, list, comment, directory and inline image caching each need an explicit [content opt-in](privacy.md#opt-in-to-content-by-category) and a local inventory. Test authenticated validators and permission changes per installation.
 
 ## Switch an existing token account
 
@@ -43,13 +46,19 @@ For shared sidebar placement, use two accounts signed in with Atlassian. As the 
 
 `views.sqlite` stores the Jira cloud ID, filter ID, optional icon, optional shared display defaults and a revision. Personal overrides stay in Jira preferences. Shared defaults exclude people and user filters. Confirm that changing an icon preserves defaults and that removing placement leaves the defaults available. The catalog checks [Jira filter visibility](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-filters/) in the current user's session. Choosing **Remove from sidebars** leaves the original Jira filter and personal stars intact.
 
-`grants.sqlite` holds encrypted OAuth grants. The httpOnly session cookie carries an opaque handle. Sign-out deletes the matching grant. Sessions expire after 30 days, unfinished logins after ten minutes. Expired records are purged during subsequent logins. Revoke the app in Atlassian to withdraw provider access. Do not back up or restore grants. Losing the database or rotating the sealing secret requires a fresh login.
+`grants.sqlite` holds encrypted OAuth grants. The httpOnly session cookie carries an opaque handle. Sign-out deletes the matching grant. Sessions expire after 30 days, unfinished logins after ten minutes. Refresh cannot extend the original deadline. Expired records are rejected immediately and swept on startup and during periodic maintenance. With inventory or reporting enabled, sealed account references and reporting schedules can outlive sign-out. See the [retention and recovery gates](privacy.md). Revoke the app in Atlassian to withdraw provider access. Exclude the live session database and its journals from backups. Use the separate encrypted checkpoint for the register. Losing the database or rotating the sealing secret requires a fresh login.
 
 `upgrades.sqlite` holds a digest of each site and account that switched. Preserve this file across releases and restores. Losing it, reverting to a release without the check or removing the OAuth site and data directory can reopen token access. Keep the site and directory mounted while repairing client settings. Keep the installation private until its access policy is restored.
 
-## Back up and restore shared views and sign-in choices
+## Back up and restore
 
-Configure restricted, encrypted off-host backups before the first account switches. Run the following in the application container. Each database is created on first use. Check any missing file against the features in use. SQLite takes a consistent snapshot of each database while Jiro is running.
+Set up protected off-host storage before the first account switches. Rehearse a restore in isolation. Keep keys under separate custody and preserve the original client and site binding. Keep encrypted copies for 30 days on a rolling basis and test restoration quarterly.
+
+**Inventory or reporting enabled, including previously enabled installations.** Follow the [offline checkpoint and reconciliation procedure](recovery.md). Include the subject register, review state, delivery holds and any later decisions. Do not rely on the two snapshots below. Resolve uncertain submissions before taking a checkpoint.
+
+### Installations with no reporting history
+
+Quiesce writers and run the following in the application container with a restricted umask and encrypted storage. The temporary snapshots are ordinary database files. Do not transfer or retain unencrypted copies. Each database is created on first use. Check any missing file against the features in use. SQLite takes a consistent snapshot of each database while Jiro is running.
 
 ```sh
 node --input-type=module <<'JS'

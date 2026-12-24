@@ -8,7 +8,7 @@ COPY src src
 COPY static static
 COPY tests tests
 COPY tsconfig.json vite.config.ts ./
-RUN bun run check && bun test && bun run build && node tests/oauth.mjs
+RUN bun run check && bun test && bun run build && node tests/oauth.mjs && node tests/oauth.mjs --content && node --test tests/jira-cache.mjs tests/privacy.mjs tests/privacy-worker.mjs && node tests/privacy-startup.mjs && node tests/privacy-recovery.mjs
 
 FROM node:24-bookworm-slim
 WORKDIR /app

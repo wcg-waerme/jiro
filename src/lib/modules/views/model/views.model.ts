@@ -1,7 +1,9 @@
 // The public view model coordinates navigation and background discovery. Search, Jira filter
 // management and per-list sync each own their state. The cache and pages use the same exports.
+import { computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { api, JiraError, user, type Me, type View } from '#lib/shared/jira/api.ts';
+import { currentProfile } from '#lib/modules/session/model/resume.model.ts';
 import { fail, me, unreachable } from '#lib/modules/session/model/session.model.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { findReleases, RELEASES, releases } from './releases.model.ts';
@@ -36,16 +38,45 @@ let warming: Promise<void> | undefined;
  * Syncs every view one after another, so switching to one shows it current; then looks for filters and boards, and
  * syncs the boards. One run at a time.
  */
-export const warm = (): Promise<void> => (warming ??= warmAll().finally(() => (warming = undefined)));
+export function warm(): Promise<void> {
+	if (warming) return warming;
+	const pending = warmAll().finally(() => { if (warming === pending) warming = undefined; });
+	return warming = pending;
+}
+
+const warmTargets = computed([views, favoriteIds, drafts], (all, pins, edits) =>
+	all.filter(v => !v.id.startsWith('f-') || pins.has(v.id)).map(v => drafted(v, edits)));
+
+// Opening an initial view already leads into warm(). Include any other
+// scheduled consumers of that same query in the first network request.
+export function syncInitial(view: View, force = false) {
+	const targets = warmTargets.get();
+	const planned = targets.some(v => v.id === view.id && v.jql === view.jql);
+	return sync(view, force, undefined, false, planned ? targets : []);
+}
 
 async function warmAll() {
-	for (const v of views.get()) if (!v.id.startsWith('f-') || favoriteIds.get().has(v.id)) await sync(drafted(v, drafts.get()));
-	await fillInbox();
-	await discover();
-	for (const b of boards.get()) if (me.get() && !hiddenHere().includes(b.id)) await sync(b, false, BOARD_FRESH, true);
-	// the releases to come, as the boards: what is in each shows at once; a released one syncs when it is opened
+	const account = me.get();
+	// The user may edit or unpin a later view while an earlier one is loading.
+	for (const { id } of warmTargets.get()) {
+		if (!sameSession(account)) return;
+		const targets = warmTargets.get();
+		const live = targets.find(v => v.id === id);
+		if (live) await sync(live, false, undefined, false, targets);
+	}
+	if (!sameSession(account)) return;
+	await Promise.all([discover(), fillInbox()]);
+	for (const b of boards.get()) {
+		if (!sameSession(account)) return;
+		if (!hiddenHere().includes(b.id)) await sync(b, false, BOARD_FRESH, true);
+	}
+	if (!sameSession(account)) return;
+	// The releases to come, as the boards: what is in each shows at once.
 	await findReleases(projects.get().map((p) => p.id.slice(2)));
-	for (const r of releases.get()) if (me.get() && !r.release!.released) await sync(r, false, BOARD_FRESH, true);
+	for (const r of releases.get()) {
+		if (!sameSession(account)) return;
+		if (!r.release!.released) await sync(r, false, BOARD_FRESH, true);
+	}
 }
 
 let discovered = 0;
@@ -119,10 +150,20 @@ async function discoverBoards(account: Me, scanSpaces: boolean) {
 
 // An explicit Sync also picks up changes made on another device. Focus and background sync stay cheap.
 let discovering: Promise<void> | undefined;
+me.listen((_, previous) => {
+	if (!previous || sameSession(previous)) return;
+	warming = discovering = undefined;
+	discovered = 0;
+});
 export const refreshFavorites = () => me.get()?.kind === 'cloud' ? discover(true) : undefined;
 function discover(force = false) {
 	if (!me.get() || (!force && Date.now() - discovered < 3600_000)) return;
-	return discovering ??= rediscover(force).catch(discoveryError).finally(() => (discovering = undefined));
+	if (discovering) return discovering;
+	const account = me.get();
+	const pending = rediscover(force).catch(e => {
+		if (sameSession(account)) discoveryError(e);
+	}).finally(() => { if (discovering === pending) discovering = undefined; });
+	return discovering = pending;
 }
 
 async function rediscover(force: boolean) {
@@ -130,7 +171,7 @@ async function rediscover(force: boolean) {
 	if (scanSpaces) discovered = Date.now();
 	// who the user is, again: a new name or avatar since signing in
 	const m = me.get();
-	const u = user(await api('GET', 'api/2/myself'));
+	const u = (m && !force && currentProfile(m)) || user(await api('GET', 'api/2/myself'));
 	if (!sameSession(m)) return;
 	if (u) {
 		// A new login in another tab must not reassign the open session's drafts.
@@ -139,13 +180,14 @@ async function rediscover(force: boolean) {
 	}
 	await migrate();
 	if (!sameSession(m)) return;
-	const spaces = m.kind === 'cloud' ? loadSpaces(force)?.catch(discoveryError) : undefined;
-	await Promise.all([discoverFilters().catch(discoveryError), loadFavorites(), refreshTeamViews()]);
+	const report = (e: unknown) => { if (sameSession(m)) discoveryError(e); };
+	const spaces = m.kind === 'cloud' ? loadSpaces(force)?.catch(report) : undefined;
+	await Promise.all([discoverFilters().catch(report), loadFavorites(), refreshTeamViews()]);
 	if (sameSession(m)) await discoverBoards(m, scanSpaces);
 	await spaces;
 }
 
 function discoveryError(e: unknown) {
 	if (unreachable(e) || (e instanceof JiraError && e.status === 401)) fail(e);
-	else if (!(e instanceof JiraError && e.status === 404)) console.warn('Jira discovery failed:', e);
+	else if (!(e instanceof JiraError && e.status === 404)) console.warn('Jira discovery failed.');
 }
