@@ -4,6 +4,7 @@ import * as db from '#lib/shared/db/db.ts';
 import { api, JiraError } from '#lib/shared/jira/api.ts';
 import { kept } from '#lib/shared/helpers/ui.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
+import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { sprintField } from '#lib/modules/issue/model/issue.model.ts';
 
 /** The site's Atlassian Team field (`customfield_N`), found once; null where it has none, undefined till asked. */
@@ -44,10 +45,21 @@ export async function chooseField(role: Role, id: string | null) {
 }
 
 /** The Team, Start date and Reviewer fields' ids, asked of Jira the first time: a view's sync fetches them with the rest. */
+let pending: { current: () => boolean; result: ReturnType<typeof loadFields> } | undefined;
 export async function findFields() {
 	if (teamField.get() !== undefined && sprintField.get() !== undefined) return [teamField.get(), startField.get(), reviewerField.get()];
+	if (pending?.current()) return pending.result;
+	const account = me.get();
+	const current = () => sameSession(account);
+	const result = loadFields(current).finally(() => { if (pending?.result === result) pending = undefined; });
+	pending = { current, result };
+	return result;
+}
+
+async function loadFields(current: () => boolean) {
 	try {
 		const reply = await api<any[] | { fieldHints: FieldHints }>('GET', 'api/2/field', undefined, { catalog: true });
+		if (!current()) return [];
 		// Older servers, token sessions and uncacheable responses return the original Jira array.
 		const hints = Array.isArray(reply) ? fieldHints(reply) : reply.fieldHints;
 		teamField.set(hints.team);
@@ -62,7 +74,7 @@ export async function findFields() {
 		db.set('reviewerField', reviewerField.get());
 	} catch (e) {
 		// Jira refused (no such API): no such fields; no answer at all: asked again on the next sync
-		if (e instanceof JiraError) teamField.set(null), startField.set(null), reviewerField.set(null), sprintField.set(null);
+		if (current() && e instanceof JiraError) teamField.set(null), startField.set(null), reviewerField.set(null), sprintField.set(null);
 	}
 	return [teamField.get(), startField.get(), reviewerField.get()];
 }

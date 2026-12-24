@@ -2,7 +2,8 @@ import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
 import { and, api, FIELDS, JiraError, normalize, search, stale, user, type Issue, type View } from '#lib/shared/jira/api.ts';
 import { fail, me, recover, unreachable } from '#lib/modules/session/model/session.model.ts';
-import { accessRevision, issues, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
+import { confirmVisible, readGuard, visibleRefs } from '#lib/modules/issue/model/issue-reads.ts';
+import { issues, sprintField, sprintOf } from '#lib/modules/issue/model/issue.model.ts';
 import { flush, send } from '#lib/modules/issue/model/queue.model.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { linked, mrFields, mrsIn } from '#lib/modules/issue/model/mr.model.ts';
@@ -26,7 +27,9 @@ export const cut = (l: Record<string, List>, ext: Record<string, number>, id: st
 
 /** The next STEP issues of a cut view, once its sync now running is done; true when the list grew. */
 export async function more(view: View): Promise<boolean> {
+	const valid = readGuard();
 	await inflight.get(view.id)?.promise;
+	if (!valid()) return false;
 	const had = lists.get()[view.id]?.keys.length ?? 0;
 	if (!cut(lists.get(), extent.get(), view.id)) return false;
 	extent.set({ ...extent.get(), [view.id]: reach(view.id) + STEP });
@@ -83,7 +86,7 @@ export async function rank(view: View, key: string, to: { before: string } | { a
 	}
 }
 
-const inflight = new Map<string, { promise: Promise<void>; jql: string }>();
+const inflight = new Map<string, { promise: Promise<void>; jql: string; valid: () => boolean }>();
 
 // A later query can reuse the same view id before an earlier request finishes.
 export function invalidate(id: string) {
@@ -98,58 +101,75 @@ export function invalidate(id: string) {
  * Syncs a view unless it was synced in the last `fresh` ms (`force`: anyway); one sync per view at a time. `quiet`: a
  * view synced in the background, whose refusal (a board whose filter the user can't see) is no error of the page's.
  */
-export function sync(view: View, force = false, fresh = FRESH, quiet = false): Promise<void> {
+export function sync(view: View, force = false, fresh = FRESH, quiet = false, peers: View[] = []): Promise<void> {
 	// The rule set and Insights queries change independently of their stable cache slot.
 	// An older in-flight response must not repopulate it after a change.
 	const previous = inflight.get(view.id)?.jql ?? lists.get()[view.id]?.jql;
-	if (view.id.includes('~') && previous !== undefined && previous !== view.jql) invalidate(view.id);
+	if (!view.board && previous !== undefined && previous !== view.jql) invalidate(view.id);
 	const at = lists.get()[view.id]?.at ?? 0;
 	// an empty Search has nothing to ask (a board's JQL comes with its configuration)
 	if (!me.get() || (!view.jql && !view.board) || (!force && Date.now() - at < fresh)) return Promise.resolve();
-	let p = inflight.get(view.id)?.promise;
-	if (!p) {
-		const current = () => inflight.get(view.id)?.promise === p;
-		p = run(view, quiet, current).finally(() => {
-			if (current()) inflight.delete(view.id);
-		});
-		inflight.set(view.id, { promise: p, jql: view.jql });
+	const existing = inflight.get(view.id);
+	if (existing?.valid()) return existing.promise;
+
+	// One action can request the same search for several slots (Recent and
+	// Inbox by default). Plan the recipients before sending anything. Each
+	// slot still owns its freshness, edits, pagination and invalidation.
+	const ids = [view.id];
+	if (!view.board) for (const peer of peers) {
+		if (peer.id === view.id || peer.board || peer.jql !== view.jql || reach(peer.id) !== reach(view.id)) continue;
+		if (inflight.get(peer.id)?.valid()) continue;
+		const list = lists.get()[peer.id];
+		if (list?.jql === peer.jql && Date.now() - list.at < fresh) continue;
+		ids.push(peer.id);
 	}
-	return p;
+	const valid = readGuard();
+	const active = () => ids.filter(id => inflight.get(id)?.promise === promise);
+	const promise: Promise<void> = run(view, quiet, active, valid).finally(() => {
+		const done = active();
+		for (const id of done) inflight.delete(id);
+		syncing.set(syncing.get().filter(id => !done.includes(id)));
+	});
+	for (const id of ids) inflight.set(id, { promise, jql: view.jql, valid });
+	syncing.set([...new Set([...syncing.get(), ...ids])]);
+	return promise;
 }
 
 /**
  * With an empty OAuth cache every row needs list fields. Ask for them directly on each page.
  * Once any issues are cached, keep using a small timestamp query and fetch only changes in full.
  */
-async function run(view: View, quiet: boolean, current: () => boolean) {
+async function run(view: View, quiet: boolean, active: () => string[], authorized: () => boolean) {
 	const account = me.get()!;
 	const { kind } = account;
-	syncing.set([...syncing.get(), view.id]);
+	const valid = () => active().length > 0 && sameSession(account) && authorized();
+	const limit = reach(view.id);
 	try {
 		// the user's own changes first: what the sync fetches then has them
 		await flush();
-		if (!sameSession(account) || !current()) return;
+		if (!valid()) return;
 		// a board's filter and columns change in Jira now and then: read again hourly
-		if (view.board && (!view.jql || Date.now() - (view.board.resolved ?? 0) > 3600_000)) view = await resolveBoard(view);
+		if (view.board && (!view.jql || Date.now() - (view.board.resolved ?? 0) > 3600_000)) view = await resolveBoard(view, valid);
+		if (!valid()) return;
 		// a Scrum board's sprints to come, empty ones too: its backlog lists them
 		if (view.board?.type === 'scrum') {
 			try {
-				await boardSprints(view.board.id);
+				await boardSprints(view.board.id, valid);
 			} catch (e) {
+				if (!valid()) return;
 				if (!(e instanceof JiraError) || ![403, 404].includes(e.status)) throw e;
 				forgetSprints(view.board.id);
 			}
 		}
 		// to the view's reach (`extent`): 5000 at first, more as its end is scrolled to
 		// the fields MR links were seen in: the rows show their pipelines without being opened
-		const revision = accessRevision;
-		const valid = () => current() && sameSession(account) && revision === accessRevision;
+		if (!valid()) return;
 		const [team, start, reviewer] = await findFields();
 		if (!valid()) return;
 		const fields = [...FIELDS, ...[team, start, reviewer, sprintField.get()].filter((f): f is string => !!f)];
 		const mr = mrFields(issues.get());
 		const cold = account.oauth && kind === 'cloud' && !Object.keys(issues.get()).length;
-		const rows = await search(kind, view.jql, cold ? [...new Set([...fields, ...mr])] : ['updated', ...mr], reach(view.id));
+		const rows = await search(kind, view.jql, cold ? [...new Set([...fields, ...mr])] : ['updated', ...mr], limit, valid);
 		if (!valid()) return;
 		const fresh: Record<string, Issue> = {};
 		function collect(batch: any[]) {
@@ -176,26 +196,29 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
 				if (!changed.has(key) && (cached[key]?.project.type === undefined || (needSprint && cached[key]?.sprint === undefined))) keys.push(key);
 			}
 			for (let i = 0; i < keys.length; i += 100) {
-				const batch = await search(kind, `key in (${keys.slice(i, i + 100).join(',')})`, fields);
+				const batch = await search(kind, `key in (${keys.slice(i, i + 100).join(',')})`, fields, 1000, valid);
 				// Never restore fields or list membership after a newer access denial or a change of account.
 				if (!valid()) return;
 				collect(batch);
 			}
 		}
-		const list = { keys: rows.map((r) => r.key), at: Date.now(), jql: view.jql };
+		for (const key of Object.keys(fresh)) confirmVisible(key);
+		for (const key of Object.keys(fresh)) fresh[key] = visibleRefs(fresh[key]);
+		const list = { keys: rows.map((r) => r.key).filter(key => fresh[key] || issues.get()[key]), at: Date.now(), jql: view.jql };
+		const recipients = active();
 		issues.set({ ...issues.get(), ...fresh });
-		lists.set({ ...lists.get(), [view.id]: list });
+		const next = { ...lists.get() };
+		for (const id of recipients) next[id] = { ...list };
+		lists.set(next);
 		if (mr.length) linked.set({ ...linked.get(), ...Object.fromEntries(rows.map((r) => [r.key, mr.flatMap((f) => mrsIn(r.fields[f]))])) });
 		recover();
 		const updates = Object.values(fresh);
 		if (updates.length) db.putIssues(updates);
-		db.putList(view.id, list);
+		for (const id of recipients) db.putList(id, list);
 	} catch (e) {
-		if (!current() || !sameSession(account)) return;
+		if (!valid()) return;
 		if (quiet && !unreachable(e)) console.warn('A view could not be refreshed.');
 		else fail(e);
-	} finally {
-		if (current()) syncing.set(syncing.get().filter((id) => id !== view.id));
 	}
 }
 
@@ -204,9 +227,11 @@ async function run(view: View, quiet: boolean, current: () => boolean) {
  * Scrum board to its backlog: the issues in sprints not yet completed, and the rest not done. Its board shows the
  * active sprint's.
  */
-async function resolveBoard(view: View): Promise<View> {
+async function resolveBoard(view: View, valid: () => boolean): Promise<View> {
 	const c = await api('GET', `agile/1.0/board/${view.board!.id}/configuration`);
+	if (!valid()) return view;
 	const f = await api('GET', `api/2/filter/${c.filter.id}`);
+	if (!valid()) return view;
 	let jql: string = f.jql;
 	if (c.subQuery?.query) jql = and(jql, c.subQuery.query);
 	if (view.board!.type === 'scrum') jql = and(jql, 'sprint in openSprints() OR statusCategory != Done');

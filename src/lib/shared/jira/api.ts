@@ -402,6 +402,7 @@ export async function search(
   jql: string,
   fields: string[],
   cap = 1000,
+  current = () => true,
 ): Promise<any[]> {
   const out: any[] = [];
   if (kind === "cloud") {
@@ -413,6 +414,7 @@ export async function search(
         maxResults: 100,
         nextPageToken: next,
       }, { content: "lists" });
+      if (!current()) return [];
       out.push(...r.issues);
       next = r.nextPageToken;
     } while (next && out.length < cap);
@@ -424,6 +426,7 @@ export async function search(
         maxResults: 100,
         startAt: out.length,
       });
+      if (!current()) return [];
       out.push(...r.issues);
       if (!r.issues.length || out.length >= r.total || out.length >= cap) break;
     }

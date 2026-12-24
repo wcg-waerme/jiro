@@ -33,7 +33,9 @@ Use the **oldest retained retrieval** for each affected person across relevant c
 
 The OAuth Compose overlay leaves this optimization off. Keep `JIRO_JIRA_CACHE_MIB=0` and `JIRO_JIRA_CONTENT_CACHE` empty when the provider forbids reuse or a benefit has not been measured. Sign-in, reporting and the Cloud OAuth Inbox work independently of this setting.
 
-The Inbox requests changes with each issue and defers transitions, edit metadata, child searches and attachment lookups to detail reads. If the expansion is unsupported, the Inbox can fetch history separately. The browser test below counts Jira requests through each burst, including first open and navigation. Compare the whole sequence as well as time to usable content.
+A warm-up can request one search for several views with identical JQL and reach. Each view retains its own list. OAuth Inbox requests only list fields, comments and changes for unopened issues. Open details refresh in full. An unsupported expansion can fall back to a separate history read. Cloud follows truncated comments and changes through their own paginated endpoints. JSM comment visibility stays separate. A 403 or 404 from the primary ticket read removes downloaded data and derived entries from the active client. A failed component read alone does not. Unsent drafts and queued changes have their own lifecycle. A disconnected device cannot observe a revocation until it reconnects.
+
+The browser test below reports medians per action through first open, navigation and reconnect. `ms` ends at the usable UI marker. Counts and response body bytes include background work until the action settles. `jira` and `jiraBytes` cover only simulated Jira requests. `jiraServerMedianMs` measures request arrival through response finish for the `jiraCompleted` responses (zero when none completed), including the fixture's 50 ms delay. These numbers do not measure transport overhead or actual provider latency. Record only aggregate measurements, never URLs, content, identities or header values.
 
 Set `JIRO_JIRA_CACHE_MIB` to an integer from 1 to 128 per Node process to enable it. Start small and compare representative repeated loads. Set it to 0 and restart to disable it and empty memory. `JIRO_JIRA_CACHE_SECONDS` sets an absolute ceiling of 1–900 seconds. The default is 60. Zero or an invalid lifetime disables retention. With a nonzero budget, concurrent reads can still share work when response directives permit it. The budget limits retained payload bytes. Allow headroom for keys, timers, active requests and the rest of the app. Bound or disable crash dumps and protect swap separately.
 
@@ -106,6 +108,7 @@ node tests/privacy-startup.mjs
 bun run test:e2e --project=chromium account-filters device-cleanup atlassian-upgrade
 for engine in chromium webkit; do
   node tests/privacy-browser.mjs "$engine" profiles
+  node tests/privacy-browser.mjs "$engine" access
   node tests/privacy-browser.mjs "$engine" allow 3
   node tests/privacy-browser.mjs "$engine" minimize 3
 done

@@ -1,4 +1,4 @@
-// After bun run build, run node tests/privacy-browser.mjs [chromium|webkit] [allow|minimize|profiles] [runs].
+// After bun run build, run node tests/privacy-browser.mjs [chromium|webkit] [allow|minimize|profiles|access] [runs].
 // Synthetic loopback fixture. Measures actual network response bodies, including the shell and
 // worker, through the end of each burst. Ready times exclude that settling period.
 import assert from 'node:assert/strict';
@@ -14,10 +14,15 @@ process.env.JIRO_READONLY = '1';
 process.env.JIRO_HOSTS = 'allowed.invalid';
 const { handler } = await import('../build/handler.js');
 const [engine = 'chromium', mode = 'minimize', runs = '3'] = process.argv.slice(2);
-assert(['chromium', 'webkit'].includes(engine) && ['allow', 'minimize', 'profiles'].includes(mode));
+assert(['chromium', 'webkit'].includes(engine) && ['allow', 'minimize', 'profiles', 'access'].includes(mode));
 assert(Number.isInteger(+runs) && +runs > 0);
+const median = values => {
+	const sorted = values.sort((a, b) => a - b);
+	const mid = Math.floor(values.length / 2);
+	return values.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
 const samples = [];
-for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
+for (let i = 0; i < (['profiles', 'access'].includes(mode) ? 1 : +runs); i++) {
 	const profile = await mkdtemp(join(tmpdir(), 'jiro-privacy-'));
 	let browser, net;
 	try {
@@ -37,6 +42,12 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 		browser = await launch('single');
 		const page = browser.pages()[0] ?? await browser.newPage();
 		page.setDefaultTimeout(10000);
+		if (mode === 'access') {
+			const { checkAccess } = await import('./privacy-browser/access.mjs');
+			await checkAccess(page, net);
+			console.log(engine + ' passed 403 and 404 during suspended writes and a restart without fresh lists');
+			break;
+		}
 		const row = 'main button[data-key="DEMO-1"]';
 		const ready = (summary = '') => page.waitForFunction(([selector, value]) => {
 			const el = document.querySelector(selector);
@@ -48,12 +59,15 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 			const start = performance.now();
 			await task();
 			const ms = Math.round(performance.now() - start);
-			await net.settle();
-			const count = suffix => net.calls.filter(r => r.path.endsWith(suffix)).length;
-			sample[name] = { ms, requests: net.calls.length, bytes: net.calls.reduce((sum, r) => sum + r.bytes, 0),
-				jira: net.calls.filter(r => r.path.startsWith('/api/jira/')).length,
-				issueReads: net.calls.filter(r => /\/issue\/[^/]+$/.test(r.path)).length,
-				policy: count('/api/privacy'), identity: count('/api/2/myself') };
+			await net.settle(500); // include the 400ms adjacent issue prefetch in its originating action
+			const count = flag => net.calls.filter(r => r[flag]).length;
+			const jira = net.calls.filter(r => r.jira);
+			const durations = jira.map(r => r.ms).filter(Number.isFinite);
+			const bytes = calls => calls.reduce((sum, r) => sum + r.bytes, 0);
+			sample[name] = { ms, requests: net.calls.length, bytes: bytes(net.calls),
+				jira: jira.length, jiraBytes: bytes(jira), jiraCompleted: durations.length,
+				jiraServerMedianMs: durations.length ? Math.round(median(durations) * 10) / 10 : 0,
+				issueReads: count('issue'), policy: count('policy'), identity: count('identity') };
 		}
 		await measure('cold', async () => {
 			await page.goto('/login?oauth=finish', { waitUntil: 'commit' });
@@ -92,7 +106,7 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 		});
 		await page.getByRole('button', { name: 'Back to list', exact: true }).click();
 		await ready();
-		await net.settle();
+		await net.settle(500);
 		net.offline = true;
 		await page.evaluate(() => window.dispatchEvent(new Event('offline')));
 		assert(await page.evaluate(() => fetch('/api/privacy', { cache: 'no-store' }).then(r => !r.ok, () => true)),
@@ -110,11 +124,6 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 	}
 }
 if (samples.length) {
-	const median = values => {
-		const sorted = values.sort((a, b) => a - b);
-		const mid = Math.floor(values.length / 2);
-		return values.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-	};
 	const summary = {};
 	for (const [test, row] of Object.entries(samples[0])) {
 		summary[test] = Object.fromEntries(Object.keys(row).map(k => [k, median(samples.map(sample => sample[test][k]))]));

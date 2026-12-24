@@ -28,6 +28,13 @@ export async function serve(handler, minimize) {
 		const payload = Buffer.concat(data).toString();
 		const input = () => payload ? JSON.parse(payload) : null;
 		await sleep(latency);
+		if (state.blockSearch && path.endsWith('/search/jql')) return send({ status: 503, json: {} });
+		if (state.deny && path.endsWith('/api/3/issue/' + state.deny.key)) {
+			const { status, arrived, release } = state.deny;
+			arrived.resolve();
+			await release.promise;
+			return send({ status, json: {} });
+		}
 		if (path === probe) return send({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" />' });
 		if (path === '/api/privacy') return send({ json: { minimize: state.minimize } });
 		if (path === '/api/oauth/finish') return send({ json: {
@@ -49,15 +56,31 @@ export async function serve(handler, minimize) {
 						id, key, fields: Object.fromEntries(Object.entries(source).filter(([f]) => fields.has(f)))
 					}));
 				}
+				// Apply the same field projection to detail reads on both revisions.
+				const requested = url.searchParams.get('fields');
+				if (requested && requested !== '*all' && result.json?.fields && /\/issue\/[^/]+$/.test(path)) {
+					const fields = new Set(requested.split(','));
+					result.json = { ...result.json, fields: Object.fromEntries(
+						Object.entries(result.json.fields).filter(([f]) => fields.has(f))
+					) };
+				}
 				send(result);
 			}
 		});
 	}
 	function serveRequest(req, res) {
 		if (state.offline) return res.destroy();
+		const start = performance.now();
 		const url = new URL(req.url, 'http://127.0.0.1');
-		const call = { path: url.pathname, bytes: 0 };
-		if (call.path === probe) call.workerImage = req.headers['x-jiro-content'] === 'images';
+		const path = url.pathname;
+		// Record only counts, sizes and timing. Never retain a URL, query,
+		// header value, body or identifier in a measurement.
+		const call = {
+			jira: path.startsWith('/api/jira/'), issue: /\/issue\/[^/]+$/.test(path),
+			policy: path === '/api/privacy', identity: path.endsWith('/api/2/myself'),
+			workerImage: path === probe && req.headers['x-jiro-content'] === 'images', bytes: 0
+		};
+		res.once('finish', () => { call.ms = performance.now() - start; });
 		state.calls.push(call);
 		busy++;
 		res.on('close', () => { busy--; last = performance.now(); });
@@ -68,7 +91,7 @@ export async function serve(handler, minimize) {
 				return original.call(this, chunk, ...rest);
 			};
 		}
-		if (call.path.startsWith('/api/')) return void api(req, res, url).catch(() => {
+		if (path.startsWith('/api/')) return void api(req, res, url).catch(() => {
 			state.failed = true;
 			res.destroy();
 		});
@@ -84,12 +107,12 @@ export async function serve(handler, minimize) {
 	}
 	return Object.assign(state, {
 		baseURL: await listen(), listen,
-		async settle() {
+		async settle(quietMs = 200) {
 			const start = performance.now();
 			do {
 				await sleep(40);
 				if (performance.now() - start > 10000) throw new Error('Network never settled');
-			} while (busy || performance.now() - Math.max(start, last) < 200);
+			} while (busy || performance.now() - Math.max(start, last) < quietMs);
 			if (state.failed) throw new Error('Fake Jira fixture failed');
 		},
 		close() {

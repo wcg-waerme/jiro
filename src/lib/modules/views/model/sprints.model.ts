@@ -17,10 +17,11 @@ export function forgetSprints(board: number) {
 	db.set('sprints', rest);
 }
 
-export async function boardSprints(board: number) {
+export async function boardSprints(board: number, valid = () => true) {
 	const values: Sprint[] = [];
 	for (;;) {
 		const r = await api('GET', `agile/1.0/board/${board}/sprint?state=active,future&maxResults=50&startAt=${values.length}`);
+		if (!valid()) return [];
 		values.push(...r.values.map(sprintFrom));
 		if (r.isLast !== false || !r.values.length) break;
 	}

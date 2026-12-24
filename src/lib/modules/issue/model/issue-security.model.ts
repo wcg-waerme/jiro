@@ -1,8 +1,7 @@
 import { hasRestrictions } from '#lib/shared/jira/issue-access.ts';
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
-import { dropIssues } from '#lib/shared/db/db.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
-import { invalidateIssueRead, issues, put } from './issue.model.ts';
+import { hideOnDenial, invalidateIssueRead, issues, put, readGuard } from './issue-reads.ts';
 import { queue } from './queue.model.ts';
 import { sameSession } from './service-request.ts';
 
@@ -45,19 +44,16 @@ function level(raw?: RawLevel | null): SecurityLevel | undefined {
 async function visibility(account: Me, ticket: Ticket): Promise<Visibility> {
 	verify(account);
 	const { key, project } = ticket;
+	const valid = readGuard(key);
 	if (!/^[A-Z][A-Z0-9_]*-\d+$/i.test(key) || !project) throw changed();
 	const issue = await api<RawIssue>('GET', path(key) + '?fields=project,security,issuerestriction').catch((e) => {
 		verify(account);
-		if (e instanceof JiraError && [403, 404].includes(e.status)) {
-			invalidateIssueRead(key);
-			const { [key]: denied, ...others } = issues.get();
-			if (denied) issues.set(others);
-			void dropIssues([key]);
-			throw new IssueAccessLost(key);
-		}
+		if (!valid()) throw changed();
+		if (hideOnDenial(key, e)) throw new IssueAccessLost(key);
 		throw new Error('Could not check issue security. Reconnect and try again.');
 	});
 	verify(account);
+	if (!valid()) throw changed();
 	const f = issue?.fields;
 	if (issue?.key !== key || !issue.id || f?.project?.key !== project) throw changed();
 	return {
@@ -70,7 +66,9 @@ async function visibility(account: Me, ticket: Ticket): Promise<Visibility> {
 
 /** This field is specific to one issue, workflow step and account. Never use the per-type edit metadata cache. */
 export async function loadIssueAccess(account: Me, ticket: Ticket): Promise<IssueAccess> {
+	const valid = readGuard(ticket.key);
 	const current = await visibility(account, ticket);
+	if (!valid()) throw changed();
 	const readOnly = (reason: string): IssueAccess => ({ ...current, reason, options: [], clear: false });
 	const restrictions = 'Jira manages role restrictions separately. Check the issue in Jira.';
 	if (current.restricted) return readOnly(restrictions);
@@ -82,6 +80,7 @@ export async function loadIssueAccess(account: Me, ticket: Ticket): Promise<Issu
 			.catch(() => undefined)
 	]);
 	verify(account);
+	if (!valid()) throw changed();
 	const field = meta?.fields?.security;
 	const permissions = access?.permissions;
 	if (meta?.fields?.issuerestriction) return readOnly(restrictions);

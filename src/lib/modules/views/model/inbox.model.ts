@@ -15,7 +15,7 @@ export const inbox = computed([issues, lists, me, pipelineEvents, triageNow], (a
 	if (!m) return [];
 	const since = now - INBOX_WINDOW_MS;
 	return [...listed(all, l, INBOX.id).flatMap((i) => eventsOf(i, m.user)), ...pipelines]
-		.filter((e) => Date.parse(e.at) >= since)
+		.filter((e) => all[e.key] && Date.parse(e.at) >= since)
 		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 });
 /** When Inbox first ran on this site (ms): what came before is read, so it doesn't open on a hundred old lines. */
@@ -82,14 +82,26 @@ export function notifyInbox(onclick: (key: string) => void) {
 	});
 }
 
+// A denied sub-page stays retryable. Resume after the last attempted key
+// so a permanently incomplete first batch cannot block the rest of the list.
+let lastAttempt: string | undefined;
+me.listen((_, previous) => {
+	if (!previous || !sameSession(previous)) lastAttempt = undefined;
+});
+
 /** Refresh up to twenty changed issues per pass, one at a time. */
 export async function fillInbox() {
 	const account = me.get();
 	const behind = listed(issues.get(), lists.get(), INBOX.id).filter((i) => i.detailed !== i.updated);
-	for (const { key } of behind.slice(0, 20)) {
+	const start = behind.findIndex(i => i.key === lastAttempt) + 1;
+	for (let n = 0; n < Math.min(20, behind.length); n++) {
+		const { key } = behind[(start + n) % behind.length];
 		if (!sameSession(account) || offline.get()) return;
 		// The user may already have opened this issue while the queue drained.
 		const issue = issues.get()[key];
-		if (issue && issue.detailed !== issue.updated) await readInboxIssue(key);
+		if (issue && issue.detailed !== issue.updated) {
+			lastAttempt = key;
+			await readInboxIssue(key);
+		}
 	}
 }

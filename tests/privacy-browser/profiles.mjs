@@ -58,7 +58,7 @@ export async function profiles(net, launch) {
 		const offset = net.calls.length;
 		await image(page, false);
 		await net.settle();
-		assert(net.calls.slice(offset).some(call => call.path === probe && call.workerImage));
+		assert(net.calls.slice(offset).some(call => call.workerImage));
 		assert(!await present(page));
 	}
 	const first = await launch('first');

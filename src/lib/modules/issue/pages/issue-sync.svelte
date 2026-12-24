@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { refreshFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, warm } from '#lib/modules/views/model/index.ts';
+	import { refreshFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, syncInitial, warm } from '#lib/modules/views/model/index.ts';
+	import { canCache } from '#lib/shared/db/db.ts';
 	import { goto } from '$app/navigation';
 	import { flush, issues, open } from '#lib/modules/issue/model/index.ts';
 	import { me, offline, revalidate } from '#lib/modules/session/model/index.ts';
@@ -66,10 +67,10 @@
 		if (!$ready) load();
 		else if (!$me) goto('/login', { replace: true });
 		// warm() also restores pinned views and folders on a direct Inbox load.
-		else if (inbox) sync(INBOX, true).then(warm);
+		else if (inbox) syncInitial(INBOX, true).then(warm);
 		else {
 			if (rules && view.board) sync(view);
-			sync(results).then(warm);
+			syncInitial(results).then(warm);
 		}
 	});
 	// signed in or not, not who: a refreshed `me` (new avatar) mustn't refetch the open issue
@@ -105,7 +106,8 @@
 	// step of a held J
 	$effect(() => {
 		const at = key ?? peek ?? rows.cursor;
-		if (!signedIn || !at) return;
+		// A minimized OAuth session fetches full details only when opened.
+		if (!signedIn || !at || ($me?.oauth && !canCache())) return;
 		const t = setTimeout(() => {
 			for (const k of [navigation.step(1), navigation.step(-1)]) if (k && k !== at && $issues[k]?.description === undefined) open(k);
 		}, 400);

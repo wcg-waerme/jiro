@@ -3,7 +3,7 @@ import * as db from '#lib/shared/db/db.ts';
 import { and, api, status, type Issue, type Status, type View } from '#lib/shared/jira/api.ts';
 import { localChoice } from '#lib/modules/session/model/local-choice.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { issues } from '#lib/modules/issue/model/issue.model.ts';
+import { issues, onIssueHidden } from '#lib/modules/issue/model/issue-reads.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { directory, type JiraSpace } from './directory.ts';
 import { teamViews } from './team-views.ts';
@@ -74,6 +74,16 @@ export function insightJql(view: View, clause: string, days: number) {
 }
 
 export const lists = atom<Record<string, List>>({});
+onIssueHidden(key => {
+	const next = { ...lists.get() };
+	for (const [id, list] of Object.entries(next)) {
+		if (!list.keys.includes(key)) continue;
+		next[id] = { ...list, keys: list.keys.filter(k => k !== key), at: 0 };
+		void db.putList(id, next[id]);
+	}
+	lists.set(next);
+});
+
 // Before saved and starred were separate, every cached filter was starred.
 export type SavedFilter = View & { favourite?: boolean };
 export const filters = atom<SavedFilter[]>([]);
@@ -133,27 +143,39 @@ export const knownSpaces = computed([projects, catalog], (active, site) => {
 // Search and Favorites share one space list. A fresh device has no issue cache to infer these from.
 let spaceList: Promise<void> | undefined;
 let spacesFetched = 0;
+let cataloging: Promise<void> | undefined;
+me.listen((_, previous) => {
+	if (!previous || sameSession(previous)) return;
+	spaceList = cataloging = undefined;
+	spacesFetched = 0;
+	catalog.set(null);
+});
 export function loadSpaces(force = false) {
 	const account = me.get();
 	if (!account || (!force && Date.now() - spacesFetched < 3600_000)) return;
-	return spaceList ??= (async () => {
+	if (spaceList) return spaceList;
+	const current = (): boolean => spaceList === pending && sameSession(account);
+	const pending = (async () => {
 		const rows = account.kind === 'cloud' ? directory<JiraSpace>('api/2/project/search', account) : await api<JiraSpace[]>('GET', 'api/2/project');
 		const projects: Catalog['projects'] = [];
 		for await (const p of rows) projects.push({ id: p.id, key: p.key, name: p.name, avatar: p.avatarUrls?.['32x32'], favourite: p.favourite });
-		if (!sameSession(account)) return;
+		if (!current()) return;
 		catalog.set({ types: [], statuses: [], priorities: [], ...catalog.get(), projects });
 		db.set('catalog', catalog.get());
 		spacesFetched = Date.now();
-	})().finally(() => (spaceList = undefined));
+	})().finally(() => { if (spaceList === pending) spaceList = undefined; });
+	return spaceList = pending;
 }
-
-let cataloging: Promise<void> | undefined;
 
 const picker = (path: string) => api<any[]>('GET', path, undefined, { catalog: true });
 
-export const loadCatalog = () =>
-	(cataloging ??= Promise.all([loadSpaces(), picker('api/2/issuetype'), picker('api/2/status'), picker('api/2/priority')])
+export function loadCatalog() {
+	if (cataloging) return cataloging;
+	const account = me.get();
+	if (!account) return Promise.resolve();
+	const pending = Promise.all([loadSpaces(), picker('api/2/issuetype'), picker('api/2/status'), picker('api/2/priority')])
 		.then(([, t, s, y]) => {
+			if (cataloging !== pending || !sameSession(account)) return;
 			catalog.set({
 				projects: catalog.get()?.projects ?? [],
 				// one per name: a site has a type of each name per project, with the same icon or near it
@@ -163,10 +185,13 @@ export const loadCatalog = () =>
 			});
 			db.set('catalog', catalog.get());
 		})
-		.catch((e) => {
+		.catch(() => {
+			if (cataloging !== pending) return;
 			cataloging = undefined;
 			console.warn('Search fields could not be refreshed.');
-		}));
+		});
+	return cataloging = pending;
+}
 
 /** The issues of a view, in its order. */
 export const listed = (all: Record<string, Issue>, l: Record<string, List>, id: string): Issue[] => (l[id]?.keys ?? []).map((k) => all[k]).filter(Boolean);

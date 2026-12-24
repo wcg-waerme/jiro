@@ -292,6 +292,28 @@ export const set = (key: string, value: unknown) =>
 export const putIssues = (issues: Array<{ key: string }>) => cache((sql) => upsert(sql, issues));
 export const dropIssues = (keys: string[]) =>
 	cache((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
+// Revocation is an eviction, even when revalidation temporarily suspends
+// cache writes. Never copy a RAM snapshot into an unverified namespace.
+// Remove disposable rows that still contain the reference. Active models
+// publish their sanitized versions separately when normal caching is allowed.
+export function evictIssue(account: Account, key: string) {
+	const target = scope(account);
+	const quoted = JSON.stringify(key);
+	return run(sql => sql.transaction(async tx => {
+		const [profile] = await tx.select<{ value: string }>`SELECT value FROM kv WHERE site = ${account.site} AND key = 'me'`;
+		const owner = profile && JSON.parse(profile.value);
+		if (!owner || scope(owner) !== target || owner.sessionId !== account.sessionId) return;
+		await tx.exec`DELETE FROM issues WHERE site = ${target} AND (key = ${key} OR instr(data, ${'"key":' + quoted}))`;
+		await tx.exec`UPDATE lists SET data = json_set(data, '$.at', 0, '$.keys',
+			json((SELECT json_group_array(e.value) FROM json_each(lists.data, '$.keys') e WHERE e.value != ${key})))
+			WHERE site = ${target} AND instr(data, ${quoted})`;
+		// In suspended tabs drop the entire affected undo group rather than
+		// reviving old values. Drafts and queued edits are independent.
+		await tx.exec`UPDATE kv SET value = (SELECT json_group_array(json(e.value)) FROM json_each(kv.value) e
+			WHERE instr(e.value, ${quoted}) = 0)
+			WHERE site = ${target} AND key IN ('undo', 'pipelines') AND instr(value, ${quoted})`;
+	}));
+}
 export const putList = (view: string, list: unknown) =>
 	cache((sql) => sql.exec`INSERT OR REPLACE INTO lists VALUES (${site}, ${view}, ${JSON.stringify(list)})`);
 /** Schema migration only, never a substitute for privacy cleanup. */
