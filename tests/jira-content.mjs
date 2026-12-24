@@ -9,7 +9,8 @@ const content = (config = {}) => create({ ...contentConfig, ...config });
 const bound = { id: authority.client, site: authority.site };
 const author = { accountId: 'reader', emailAddress: 'person@example.invalid', accountType: 'atlassian',
 	displayName: 'Reader', avatarUrls: { '48x48': 'avatar' } };
-const issue = { key: 'ABC-1', fields: { summary: 'Test', security: null, project: { projectTypeKey: 'software' }, assignee: author } };
+const issue = { key: 'ABC-1', fields: { summary: 'Test', security: null, issuerestriction: { shouldDisplay: false, issuerestrictions: {} },
+	project: { projectTypeKey: 'software' }, assignee: author } };
 const comment = { id: '42', author, body: { type: 'doc', content: [{ type: 'mention', attrs: { id: 'second' } }] } };
 const list = { jql: 'summary ~ "a+b & c"', maxResults: 100, fields: ['summary', 'project'], nextPageToken: '+ab/c==' };
 const tag = '"version-a"';
@@ -79,6 +80,20 @@ for (const [category, ttl, reply] of [
 	const denied = await cache.run(request, () => new Response(null, { status: 403 }));
 	assert.equal(denied.status, 403);
 	assert.equal(cache.stats().entries, 0);
+});
+
+test('ambiguous restrictions disqualify an issue and the entire page without hiding live data', async () => {
+	const cache = content();
+	for (const issuerestriction of [undefined, null, {}, { shouldDisplay: false }, { issuerestrictions: {} },
+		{ shouldDisplay: false, issuerestrictions: [] }, { shouldDisplay: false, issuerestrictions: null },
+		{ shouldDisplay: false, issuerestrictions: {}, unknown: true }]) {
+		const row = { ...issue, fields: { ...issue.fields, issuerestriction } };
+		for (const [category, body] of [['issues', row], ['lists', { issues: [issue, row] }]]) {
+			const res = await cache.run(contentCall(category), () => jsonContent(body));
+			assert.deepEqual(await res.json(), JSON.parse(JSON.stringify(body)));
+			assert.equal(cache.stats().entries, 0);
+		}
+	}
 });
 
 test('no content retention without both opt-ins, with unsupported shapes or visibility restrictions', async () => {

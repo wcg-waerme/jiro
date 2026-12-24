@@ -51,6 +51,8 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 			await net.settle();
 			const count = suffix => net.calls.filter(r => r.path.endsWith(suffix)).length;
 			sample[name] = { ms, requests: net.calls.length, bytes: net.calls.reduce((sum, r) => sum + r.bytes, 0),
+				jira: net.calls.filter(r => r.path.startsWith('/api/jira/')).length,
+				issueReads: net.calls.filter(r => /\/issue\/[^/]+$/.test(r.path)).length,
 				policy: count('/api/privacy'), identity: count('/api/2/myself') };
 		}
 		await measure('cold', async () => {
@@ -76,10 +78,13 @@ for (let i = 0; i < (mode === 'profiles' ? 1 : +runs); i++) {
 			});
 			await ready('After background');
 		});
-		await page.locator(row).click();
+		// Detail-only work can shift from startup to the first interactive open.
 		const next = page.getByRole('button', { name: 'Next issue', exact: true });
-		await next.waitFor();
-		await net.settle();
+		await measure('open', async () => {
+			await page.locator(row).click();
+			await next.waitFor();
+			await page.waitForFunction(() => document.querySelector('aside textarea')?.value === 'After background');
+		});
 		await measure('switch', async () => {
 			await next.click();
 			await page.waitForFunction(() => location.pathname.endsWith('/DEMO-2') &&

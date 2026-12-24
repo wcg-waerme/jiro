@@ -1,7 +1,8 @@
 import { atom, computed } from 'nanostores';
 import type { Issue } from '#lib/shared/jira/api.ts';
 import { me, offline } from '#lib/modules/session/model/session.model.ts';
-import { issues, look, open, seen } from '#lib/modules/issue/model/issue.model.ts';
+import { issues, look, readInboxIssue, seen } from '#lib/modules/issue/model/issue.model.ts';
+import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { eventsOf, type Event } from '#lib/modules/issue/model/events.ts';
 import { pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
 import { inboxFolder, inboxType, type InboxItem } from './inbox.ts';
@@ -81,14 +82,14 @@ export function notifyInbox(onclick: (key: string) => void) {
 	});
 }
 
-/**
- * Fetches the comments and changes of Inbox's issues updated since they were last fetched, one at a time.
- * ponytail: 20 a run, two requests each; the rest on the next warm run. A changes-only endpoint if Inbox's lag matters.
- */
+/** Refresh up to twenty changed issues per pass, one at a time. */
 export async function fillInbox() {
+	const account = me.get();
 	const behind = listed(issues.get(), lists.get(), INBOX.id).filter((i) => i.detailed !== i.updated);
-	for (const i of behind.slice(0, 20)) {
-		if (!me.get() || offline.get()) return;
-		await open(i.key);
+	for (const { key } of behind.slice(0, 20)) {
+		if (!sameSession(account) || offline.get()) return;
+		// The user may already have opened this issue while the queue drained.
+		const issue = issues.get()[key];
+		if (issue && issue.detailed !== issue.updated) await readInboxIssue(key);
 	}
 }

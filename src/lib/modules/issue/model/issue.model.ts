@@ -3,7 +3,7 @@ import { issueDetailQuery, ordinaryAccess } from '#lib/shared/jira/issue-access.
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
 import { atom, computed } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
-import { api, FIELDS, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
+import { api, FIELDS, JiraError, normalize, OWN, rest, search, user, type Issue, type Ref, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { pinsOf, stats, type Meta, type Opt } from '#lib/shared/jira/fields.ts';
 import { mediaUuid, redirectedMediaId } from '#lib/shared/jira/adf.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
@@ -82,7 +82,7 @@ export async function mediaIdOf(id: string): Promise<string | undefined> {
 	if (res.ok) return mediaUuid(res.headers.get('X-Jiro-Media-Id')) ?? redirectedMediaId(res.headers.get('X-Jira-Location'));
 }
 
-const opening = new Map<string, Promise<void>>();
+const opening = new Map<string, { promise: Promise<void>; inbox: boolean }>();
 // A newer permission check takes precedence over detail requests still in flight.
 // A full list response begun before an access change may still contain protected data.
 export let accessRevision = 0;
@@ -98,26 +98,43 @@ me.listen((_, previous) => { if (previous && !sameSession(previous)) opening.cle
  * (a prefetch and the opening share it); `fresh`: a new one anyway, after a change.
  */
 export function open(key: string, fresh = false): Promise<void> {
-	let p = fresh ? undefined : opening.get(key);
-	if (!p) {
-		const account = me.get();
-		p = fetchIssue(key, () => opening.get(key) === p && sameSession(account))
-			.finally(() => opening.get(key) === p && opening.delete(key));
-		opening.set(key, p);
-	}
-	return p;
+	return requestIssue(key, fresh ? 'fresh' : 'detail');
 }
 
-async function fetchIssue(key: string, current: () => boolean) {
+export function readInboxIssue(key: string) {
+	return requestIssue(key, 'inbox');
+}
+
+function requestIssue(key: string, mode: 'detail' | 'fresh' | 'inbox') {
+	const account = me.get();
+	const inbox = mode === 'inbox' && !!account?.oauth && account.kind === 'cloud';
+	const existing = opening.get(key);
+	// A user opening the ticket needs transitions immediately. A background
+	// refresh may join that read, but must never delay it or overwrite it.
+	if (existing && mode !== 'fresh' && (inbox || !existing.inbox)) return existing.promise;
+	const current = () => opening.get(key)?.promise === promise && sameSession(account);
+	const promise: Promise<void> = fetchIssue(key, current, inbox).finally(() => {
+		if (opening.get(key)?.promise === promise) opening.delete(key);
+	});
+	opening.set(key, { promise, inbox });
+	return promise;
+}
+
+async function fetchIssue(key: string, current: () => boolean, inbox: boolean): Promise<void> {
 	try {
 		await flush();
 		if (!current()) return;
-		// transitions cost Jira the most (about half of the whole answer's time): asked apart, with the changelog, so the
-		// issue shows first and its status picker and changes follow
 		const cloud = me.get()!.kind === 'cloud';
-		const slow = api('GET', `${path(key)}?fields=status&expand=transitions,changelog`);
-		slow.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
-		const raw = await api('GET', path(key, true) + issueDetailQuery, undefined, { content: 'issues' });
+		// Inbox needs the same comments and change history, but no workflow
+		// actions. Interactive opens still show the detail before transitions.
+		const slow = inbox ? undefined : api('GET', `${path(key)}?fields=status&expand=transitions,changelog`);
+		slow?.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
+		const detail = path(key, true) + issueDetailQuery;
+		const raw = inbox ? await api('GET', detail + ',changelog').catch((e) => {
+			// A site may reject this combination of expansions. Never retry a denial.
+			if (!(e instanceof JiraError && e.status === 400) || !current()) throw e;
+			return api('GET', detail);
+		}) : await api('GET', detail, undefined, { content: 'issues' });
 		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
@@ -131,31 +148,58 @@ async function fetchIssue(key: string, current: () => boolean) {
 			for (const c of embedded) c.parentId ??= parents.get(c.id);
 		}
 		sprintOf(issue, raw);
-		// until the rest arrives: the last known changes, and transitions while the status is the same
-		issue.history = cached?.history;
+		// Only an interactive open will refresh actions and epic children.
+		// Never carry old access to either into a background update.
+		if (!inbox) {
+			issue.history = cached?.history;
+			if (cached?.status.id === issue.status.id) issue.transitions = cached.transitions;
+			if (raw.fields.issuetype?.hierarchyLevel > 0) issue.subtasks = cached?.subtasks;
+		}
 		// the team comes with a view's sync, which knows the Team field's id
 		issue.team = cached?.team;
 		issue.start = cached?.start;
 		issue.reviewers = cached?.reviewers;
 		if (issue.sprint === undefined) issue.sprint = cached?.sprint;
-		if (cached?.status.id === issue.status.id) issue.transitions = cached.transitions;
 		// the files' media ids found last time: the text shows its files at once
 		const ids = new Map(cached?.attachments?.map((a) => [a.id, a.mediaId]));
 		issue.attachments = issue.attachments?.map((a) => ({ ...a, mediaId: ids.get(a.id) }));
-		// an epic's issues come from a search below: the last ones meanwhile
-		if (raw.fields.issuetype?.hierarchyLevel > 0) issue.subtasks = cached?.subtasks;
-		put(issue);
-		learn(issue);
 		const readComments = cloud && !pending && projectKind(issue) !== 'service' &&
 			(embedded.length || raw.fields.comment?.total || !raw.fields.comment || cached?.comments?.some((c) => c.pending));
+		const combined = inbox && !!issue.history;
+		if (combined && !readComments) issue.detailed = issue.updated;
+		put(issue);
+		if (!inbox) learn(issue);
 		const ordinary = ordinaryAccess(raw.fields);
-		const comments = readComments && cloudComments(path(key, true) + '/comment', current, embedded, ordinary).then((all) => {
-			const now = issues.get()[key];
-			if (current() && now && now.comments === issue.comments && now.updated === issue.updated) put({ ...now, comments: all });
-		}).catch((e) => {
-			// A site can deny the dedicated endpoint. The embedded comments are still usable.
+		const comments = readComments && cloudComments(path(key, true) + '/comment', current, embedded, ordinary).catch((e) => {
 			if (current() && e?.status === 401) fail(e);
+			// The site may only allow comments embedded in the issue.
+			if (e?.status === 403 || e?.status === 404) return embedded;
+		}).then((all) => {
+			const now = issues.get()[key];
+			if (!all || !current() || !now || now.comments !== issue.comments || now.updated !== issue.updated) return false;
+			put({ ...now, comments: all, ...(combined && { detailed: now.updated }) });
+			return true;
 		});
+		if (combined) {
+			await comments;
+			return;
+		}
+		if (inbox) {
+			// A site may omit history even on the separate read. Complete that
+			// version after paging comments so the next batch can still advance.
+			const fallback = api('GET', path(key) + '?fields=status&expand=changelog').catch((e) => {
+				// Don't abandon an independently authorized comment page on denial.
+				if (e?.status === 403 || e?.status === 404) return {};
+				if (current()) fail(e);
+				return null;
+			});
+			const [late, paged] = await Promise.all([fallback, comments]);
+			const now = issues.get()[key];
+			if (!late || !current() || !now || now.updated !== issue.updated || now.status.id !== issue.status.id) return;
+			const history = late.changelog ? normalize({ ...raw, changelog: late.changelog }).history : undefined;
+			put({ ...now, history, detailed: !readComments || paged ? now.updated : undefined });
+			return;
+		}
 		// ponytail: an epic's first 100 issues
 		const kids = raw.fields.issuetype?.hierarchyLevel > 0 ? search(me.get()!.kind, `parent = ${key} ORDER BY created ASC`, FIELDS, 100) : null;
 		// A refused changelog or child search should neither delay nor discard working inline images.

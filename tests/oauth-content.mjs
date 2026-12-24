@@ -6,7 +6,8 @@ export async function checkContent({ login, request, site, host, provider }) {
 	const session = await login('reader');
 	const base = 'jira/' + host + '/';
 	const author = { displayName: 'Reader', accountId: 'reader', emailAddress: 'omitted@example.invalid', accountType: 'atlassian' };
-	const issue = { key: 'ABC-1', fields: { security: null, project: { projectTypeKey: 'software' }, assignee: author, summary: 'Example' } };
+	const issue = { key: 'ABC-1', fields: { security: null, issuerestriction: { shouldDisplay: false, issuerestrictions: {} },
+		project: { projectTypeKey: 'software' }, assignee: author, summary: 'Example' } };
 	const list = { jql: 'summary ~ "a+b & c"', fields: ['project', 'summary'], maxResults: 100 };
 	const examples = [
 		['issues', 'api/3/issue/ABC-1', issue],

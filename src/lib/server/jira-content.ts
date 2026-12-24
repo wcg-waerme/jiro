@@ -14,8 +14,7 @@ export function categories(value = '') {
 
 export function allowsContent(read: ContentRead, headers: Headers) {
 	const disposition = headers.get('content-disposition');
-	return !headers.has('location') && (!disposition || (read.category === 'images' && /^inline(?:\s*;|$)/i.test(disposition))) &&
-		!/\bno-transform\b/i.test(headers.get('cache-control') ?? '');
+	return !headers.has('location') && (!disposition || (read.category === 'images' && /^inline(?:\s*;|$)/i.test(disposition)));
 }
 
 // Never apply a GET validator to POST. Only translate bounded search() calls.

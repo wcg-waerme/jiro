@@ -53,7 +53,7 @@ export function lifetime(headers: Headers, ceiling: number, now: number): number
 	let seen = false;
 	for (const value of (headers.get('cache-control') ?? '').toLowerCase().split(',')) {
 		const directive = value.trim();
-		if (['', 'public', 'private', 'must-revalidate', 'no-transform'].includes(directive)) continue;
+		if (['', 'public', 'private', 'must-revalidate'].includes(directive)) continue;
 		const max = /^max-age=(\d+)$/.exec(directive);
 		if (!max || seen) return 0;
 		seen = true;

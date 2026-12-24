@@ -17,7 +17,11 @@ export function hasRestrictions(value?: Restriction) {
 export function ordinaryAccess(fields?: {
 	project?: { projectTypeKey?: string }; security?: unknown; issuerestriction?: Restriction;
 }) {
-	// An omitted level gives us no evidence that the issue is unrestricted.
+	// Opt in to retention only on explicit evidence for both access schemes.
+	// An absent or unfamiliar shape can still be displayed on the live path.
+	const restriction = fields?.issuerestriction;
+	const rules = restriction?.issuerestrictions;
 	return fields?.security === null && spaceKind(fields.project?.projectTypeKey) === 'ordinary' &&
-		!hasRestrictions(fields.issuerestriction);
+		restriction?.shouldDisplay === false && Object.keys(restriction).length === 2 &&
+		typeof rules === 'object' && rules !== null && !Array.isArray(rules) && !hasRestrictions(restriction);
 }

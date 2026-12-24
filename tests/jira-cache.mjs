@@ -184,6 +184,41 @@ test('a late 304 after expiry needs a fresh response and cannot restore expired 
 	assert.equal(cache.stats().entries, 0);
 });
 
+test('provider restrictions apply to followers even when local retention is disabled', async () => {
+	const jql = call('api/2/search/jql', { method: 'POST', body: '{"jql":"mine"}' });
+	for (const seconds of ['0', '60']) {
+		const cache = create({ JIRO_JIRA_CACHE_SECONDS: seconds });
+		for (const task of [call('api/2/priority'), jql, call('api/3/issue/ABC-1')]) {
+			for (const headers of [{ 'Cache-Control': 'private, no-store' }, { 'cache-control': 'no-cache' },
+				{ 'cache-control': 'max-age=0' }, { 'cache-control': 'max-age=2', age: '3' },
+				{ 'cache-control': 'no-transform' }, { vary: 'Cookie' }, { 'set-cookie': 'id=secret' }]) {
+				let calls = 0;
+				const read = () => json(cache.run(task, () => Response.json([{ name: String(++calls) }], { headers })));
+				assert.deepEqual(await Promise.all([read(), read()]), [[{ name: '1' }], [{ name: '2' }]]);
+				assert.equal(cache.stats().entries, 0);
+				assert.equal(cache.stats().joined, 0);
+			}
+		}
+	}
+});
+
+test('a restricted error stops followers without copying its body or multiplying retries', async () => {
+	const cache = create();
+	for (const status of [403, 429, 503]) {
+		let calls = 0;
+		const read = () => cache.run(call(), () => {
+			calls++;
+			return Response.json({ detail: 'private' }, { status, headers: { 'cache-control': 'no-store', 'retry-after': '7' } });
+		});
+		const [leader, follower] = await Promise.all([read(), read()]);
+		assert.equal(calls, 1);
+		assert.deepEqual(await leader.json(), { detail: 'private' });
+		assert.equal(follower.status, status);
+		assert.equal(follower.headers.get('retry-after'), '7');
+		assert.equal(await follower.text(), '');
+	}
+});
+
 test('overlapping JQL and issue reads fan out once, no later ticket reuse or retry storm', async () => {
 	const cache = create();
 	const jql = call('api/2/search/jql', { method: 'POST', body: '{"jql":"mine"}' });

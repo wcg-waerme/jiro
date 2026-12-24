@@ -243,19 +243,23 @@ export class JiraCache {
 		// Never reuse a POST response under a GET validator. Unsupported GETs
 		// fall back to the original, uncached POST for this request only.
 		if (content?.get && [400, 405, 414, 431].includes(res.status)) return retry();
+		// A waiting request is a separate consumer even with zero local retention.
+		// Return the original stream to its caller only. Followers take the guarded
+		// direct path on success, or receive just the failure status and retry delay.
+		const shareUntil = started + lifetime(res.headers, Infinity, started);
+		if (!(shareUntil > Date.now()) || res.headers.has('location') || (content && !allowsContent(content, res.headers))) return res;
 		const failure = res.status >= 400;
 		const tag = content && entityTag(res.headers);
-		const until = content && tag && !tag.startsWith('W/') && allowsContent(content, res.headers) ?
+		const until = content && tag && !tag.startsWith('W/') ?
 			Math.min(auth.until, started + lifetime(res.headers, Math.min(this.ttl, contentLifetime(content)), started)) : 0;
 		if ((!failure && res.status !== 200) || ((failure || (!kind && until <= Date.now())) && !flight.followers)) return res;
 		const raw = await boundedBody(res, !failure && content?.category === 'images');
+		if (!failure && (!current() || auth.until <= Date.now())) return retry();
+		if (!raw || shareUntil <= Date.now()) return res;
 		if (failure) {
-			if (!raw) return res;
 			discard(res);
 			return { bytes: raw, type: res.headers.get('content-type')!, status: res.status, retry: res.headers.get('retry-after') };
 		}
-		if (!current() || auth.until <= Date.now()) return retry();
-		if (!raw) return res;
 		if (content && tag && until > Date.now()) {
 			const projected = projectContent(content.category, raw, this.enabled);
 			if (projected) {
