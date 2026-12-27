@@ -10,7 +10,7 @@
 	import { assetReader } from '#lib/modules/views/model/assets.model.ts';
 	import type { Asset, AssetDirection, AssetsPage } from '#lib/shared/jira/assets.ts';
 
-	let { item, open }: { item: Asset; open: (asset: Asset) => void } = $props();
+	let { item, open, ondenied }: { ondenied: (status: number) => void; item: Asset; open: (asset: Asset) => void } = $props();
 
 	type Lane = {
 		offsets: number[];
@@ -58,6 +58,7 @@
 				controller.abort();
 				lanes = { inbound: empty(), outbound: empty() };
 				denied = true;
+				ondenied(error);
 			} else lane.error = error === 429 ? 'Try again later.' : 'Unable to load references.';
 		}
 	}

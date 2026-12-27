@@ -4,10 +4,10 @@ import { fakeJira } from './jira.ts';
 const site = 'https://demo.atlassian.net';
 const url = site + '/wiki/spaces/TEAM/pages/42/Review?src=mail#intro';
 
-async function openIssue(page: Page, confluence = true, issueWrites = true) {
+async function openIssue(page: Page, confluence = true, issueWrites = true, target = url) {
 	const jira = await fakeJira(page);
 	jira.webLinks['DEMO-1'] = [
-		{ id: 1, object: { title: 'Review', url }, globalId: 'managed' },
+		{ id: 1, object: { title: 'Review', url: target }, globalId: 'managed' },
 		{ id: 2, object: { title: 'External', url: url.replace('demo.', 'other.') } }
 	];
 	await page.route('**/api/oauth', route => route.fulfill({ json: route.request().method() === 'GET'
@@ -21,7 +21,7 @@ async function openIssue(page: Page, confluence = true, issueWrites = true) {
 	await page.getByRole('button', { name: 'Continue with Atlassian' }).click();
 	await page.locator('main [data-key="DEMO-1"]').click();
 	const links = page.getByRole('region', { name: 'Web links' });
-	await expect(links.getByRole('link', { name: /Review/ })).toHaveAttribute('href', url);
+	await expect(links.getByRole('link', { name: /Review/ })).toHaveAttribute('href', target);
 	return { jira, preview: links.getByRole('button', { name: /Preview document/ }) };
 }
 
@@ -128,7 +128,7 @@ async function documents(page: Page) {
 		const body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [text] }] };
 		return route.fulfill({ json: { ...(input.id === '42' ? primary : child), body, partial: false } });
 	});
-	const { jira } = await openIssue(page);
+	const { jira } = await openIssue(page, true, true, url.split('#')[0]);
 	return { jira, calls, deny: () => { allowed = false; } };
 }
 
@@ -150,6 +150,7 @@ test('document links, page hierarchy and scoped browsing keep access checks and 
 	await expect(main.getByRole('alert')).toContainText('access denied');
 	await expect(main).not.toContainText('Review dates');
 	await expect(main).not.toContainText('Release checklist');
+	await expect(main.getByRole('link', { name: 'Open original' })).toHaveAttribute('href', site + '/wiki/pages/viewpage.action?pageId=84');
 	expect(jira.writes).toEqual([]);
 });
 

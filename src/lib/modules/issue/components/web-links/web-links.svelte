@@ -6,7 +6,7 @@
 	import { tick } from 'svelte';
 	import { JiraError, type Issue } from '#lib/shared/jira/api.ts';
 	import { features, me } from '#lib/modules/session/model/index.ts';
-	import { confluencePageId } from '#lib/shared/jira/confluence.ts';
+	import { confluencePageId, readerTarget } from '#lib/shared/jira/confluence.ts';
 	import Picker from '#lib/modules/views/components/library/picker.svelte';
 	import { openDocument } from '#lib/modules/views/model/library-navigation.ts';
 	import { documentPath } from '#lib/modules/views/model/documents.model.ts';
@@ -99,7 +99,7 @@
 				{#if dest}
 					<a href={dest.href} target="_blank"
 						onclick={e => {
-							if (id && !unavailable && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+							if (id && site && readerTarget(dest, site) && !unavailable && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
 								e.preventDefault();
 								void openDocument(id);
 							}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { offline } from '#lib/modules/session/model/index.ts';
 	import { beforeNavigate } from '$app/navigation';
 	import { onMount, untrack } from 'svelte';
 	import Boxes from '@lucide/svelte/icons/boxes';
@@ -16,12 +17,13 @@
 	let additions = $state.raw<Asset[]>([]);
 	let removals = $state.raw<string[]>([]);
 	let busy = $state(false);
+	let interrupted = $state(false);
 	let error = $state('');
 	let hint = $state('');
 	const field = $derived(fields?.find(item => item.id === fieldId));
 	const dirty = $derived(!!(removals.length || additions.length));
 	const required = $derived(field?.required && field.links.length + additions.length === removals.length);
-	const editor = objectEditor(untrack(() => issue), () => !!dialog?.open && !document.hidden && navigator.onLine);
+	const editor = objectEditor(untrack(() => issue), () => !!dialog?.open && !interrupted && !document.hidden && navigator.onLine);
 
 	onMount(() => {
 		const cleanup = showEditorDialog(dialog);
@@ -36,6 +38,20 @@
 
 	beforeNavigate(({ cancel }) => {
 		if (busy) cancel();
+	});
+
+	// Once a request has left the tab its outcome can be uncertain. Drop
+	// the selection on suspension, but keep a neutral receipt for this issue.
+	function suspend() {
+		if (interrupted) return;
+		if (!busy) { dialog?.close(); return; }
+		interrupted = true;
+		fields = undefined;
+		additions = [];
+		removals = [];
+	}
+	$effect(() => {
+		if ($offline) untrack(suspend);
 	});
 
 	function undo(key: string) {
@@ -70,8 +86,8 @@
 	}
 </script>
 
-<svelte:document onvisibilitychange={() => { if (document.hidden) dialog?.close(); }} />
-<svelte:window onoffline={() => dialog?.close()} />
+<svelte:document onvisibilitychange={() => { if (document.hidden) suspend(); }} />
+<svelte:window onoffline={suspend} onpagehide={suspend} />
 
 <dialog bind:this={dialog} aria-label="Issue objects" onclose={() => { owner.focus({ preventScroll: true }); onclose(); }}
 	oncancel={event => { if (busy) event.preventDefault(); }}
@@ -80,7 +96,9 @@
 		<Boxes class="size-icon text-text-muted" />Objects <span class="text-small text-text-muted">{issue.key}</span>
 	</h2>
 	<div class="grid min-h-0 gap-3 overflow-y-auto overscroll-contain px-4 py-3" aria-busy={busy} inert={busy}>
-		{#if error}
+		{#if interrupted && busy}
+			<p role="status" class="text-small text-text-muted">Waiting for Jira…</p>
+		{:else if error}
 			<p role="alert" class="text-small text-danger">{error}</p>
 		{:else if !fields}
 			<p role="status" class="text-small text-text-muted">Checking fields…</p>

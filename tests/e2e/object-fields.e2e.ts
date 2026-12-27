@@ -15,7 +15,7 @@ async function setup(page: Page, empty = false, write = true) {
 	const issue = jira.issues[0];
 	const state = {
 		values: (empty ? null : [record('88')]) as ReturnType<typeof record>[] | null,
-		writes: [] as unknown[], editable: true, ignore: false, reads: 0
+		writes: [] as unknown[], pause: undefined as Promise<void> | undefined, editable: true, ignore: false, reads: 0
 	};
 	await page.route('**/api/oauth', route => {
 		const request = route.request();
@@ -28,13 +28,14 @@ async function setup(page: Page, empty = false, write = true) {
 	} }));
 	await page.route('**/api/team-views', route => route.fulfill({ json: [] }));
 	await page.route('**/api/assets', route => route.fulfill({ json: { items: [item] } }));
-	await page.route('**/api/jira/*/api/3/issue/**', route => {
+	await page.route('**/api/jira/*/api/3/issue/**', async route => {
 		const request = route.request();
 		const url = new URL(request.url());
 		if (request.method() === 'PUT' && url.pathname.endsWith('/' + issue.id)) {
 			expect(request.headers()['x-jiro-session']).toBe(jira.sessionId);
 			const body = request.postDataJSON();
 			state.writes.push(body);
+			if (state.pause) await state.pause;
 			if (!state.ignore) state.values = body.update[id][0].set;
 			return route.fulfill({ status: 204 });
 		}
@@ -140,4 +141,28 @@ test.describe('Object links on a phone', () => {
 		await expect(page.getByRole('button', { name: 'Link object', exact: true })).toBeVisible();
 		expect(state.writes).toEqual([{ update: { [id]: [{ set: [] }] } }]);
 	});
+});
+
+test('a suspended object write warns on return and never repeats the update', async ({ page }) => {
+	const state = await setup(page);
+	const waiting = Promise.withResolvers<void>();
+	state.pause = waiting.promise;
+	try {
+		await (await select(page)).click();
+		await expect.poll(() => state.writes.length).toBe(1);
+		await page.evaluate(() => {
+			Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+			document.dispatchEvent(new Event('visibilitychange'));
+		});
+		await expect(dialog(page)).not.toContainText('Conference screen');
+	} finally { waiting.resolve(); }
+	await page.evaluate(() => {
+		Reflect.deleteProperty(document, 'hidden');
+		document.dispatchEvent(new Event('visibilitychange'));
+	});
+	await expect(dialog(page).getByRole('alert')).toContainText('Could not confirm');
+	await dialog(page).getByRole('button', { name: 'Close', exact: true }).click();
+	await page.getByRole('button', { name: 'Edit objects', exact: true }).click();
+	await expect(dialog(page).getByRole('button', { name: 'Unlink object #89' })).toBeVisible();
+	expect(state.writes).toHaveLength(1);
 });

@@ -13,7 +13,7 @@
 	let owner = $state<HTMLButtonElement>();
 
 	$effect(() => {
-		if (!canCheck || $offline) owner = undefined;
+		if (!canCheck) owner = undefined;
 	});
 </script>
 
@@ -32,7 +32,7 @@
 			</button>
 		{/if}
 	</div>
-	{#if owner && canCheck && !$offline}
+	{#if owner && canCheck}
 		<ObjectFieldEditor {issue} {owner} onclose={() => owner = undefined} />
 	{/if}
 {/if}

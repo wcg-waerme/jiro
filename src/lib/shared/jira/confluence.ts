@@ -19,3 +19,14 @@ export function confluencePageId(url: URL | null, site: string) {
 	const id = /^\/wiki\/spaces\/[a-zA-Z0-9_~:-]+\/pages\/(\d+)(?:\/[^/]*)?$/.exec(url.pathname)?.[1];
 	if (pageId(id)) return id;
 }
+
+// The reader shows the current page. Leave anchors, specific comments,
+// versions and other navigation parameters to the original destination.
+export function readerTarget(url: URL | null, site: string) {
+	if (!url || url.hash) return;
+	for (const key of url.searchParams.keys()) {
+		if (key === 'src' || (key === 'pageId' && url.pathname === '/wiki/pages/viewpage.action')) continue;
+		return;
+	}
+	return confluencePageId(url, site);
+}

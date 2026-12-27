@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { ConfluenceError, confluencePage, confluenceRequest } from '#lib/server/confluence.ts';
 import { toPm } from '#lib/shared/jira/adf.ts';
 import { maxBody } from '#lib/server/jira-read.ts';
-import { confluencePageId } from '#lib/shared/jira/confluence.ts';
+import { readerTarget, confluencePageId } from '#lib/shared/jira/confluence.ts';
 
 const site = 'https://demo.atlassian.net';
 const cloud = '00000000-0000-0000-0000-000000000001';
@@ -180,4 +180,13 @@ test('reader reports partial content at its work budget and discards denied or m
 	}
 	reply = Response.json({ ...entry, body: { atlas_doc_format: { value: '{' } } });
 	await expect(request({ reader: true, id: '42' })).rejects.toThrow(ConfluenceError);
+});
+
+test('the document reader leaves anchors, versions and comment destinations intact', () => {
+	const site = 'https://demo.atlassian.net';
+	const page = site + '/wiki/spaces/DOC/pages/84/Checklist';
+	for (const suffix of ['#heading', '?src=mail#intro', '?focusedCommentId=42', '?pageVersion=3', '?pageId=12'])
+		expect(readerTarget(new URL(page + suffix), site)).toBeUndefined();
+	expect(readerTarget(new URL(page + '?src=mail'), site)).toBe('84');
+	expect(readerTarget(new URL(site + '/wiki/pages/viewpage.action?pageId=84'), site)).toBe('84');
 });

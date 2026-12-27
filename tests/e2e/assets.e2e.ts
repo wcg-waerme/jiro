@@ -155,3 +155,39 @@ test.describe('Objects on a phone', () => {
 		expect(jira.writes).toEqual([]);
 	});
 });
+
+for (const revoked of [true, false]) {
+	test('denied tickets recheck the object and ' + (revoked ? 'withdraw all its details' : 'preserve allowed details'), async ({ page }) => {
+		await setup(page);
+		const main = directory(page);
+		await sidebar(page).click();
+		await main.getByRole('button', { name: /Office screen/ }).click();
+		await expect(main.getByRole('button', { name: /Conference screen/ })).toBeVisible();
+		const check = Promise.withResolvers<void>();
+		let reads = 0;
+		await page.route('**/api/assets', async route => {
+			const input = route.request().postDataJSON();
+			if (input.tickets) return route.fulfill({ status: 403, json: {} });
+			if (!input.id) return route.fallback();
+			reads++;
+			await check.promise;
+			if (revoked) return route.fulfill({ status: 404, json: {} });
+			return route.fallback();
+		});
+		try {
+			await main.getByRole('button', { name: 'Linked issues' }).click();
+			await expect(main.getByText('Checking object access…')).toBeVisible();
+			await expect(main.getByText('Conference screen')).not.toBeVisible();
+			await expect(main.getByText('Office screen').first()).not.toBeVisible();
+		} finally { check.resolve(); }
+		if (revoked) {
+			await expect(main.getByRole('alert')).toContainText('access denied');
+			await expect(main).not.toContainText('Office screen');
+			await expect(main).not.toContainText('Conference screen');
+		} else {
+			await expect(main.getByRole('heading', { name: 'Office screen' })).toBeVisible();
+			await expect(main.getByText('Linked issues unavailable.')).toBeVisible();
+		}
+		expect(reads).toBe(1);
+	});
+}

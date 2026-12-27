@@ -1,6 +1,6 @@
 import { openDirectory } from './library-navigation.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
-import { features, me, postProduct } from '#lib/modules/session/model/session.model.ts';
+import { features, me, postProduct, revalidate } from '#lib/modules/session/model/index.ts';
 import type { AssetRef, AssetRequest, AssetsPage } from '#lib/shared/jira/assets.ts';
 
 export function openAssets(link?: AssetRef) {
@@ -13,6 +13,8 @@ export function assetReader() {
 	async function read(input: AssetRequest, signal: AbortSignal) {
 		if (!owner?.oauth || !owner.sessionId || !current()) throw 401;
 		const response = await postProduct('assets', owner.sessionId, input, signal);
+		if (signal.aborted || !current()) throw 401;
+		if (response.status === 401) void revalidate(true);
 		if (!response.ok) throw response.status;
 		const page: AssetsPage = await response.json();
 		if (!current()) throw 401;

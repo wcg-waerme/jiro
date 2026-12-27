@@ -5,7 +5,7 @@
 	import { assetReader } from '#lib/modules/views/model/assets.model.ts';
 	import type { Asset, AssetIssues } from '#lib/shared/jira/assets.ts';
 
-	let { item, open }: { item: Asset; open: (key: string) => void } = $props();
+	let { item, open, ondenied }: { ondenied: (status: number) => void; item: Asset; open: (key: string) => void } = $props();
 	const reader = assetReader();
 	let expanded = $state(false);
 	let result = $state.raw<AssetIssues>();
@@ -30,7 +30,9 @@
 			const rows: AssetIssues = await response.json();
 			if (current()) result = rows;
 		}).catch(status => {
-			if (current()) problem = status === 429 ? 'Too many requests. Try again later.' : 'Linked issues unavailable.';
+			if (!current()) return;
+			if ([401, 403, 404, 428].includes(status)) ondenied(status);
+			problem = status === 429 ? 'Too many requests. Try again later.' : 'Linked issues unavailable.';
 		});
 		return () => controller.abort();
 	});

@@ -46,6 +46,8 @@
 	let depth = $state(1);
 	let container = $state<HTMLElement>();
 	let restore = $state(0);
+	let checking = $state(false);
+	let verify: (status: number) => void = () => {};
 	export function refresh() { revision++; }
 
 	$effect(() => {
@@ -54,11 +56,36 @@
 		revision;
 		error = '';
 		item = undefined;
+		checking = false;
 		if (!active || !enabled || $offline || ref.invalid) return;
 		const owner = $me;
 		const controller = new AbortController();
 		const { signal } = controller;
 		const source = ref;
+		// A denied reference lookup can mean either a restricted operation or
+		// loss of the object itself. Hide both panes until the parent is confirmed.
+		verify = async status => {
+			if (!source.object || signal.aborted || !sameSession(owner)) return;
+			if (status === 401 || status === 428) {
+				item = undefined;
+				error = problem(status, kind);
+				controller.abort();
+				checking = false;
+				return;
+			}
+			if (checking) return;
+			checking = true;
+			try {
+				await assetReader().read(source.object, signal);
+			} catch (reason) {
+				if (!signal.aborted && sameSession(owner)) {
+					item = undefined;
+					error = problem(reason, kind);
+				}
+			} finally {
+				if (!signal.aborted && sameSession(owner)) checking = false;
+			}
+		};
 		if (source.object || source.doc) {
 			untrack(() => container?.scrollTo(0, 0));
 			const read = source.object ? assetReader().read(source.object, signal).then(page => page.items[0])
@@ -98,17 +125,21 @@
 	{:else}
 		<button class={link} onclick={() => openDirectory(kind)}>{title}</button>
 		<ChevronRight class="size-icon-sm shrink-0 text-text-faint" />
-		<span class="min-w-0 flex-1 truncate">{ref.space ? 'Space documents' : item && ('title' in item ? item.title : item.key) || ''}</span>
+		<span class="min-w-0 flex-1 truncate">{ref.space ? 'Space documents' : !checking && item && ('title' in item ? item.title : item.key) || ''}</span>
 	{/if}
 	<button class={icon} aria-label={'Refresh ' + kind} onclick={refresh}><RefreshCw class="size-icon-sm" /></button>
 </header>
 <div bind:this={container} data-issue-scroll="library" class="@container min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(var(--page-bottom)+var(--tab-bar))]">
 	{#key session + address + ':' + revision}
-		<div class="mx-auto max-w-4xl px-3 py-3 @min-[40rem]:px-8 @min-[40rem]:py-6">
+		{#if checking}<p class="p-3 text-small text-text-muted" role="status">Checking object access…</p>{/if}
+		<div hidden={checking} class="mx-auto max-w-4xl px-3 py-3 @min-[40rem]:px-8 @min-[40rem]:py-6">
 			{#if $offline || !active}
 				<p class="text-text-muted" role="status">Connect to browse {kind}.</p>
 			{:else if !enabled || ref.invalid || error}
 				<p class="text-text-muted" role="alert">{error || (ref.invalid ? 'This link is invalid.' : title + ' unavailable. Check your Atlassian access.')}</p>
+				{#if enabled && error && ref.doc && $me}
+					<a class={link} href={documentPath($me.site, ref.doc)} target="_blank" rel="noopener noreferrer">Open original <ExternalLink class="size-icon-sm" /></a>
+				{/if}
 			{:else if root || ref.space}
 				<h2 class="mb-3 px-1 text-small font-medium text-text-muted">{ref.space ? 'Space documents' : docs ? 'Recently updated' : 'Inventory'}</h2>
 				<DirectoryList {kind} space={ref.space} bind:query bind:depth {restored} onpick={openEntry} />
@@ -135,8 +166,8 @@
 							{/if}
 						{/each}
 					</dl>
-					<Neighbors item={row} open={openEntry} />
-					<LinkedIssues item={row} open={onissue} />
+					<Neighbors item={row} ondenied={status => verify(status)} open={openEntry} />
+					<LinkedIssues item={row} ondenied={status => verify(status)} open={onissue} />
 				{/if}
 			{:else}
 				<p class="text-text-muted" role="status">Loading…</p>

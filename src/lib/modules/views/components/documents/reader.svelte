@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { html } from '#lib/shared/components/editor/index.ts';
-	import { confluencePageId, type DocumentDetail } from '#lib/shared/jira/confluence.ts';
+	import { readerTarget, type DocumentDetail } from '#lib/shared/jira/confluence.ts';
 
 	let { doc, site, openPage }: {
 		doc: DocumentDetail;
@@ -14,7 +14,7 @@
 		function click(event: MouseEvent) {
 			if (!openPage || !site || event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 			const link = event.target instanceof Element && event.target.closest('a');
-			const id = link && confluencePageId(new URL(link.href), site);
+			const id = link && readerTarget(new URL(link.href), site);
 			if (!id) return;
 			event.preventDefault();
 			openPage(id);
