@@ -14,6 +14,10 @@ export const PLANNING: View[] = [
 	{ id: 'projects', name: 'Projects', jql: '' }
 ];
 
+export const DOCUMENTS: View = { id: 'documents', name: 'Documents', jql: '' };
+export const OBJECTS: View = { id: 'objects', name: 'Objects', jql: '' };
+export const DIRECTORIES = [...PLANNING, DOCUMENTS, OBJECTS];
+
 export const BUILTIN: View[] = [
 	{ id: 'mine', name: 'My issues', jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },
 	{ id: 'reported', name: 'Reported by me', jql: 'reporter = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },

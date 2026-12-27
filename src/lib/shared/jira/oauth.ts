@@ -18,7 +18,7 @@ export const PLANNING_SCOPES = ['read:goal:goals', 'read:project:projects'];
 export const PLANNING_WRITE_SCOPES = ['write:goal:goals', 'write:project:projects'];
 export const ASSETS_SCOPES = ['read:cmdb-object:jira'];
 export const CONFLUENCE_SCOPES = ['read:page:confluence'];
-export type Features = { planning: boolean; write: boolean; assets: boolean; confluence: boolean; renew: boolean };
+export type Features = { planning: boolean; write: boolean; assets: boolean; issueWrites?: boolean; confluence: boolean; renew: boolean };
 export const noFeatures: Features = { planning: false, write: false, assets: false, confluence: false, renew: false };
 
 // An installation requests all enabled products in the same Atlassian sign-in.

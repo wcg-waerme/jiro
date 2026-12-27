@@ -70,8 +70,10 @@ const requested = () => loginScopes(products());
 const savedScope = (grant: Grant) => grant.scope ?? [SCOPES, ...(grant.planning ? PLANNING_SCOPES : [])].join(' ');
 function features(grant: Grant) {
 	const granted = new Set(savedScope(grant).split(' '));
-	return requested().split(' ').every(scope => granted.has(scope))
-		? { ...products(), renew: false } : { ...noFeatures, renew: true };
+	if (!requested().split(' ').every(scope => granted.has(scope))) return { ...noFeatures, renew: true };
+	const enabled = products();
+	const issueWrites = !JIRO_READONLY && (enabled.assets || enabled.confluence);
+	return { ...enabled, ...(issueWrites && { issueWrites }), renew: false };
 }
 const gateway = (cloud: string) => 'https://api.atlassian.com/ex/jira/' + cloud;
 const auth = 'https://auth.atlassian.com';

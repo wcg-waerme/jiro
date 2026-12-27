@@ -3,10 +3,10 @@ import { fakeJira } from './jira.ts';
 
 const site = 'https://demo.atlassian.net';
 const workspaceId = '00000000-0000-0000-0000-000000000002';
-const asset = { id: '88', key: 'IT-88', label: 'Office screen', type: 'Monitor', schemaId: '4' };
+const asset = { workspaceId, id: '88', key: 'IT-88', label: 'Office screen', type: 'Monitor', schemaId: '4' };
 const other = { ...asset, id: '89', key: 'IT-89', label: 'Conference screen' };
-const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Sidebar' }).getByRole('button', { name: 'Assets', exact: true });
-const dialog = (page: Page) => page.getByRole('dialog', { name: 'Assets', exact: true });
+const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Sidebar' }).getByRole('button', { name: 'Objects', exact: true });
+const directory = (page: Page) => page.locator('main');
 
 async function setup(page: Page, enabled = true) {
 	const jira = await fakeJira(page);
@@ -25,7 +25,7 @@ async function setup(page: Page, enabled = true) {
 		user: { id: 'me', name: 'Egor Tester' }, sessionId: jira.sessionId, site, kind: 'cloud', oauth: true
 	} }));
 	await page.route('**/api/team-views', route => route.fulfill({ json: [] }));
-	const calls: unknown[] = [];
+	const calls: { tickets?: string }[] = [];
 	await page.route('**/api/assets', route => {
 		const request = route.request();
 		expect(request.method()).toBe('POST');
@@ -33,6 +33,8 @@ async function setup(page: Page, enabled = true) {
 		expect(request.headers()['content-type']).toBe('application/json');
 		const input = request.postDataJSON();
 		calls.push(input);
+		if (input.tickets) return route.fulfill({ json: { issues: [{ key: 'DEMO-1', summary: 'Linked to screen' }] } });
+		if (input.anchor) return route.fulfill({ json: { items: input.direction === 'outbound' ? [other] : [] } });
 		if (input.id === '89') return route.fulfill({ status: 403, json: { message: 'Hidden provider error' } });
 		if (input.id === '88') return route.fulfill({ json: { items: [{ ...asset, updated: '2026-04-04T10:00:00Z' }] } });
 		return route.fulfill({ json: input.startAt ? { items: [other] } : { items: [asset], next: 1 } });
@@ -44,38 +46,61 @@ async function setup(page: Page, enabled = true) {
 	return { calls, jira };
 }
 
-test('Assets searches on demand, pages, opens details and drops results on denial or close', async ({ page }) => {
+test('Objects browses the inventory, pages, restores search and rechecks access on graph navigation', async ({ page }) => {
 	const { calls, jira } = await setup(page);
-	await sidebar(page).click();
-	const modal = dialog(page);
-	const input = modal.getByRole('searchbox');
-	await expect(input).toBeFocused();
-	await input.fill('screen');
 	expect(calls).toEqual([]);
+	await sidebar(page).click();
+	const main = directory(page);
+	const input = main.getByRole('searchbox');
+	await expect(main.getByText('Office screen')).toBeVisible();
+	expect(calls).toEqual([{ browse: true, startAt: 0 }]);
+	await input.fill('screen');
 	await input.press('Enter');
-	await modal.getByRole('button', { name: 'Load more' }).click();
-	await expect(modal.getByText('Conference screen')).toBeVisible();
-	await modal.getByRole('button', { name: /Office screen/ }).click();
-	await expect(modal.getByRole('heading', { name: 'Office screen' })).toBeVisible();
-	await expect(modal.getByText('Updated')).toBeVisible();
-	await modal.getByRole('button', { name: 'Back to asset search' }).click();
-	await expect(modal.getByRole('button', { name: /Office screen/ })).toBeFocused();
-	await modal.getByRole('button', { name: /Conference screen/ }).click();
-	await expect(modal.getByRole('alert')).toContainText('don’t have access');
-	await expect(modal).not.toContainText('Hidden provider error');
-	await modal.getByRole('button', { name: 'Back to asset search' }).click();
-	await expect(modal.getByText('Office screen')).toHaveCount(0);
-	await page.keyboard.press('Escape');
-	await expect(modal).toHaveCount(0);
-	await page.keyboard.press('ControlOrMeta+k');
-	await page.getByRole('dialog', { name: 'Quick find' }).getByRole('textbox').fill('assets');
-	await page.getByRole('option', { name: /Search Assets/ }).click();
-	await expect(input).toHaveValue('');
-	expect(calls).toEqual([{ query: 'screen', startAt: 0 }, { query: 'screen', startAt: 1 }, { id: '88' }, { id: '89' }]);
+	await main.getByRole('button', { name: 'Load more' }).click();
+	await expect(main.getByText('Conference screen')).toBeVisible();
+	await main.getByRole('button', { name: /Office screen/ }).click();
+	await expect(main.getByRole('heading', { name: 'Office screen' })).toBeVisible();
+	await expect(main.getByText('Updated')).toBeVisible();
+	await main.getByRole('button', { name: /Conference screen/ }).click();
+	await expect(main.getByRole('alert')).toContainText('access denied');
+	await expect(main).not.toContainText('Hidden provider error');
+	await expect(main).not.toContainText('Office screen');
+	const back = main.getByRole('button', { name: 'Back', exact: true });
+	await back.click();
+	await expect(main.getByRole('heading', { name: 'Office screen' })).toBeVisible();
+	await back.click();
+	await expect(input).toHaveValue('screen');
+	await expect(main.getByText('Conference screen')).toBeVisible();
+	expect(calls).toContainEqual({ query: 'screen', startAt: 1 });
+	expect(calls).toContainEqual({ id: '89', workspaceId });
 	expect(jira.writes).toEqual([]);
 });
 
-test('Assets ignores an obsolete response after the search text changes', async ({ page }) => {
+test('only loading the issue list asks for connected tickets and back returns to the object', async ({ page }) => {
+	const { calls, jira } = await setup(page);
+	await sidebar(page).click();
+	const main = directory(page);
+	await main.getByRole('button', { name: /Office screen/ }).click();
+	const linked = main.getByRole('button', { name: 'Linked issues', exact: true });
+	await expect(linked).toBeVisible();
+	expect(calls.some(query => query.tickets)).toBe(false);
+	await linked.click();
+	await main.getByRole('button', { name: /Linked to screen/ }).click();
+	await expect(page.getByRole('button', { name: 'Copy DEMO-1', exact: true })).toBeVisible();
+	await page.goBack();
+	await expect(main.getByRole('heading', { name: 'Office screen' })).toBeVisible();
+	expect(jira.writes).toEqual([]);
+});
+
+test('the command palette opens the standalone inventory', async ({ page }) => {
+	await setup(page);
+	await page.keyboard.press('ControlOrMeta+k');
+	await page.getByRole('dialog', { name: 'Quick find' }).getByRole('textbox').fill('objects');
+	await page.getByRole('option', { name: /Objects/ }).click();
+	await expect(directory(page).getByRole('searchbox')).toHaveValue('');
+});
+
+test('Objects ignores an obsolete response after the search text changes', async ({ page }) => {
 	await setup(page);
 	const slow = Promise.withResolvers<void>();
 	const started = Promise.withResolvers<void>();
@@ -88,45 +113,81 @@ test('Assets ignores an obsolete response after the search text changes', async 
 		released.resolve();
 	});
 	await sidebar(page).click();
-	const input = dialog(page).getByRole('searchbox');
+	const input = directory(page).getByRole('searchbox');
 	await input.fill('previous');
 	await input.press('Enter');
 	await started.promise;
 	await input.fill('office');
 	await input.press('Enter');
-	await expect(dialog(page).getByText('Office screen')).toBeVisible();
+	await expect(directory(page).getByText('Office screen')).toBeVisible();
 	slow.resolve();
 	await released.promise;
-	await expect(dialog(page).getByText('Office screen')).toBeVisible();
-	await expect(dialog(page).getByText('Conference screen')).toHaveCount(0);
+	await expect(directory(page).getByText('Office screen')).toBeVisible();
+	await expect(directory(page).getByText('Conference screen')).toHaveCount(0);
 });
 
-test('Assets entry points stay hidden without the optional grant', async ({ page }) => {
+test('Objects entry points stay hidden without the optional grant', async ({ page }) => {
 	const { calls } = await setup(page, false);
 	await expect(sidebar(page)).toHaveCount(0);
 	await page.locator('main [data-key="DEMO-1"]').click();
 	await expect(page.getByRole('button', { name: 'Copy DEMO-1', exact: true })).toBeVisible();
-	await expect(page.getByRole('group', { name: 'Linked assets' })).toHaveCount(0);
+	await expect(page.getByRole('group', { name: 'Linked objects' })).toHaveCount(0);
 	await page.keyboard.press('ControlOrMeta+k');
-	await page.getByRole('dialog', { name: 'Quick find' }).getByRole('textbox').fill('assets');
-	await expect(page.getByRole('option', { name: /Search Assets/ })).toHaveCount(0);
+	await page.getByRole('dialog', { name: 'Quick find' }).getByRole('textbox').fill('objects');
+	await expect(page.getByRole('option', { name: /Objects/ })).toHaveCount(0);
 	expect(calls).toEqual([]);
 });
 
-test.describe('Assets on a phone', () => {
+test.describe('Objects on a phone', () => {
 	test.use({ viewport: { width: 382, height: 580 }, isMobile: true, hasTouch: true });
 	test('a live issue link opens only the expected workspace and returns to the issue', async ({ page }) => {
 		const { calls, jira } = await setup(page);
 		await page.locator('main [data-key="DEMO-1"]').tap();
-		const link = page.getByRole('button', { name: 'Asset #88' });
+		const link = page.getByRole('button', { name: 'Object #88' });
 		await expect(link).toBeVisible();
 		expect(calls).toEqual([]);
 		await link.tap();
-		await expect(dialog(page).getByRole('heading', { name: 'Office screen' })).toBeInViewport();
-		await expect(dialog(page).getByText('IT-88')).toBeInViewport();
-		expect(calls).toEqual([{ id: '88', workspaceId }]);
-		await dialog(page).getByRole('button', { name: 'Close Assets' }).tap();
+		await expect(directory(page).getByRole('heading', { name: 'Office screen' })).toBeInViewport();
+		await expect(directory(page).getByText('IT-88', { exact: true })).toBeInViewport();
+		expect(calls[0]).toEqual({ id: '88', workspaceId });
+		await directory(page).getByRole('button', { name: 'Back', exact: true }).tap();
 		await expect(link).toBeVisible();
 		expect(jira.writes).toEqual([]);
 	});
 });
+
+for (const revoked of [true, false]) {
+	test('denied tickets recheck the object and ' + (revoked ? 'withdraw all its details' : 'preserve allowed details'), async ({ page }) => {
+		await setup(page);
+		const main = directory(page);
+		await sidebar(page).click();
+		await main.getByRole('button', { name: /Office screen/ }).click();
+		await expect(main.getByRole('button', { name: /Conference screen/ })).toBeVisible();
+		const check = Promise.withResolvers<void>();
+		let reads = 0;
+		await page.route('**/api/assets', async route => {
+			const input = route.request().postDataJSON();
+			if (input.tickets) return route.fulfill({ status: 403, json: {} });
+			if (!input.id) return route.fallback();
+			reads++;
+			await check.promise;
+			if (revoked) return route.fulfill({ status: 404, json: {} });
+			return route.fallback();
+		});
+		try {
+			await main.getByRole('button', { name: 'Linked issues' }).click();
+			await expect(main.getByText('Checking object access…')).toBeVisible();
+			await expect(main.getByText('Conference screen')).not.toBeVisible();
+			await expect(main.getByText('Office screen').first()).not.toBeVisible();
+		} finally { check.resolve(); }
+		if (revoked) {
+			await expect(main.getByRole('alert')).toContainText('access denied');
+			await expect(main).not.toContainText('Office screen');
+			await expect(main).not.toContainText('Conference screen');
+		} else {
+			await expect(main.getByRole('heading', { name: 'Office screen' })).toBeVisible();
+			await expect(main.getByText('Linked issues unavailable.')).toBeVisible();
+		}
+		expect(reads).toBe(1);
+	});
+}

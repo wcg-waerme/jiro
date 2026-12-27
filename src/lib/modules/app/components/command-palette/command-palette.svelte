@@ -39,10 +39,12 @@
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
 	import GoalIcon from '@lucide/svelte/icons/target';
 	import ProjectMark from '@lucide/svelte/icons/box';
-	import { boards, BUILTIN, PLANNING, availableFilters as filters, findFilters, INBOX, knownSpaces, loadCatalog, openFilter, RELEASES, releases, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, DOCUMENTS, OBJECTS, PLANNING, availableFilters as filters, findFilters, INBOX, knownSpaces, loadCatalog, openFilter, RELEASES, releases, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
 	import { sharedIcon } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { issues } from '#lib/modules/issue/model/index.ts';
-	import { me, offline } from '#lib/modules/session/model/index.ts';
+	import Files from '@lucide/svelte/icons/files';
+	import Boxes from '@lucide/svelte/icons/boxes';
+	import { features, me, offline } from '#lib/modules/session/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
@@ -53,13 +55,14 @@
 	type Entry = Action & { Icon?: typeof Command; issue?: Issue; space?: View; detail?: string };
 	type Group = { name: string; entries: Entry[] };
 	const icons: Record<string, typeof Command> = {
-		goals: GoalIcon, projects: ProjectMark, mine: Inbox, reported: PenLine, recent: Clock, inbox: Bell, releases: Rocket, search: Search,
+		documents: Files, objects: Boxes, goals: GoalIcon, projects: ProjectMark, mine: Inbox, reported: PenLine, recent: Clock, inbox: Bell, releases: Rocket, search: Search,
 		status: CircleDashed, assign: UserPlus, assignee: UserPlus, priority: Flag, labels: Tag, copy: Link,
 		jira: ExternalLink, time: Clock, watch: Eye, new: SquarePen, undo: Undo, keys: Keyboard,
 		list: List, board: Columns3, insights: ChartColumn, timeline: ChartGantt, sync: RefreshCw,
 		'start-field': Calendar, 'reviewer-field': UserPen, diagnostics: Copy, report: Bug
 	};
-	const destinations = $derived([...BUILTIN, INBOX, ...($me?.kind === 'cloud' ? PLANNING : []), RELEASES, { id: 'search', name: 'Search', jql: '' }]);
+	const destinations = $derived([...BUILTIN, INBOX, ...($me?.kind === 'cloud' ? PLANNING : []),
+		...($features.confluence ? [DOCUMENTS] : []), ...($features.assets ? [OBJECTS] : []), RELEASES, { id: 'search', name: 'Search', jql: '' }]);
 
 	const listId = $props.id();
 	let dialog = $state<HTMLDialogElement>();
@@ -126,7 +129,7 @@
 		}];
 		if (q) {
 			// Limit each kind separately. An exact space key also beats issue-key prefixes.
-			const match = (items: readonly View[]) => items.filter((v) => v.name.toLowerCase().includes(q))
+			const match = (items: readonly View[]) => items.filter((v) => v.name.toLowerCase().includes(q) || (v.id === 'documents' && q === 'docs'))
 				.sort((a, b) => Number(b.name.toLowerCase() === q) - Number(a.name.toLowerCase() === q)).slice(0, 5);
 			const view = (v: View, Icon: typeof Command, discovered = false): Entry => ({
 				id: v.id, label: v.name, Icon: sharedIcon($viewScopes[v.id], $teamViews[v.id]?.symbol) ?? Icon,

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, JiraError, type View } from '#lib/shared/jira/api.ts';
-	import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
+	import { showEditorDialog } from '#lib/shared/helpers/editor-dialog.ts';
 	import { fail, me, offline } from '#lib/modules/session/model/index.ts';
 	import { sameSession } from '#lib/modules/issue/model/index.ts';
 	import { catalog, filters, loadCatalog, projects, ranked } from '#lib/modules/views/model/index.ts';
@@ -27,24 +27,9 @@
 	const blocked = $derived(busy || uncertain || $offline || !name.trim() || name.trim().length >= 255 || !view || !spaces.some(([key]) => key === project));
 
 	onMount(() => {
-		dialog.showModal();
+		const cleanup = showEditorDialog(dialog);
 		void loadCatalog();
-		const release = holdUpdate();
-		// Keep the form and submit button within Safari's visual viewport while the keyboard is open.
-		const viewport = window.visualViewport;
-		const fit = () => {
-			if (!viewport) return;
-			dialog.style.setProperty('--top', viewport.offsetTop + 'px');
-			dialog.style.setProperty('--height', viewport.height + 'px');
-		};
-		fit();
-		viewport?.addEventListener('resize', fit);
-		viewport?.addEventListener('scroll', fit);
-		return () => {
-			viewport?.removeEventListener('resize', fit);
-			viewport?.removeEventListener('scroll', fit);
-			release();
-		};
+		return cleanup;
 	});
 
 	async function submit(event: SubmitEvent) {
@@ -80,7 +65,7 @@
 </script>
 
 <dialog bind:this={dialog} aria-label="New board" {onclose} oncancel={(e) => { if (busy) e.preventDefault(); }}
-	class="mx-auto w-110 overflow-hidden rounded-xl border bg-surface p-0 text-text shadow-2xl backdrop:bg-black/30 open:flex">
+	class="editor-dialog mx-auto w-110 overflow-hidden rounded-xl border bg-surface p-0 text-text shadow-2xl backdrop:bg-black/30 open:flex">
 	<form class="flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={busy} onsubmit={submit}>
 		<h2 class="shrink-0 px-4 pt-3 font-medium">New board</h2>
 		<div class="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 py-3" inert={busy || uncertain}>
@@ -127,12 +112,3 @@
 		</footer>
 	</form>
 </dialog>
-
-<style>
-	dialog {
-		inset: calc(var(--top, 0px) + var(--action-inset-top)) var(--action-inset-right) auto var(--safe-area-left);
-		margin-top: min(8dvh, 3rem);
-		max-width: calc(100vw - var(--safe-area-left) - var(--action-inset-right) - 1rem);
-		max-height: calc(var(--height, 100dvh) - var(--action-inset-top) - var(--safe-area-bottom) - min(8dvh, 3rem) - 0.5rem);
-	}
-</style>

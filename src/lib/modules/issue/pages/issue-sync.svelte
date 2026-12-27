@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { refreshFavorites, loadFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, PLANNING, manualUnread, findReleases, RELEASES, projects, sync, syncInitial, warm } from '#lib/modules/views/model/index.ts';
+	import { refreshFavorites, loadFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, DIRECTORIES, manualUnread, findReleases, RELEASES, projects, sync, syncInitial, warm } from '#lib/modules/views/model/index.ts';
 	import { canCache } from '#lib/shared/db/db.ts';
 	import { refreshTeamViews, sharedFilters } from '#lib/modules/views/model/team-views.ts';
 	import { goto } from '$app/navigation';
@@ -89,7 +89,7 @@
 		void loadPersonalSettings();
 		return notifyInbox(navigation.openIssue);
 	});
-	const layoutId = $derived(signedIn && !menuPage && !PLANNING.some(v => v.id === view.id) ? view.id : null);
+	const layoutId = $derived(signedIn && !menuPage && !DIRECTORIES.some(v => v.id === view.id) ? view.id : null);
 	$effect(() => {
 		if (layoutId) void loadDisplay(layoutId);
 	});

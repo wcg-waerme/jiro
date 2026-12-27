@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { openDocument } from '#lib/modules/views/model/library-navigation.ts';
 	import BookOpen from '@lucide/svelte/icons/book-open';
 	import X from '@lucide/svelte/icons/x';
 	import { features, me, postProduct, revalidate } from '#lib/modules/session/model/index.ts';
@@ -60,10 +61,10 @@
 <svelte:document onvisibilitychange={() => { if (document.hidden) close(); }} />
 <svelte:window onpagehide={close} onoffline={close} />
 
-<dialog bind:this={dialog} aria-label="Confluence preview" oncancel={event => { event.preventDefault(); close(); }}
+<dialog bind:this={dialog} aria-label="Document preview" oncancel={event => { event.preventDefault(); close(); }}
 	class="m-auto w-130 max-w-[calc(100vw-var(--safe-area-left)-var(--action-inset-right)-2rem)] flex-col overflow-hidden rounded-xl border bg-surface text-text shadow-2xl backdrop:bg-black/30 open:flex">
 	<header class="flex shrink-0 items-center gap-2 border-b py-1 pr-1 pl-4 text-small text-text-muted">
-		<BookOpen class="size-icon-sm" />Confluence
+		<BookOpen class="size-icon-sm" />Document
 		<button class="ml-auto grid size-control place-items-center rounded-md hover:bg-hover hover:text-text pointer-coarse:size-11"
 			aria-label="Close preview" onclick={close}><X class="size-icon" /></button>
 	</header>
@@ -71,10 +72,11 @@
 		{#if page}
 			<h2 class="mb-2 text-title font-semibold">{page.title}</h2>
 			<p class="whitespace-pre-wrap">{page.excerpt || 'No text to preview.'}</p>
+			<button class="mt-2 min-h-control text-link pointer-coarse:min-h-11" onclick={() => { close(); void openDocument(id); }}>Open document</button>
 		{:else if failed}
-			<p role="alert" class="text-text-muted">This Confluence page is unavailable.</p>
+			<p role="alert" class="text-text-muted">This document is unavailable.</p>
 		{:else}
-			<p role="status" class="text-text-muted">Loading page…</p>
+			<p role="status" class="text-text-muted">Loading document…</p>
 		{/if}
 	</div>
 </dialog>

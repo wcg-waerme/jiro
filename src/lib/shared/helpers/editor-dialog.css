@@ -1,0 +1,6 @@
+dialog.editor-dialog {
+	inset: calc(var(--editor-top, 0px) + var(--action-inset-top)) var(--action-inset-right) auto var(--safe-area-left);
+	margin-top: min(8dvh, 3rem);
+	max-width: calc(100vw - var(--safe-area-left) - var(--action-inset-right) - 1rem);
+	max-height: calc(var(--editor-height, 100dvh) - var(--action-inset-top) - var(--safe-area-bottom) - min(8dvh, 3rem) - 0.5rem);
+}

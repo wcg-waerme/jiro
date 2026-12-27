@@ -5,7 +5,7 @@
 	import Target from '@lucide/svelte/icons/target';
 	import { me, offline, revalidate } from '#lib/modules/session/model/index.ts';
 	import { currentCloud, planningRead, planningSaving, savePlanning } from '#lib/modules/views/model/index.ts';
-	import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
+	import { showEditorDialog } from '#lib/shared/helpers/editor-dialog.ts';
 	import type { PlanningAction } from '#lib/shared/jira/planning-actions.ts';
 	import type { PlanningEntry, PlanningItem, PlanningKind } from '#lib/shared/jira/planning-directory.ts';
 	import LinkDirectory from './link-directory.svelte';
@@ -84,25 +84,7 @@
 		};
 	});
 
-	onMount(() => {
-		dialog.showModal();
-		const release = holdUpdate();
-		// Safari may pan as well as shrink the viewport when the keyboard opens.
-		const viewport = window.visualViewport;
-		const fit = () => {
-			if (!viewport) return;
-			dialog.style.setProperty('--top', viewport.offsetTop + 'px');
-			dialog.style.setProperty('--height', viewport.height + 'px');
-		};
-		fit();
-		viewport?.addEventListener('resize', fit);
-		viewport?.addEventListener('scroll', fit);
-		return () => {
-			viewport?.removeEventListener('resize', fit);
-			viewport?.removeEventListener('scroll', fit);
-			release();
-		};
-	});
+	onMount(() => showEditorDialog(dialog));
 
 	beforeNavigate(({ cancel }) => {
 		if (currentCloud(account) && planningSaving.get()) cancel();
@@ -127,7 +109,7 @@
 
 <dialog bind:this={dialog} aria-label={title} onclose={() => { owner.focus({ preventScroll: true }); onclose(); }}
 	oncancel={event => { if ($planningSaving) event.preventDefault(); }}
-	class="mx-auto w-110 overflow-hidden rounded-xl border bg-surface p-0 text-text shadow-2xl backdrop:bg-black/30 open:flex">
+	class="editor-dialog mx-auto w-110 overflow-hidden rounded-xl border bg-surface p-0 text-text shadow-2xl backdrop:bg-black/30 open:flex">
 	<form class="flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={$planningSaving} onsubmit={submit}>
 		<h2 class="flex shrink-0 items-center gap-2 px-4 pt-3 font-medium">
 			{#if (action === 'link' ? other : kind) === 'goal'}
@@ -187,12 +169,3 @@
 		</footer>
 	</form>
 </dialog>
-
-<style>
-	dialog {
-		inset: calc(var(--top, 0px) + var(--action-inset-top)) var(--action-inset-right) auto var(--safe-area-left);
-		margin-top: min(8dvh, 3rem);
-		max-width: calc(100vw - var(--safe-area-left) - var(--action-inset-right) - 1rem);
-		max-height: calc(var(--height, 100dvh) - var(--action-inset-top) - var(--safe-area-bottom) - min(8dvh, 3rem) - 0.5rem);
-	}
-</style>
