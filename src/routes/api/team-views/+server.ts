@@ -59,6 +59,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 				const res = await jira('search?' + query);
 				if (!res.ok) return reply({}, res.status === 401 ? 401 : 503);
 				const { values } = await res.json() as { values: Filter[] };
+				if (!grant.access.active()) return reply({}, 401);
 				for (const f of values) {
 					const row = batch.find((r) => r.id === String(f.id));
 					const symbol = symbols.find((s) => s === row?.symbol);
@@ -72,7 +73,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 						symbol, defaults, revision: String(row.revision) });
 				}
 			}
-			return reply(result);
+			return grant.access.active() ? reply(result) : reply({}, 401);
 		}
 
 		const body = await request.json().catch(() => null);
@@ -86,6 +87,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		const res = await jira(id + '?' + expand);
 		if (!res.ok) return reply({}, [401, 403, 404].includes(res.status) ? res.status : 503);
 		const f = await res.json() as Filter;
+		if (!grant.access.active()) return reply({}, 401);
 		if (String(f.id) !== id || f.owner?.accountId !== account || !shared(f)) return reply({}, 403);
 		if (layout && minimizeData() && restrictedDefaults(body.defaults)) return reply({}, 422);
 		const next = crypto.randomUUID();

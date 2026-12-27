@@ -26,6 +26,7 @@
 	import { WebLinks } from '#lib/modules/issue/components/web-links/index.ts';
 	import { IssueControls } from '#lib/modules/issue/components/issue-controls/index.ts';
 	import RelatedSection from './related-section.svelte';
+	import PlanningLinks from './planning-links.svelte';
 	import { projectKind, requestAccess, sameSession, type RequestAccess } from '#lib/modules/issue/model/index.ts';
 	import IssueProperties, { propsWidth } from './issue-properties.svelte';
 	import IssueFiles from './issue-files.svelte';
@@ -368,6 +369,9 @@
 						{#if shortHeader}{@render starIssue()}{/if}
 						{#if tightHeader && !side}{@render jiraLink()}{/if}
 						</div>
+						{#key issue.key}
+							<PlanningLinks {issue} row={ref} />
+						{/key}
 						{#if compact}
 							<dl class="flex flex-wrap items-center gap-x-1.5 gap-y-2 py-1 text-small [&>dt]:sr-only [&>dd]:h-chip [&>dd]:min-h-0 [&>dd]:max-w-full [&>dd]:rounded-full [&>dd]:border [&>dd]:bg-card [&>dd]:px-2 [&>dd>*]:min-w-0 [&>dd>*]:gap-x-1.5 [&>dd>*]:rounded-full [&>dd>[role=button]]:-mr-2 [&>dd>button]:-mr-2 pointer-coarse:[&>dd]:h-9 pointer-coarse:[&>dd>*]:min-h-11">
 								{@render basics()}

@@ -14,7 +14,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import { StatusIcon } from '#lib/modules/issue/components/status-icon/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
-	import { CATEGORY, statusChoices, teamField } from '#lib/modules/views/model/index.ts';
+	import { CATEGORY, statusChoices, statusFacet, teamField } from '#lib/modules/views/model/index.ts';
 	import { choices } from '#lib/modules/issue/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { JiraIcon } from '#lib/shared/components/jira-icon/index.ts';
@@ -103,7 +103,7 @@
 		person: assignees.map((p) => ({ id: `p:${p.id}`, label: `${p.id === $me?.user.id ? 'Me' : p.user?.name ?? 'Unassigned'} · ${p.count}`, value: { kind: 'person', id: p.id, user: p.user } })),
 		// by category, as a workflow runs: to do, in progress, done
 		s: statuses.toSorted((a, b) => CATS.indexOf(a.cat) - CATS.indexOf(b.cat))
-			.map((s) => facet(`s:${s.id}`, s.label, statusCounts.get(s.statusId) ?? 0, { cat: s.cat })),
+			.map((s) => facet(statusFacet(s, facets), s.label, statusCounts.get(s.statusId) ?? 0, { cat: s.cat })),
 		c: tally((i) => [i.status.cat])
 			.sort(([a], [b]) => CATS.indexOf(a) - CATS.indexOf(b))
 			.map(([cat, n]) => facet(`c:${CATEGORY[cat]}`, CATEGORY[cat], n, { cat })),

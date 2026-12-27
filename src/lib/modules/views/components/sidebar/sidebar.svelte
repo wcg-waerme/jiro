@@ -40,7 +40,8 @@
 	import { Popover } from '#lib/shared/components/popover/index.ts';
 	import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 	import { RELEASES, releases, canPin, favoriteGroups, favoriteIds, favoritesError, loadFavorites, moveFavorite, orderedIds, placedIds, pinTitles, jiraStars, favoriteAction, restoreJiraStars, reorderFavorites, resetFavoriteOrder, saveFavoriteFolder, toggleFavorite, chosenFacets, chosenPeople, matches } from '#lib/modules/views/model/index.ts';
-	import { SECTIONS, sidebarSettings, sortOf, type Section } from '#lib/modules/views/model/index.ts';
+	import { SECTIONS, moveDestination, resetSectionOrder, settingsStatus, sidebarSettings, sortOf, type Section } from '#lib/modules/views/model/index.ts';
+	import { SettingsStatus } from '#lib/modules/views/components/settings-status/index.ts';
 	import { sidebarGestures, keyOf, type Menu, type Target } from './sidebar-gestures.svelte.ts';
 	import { byActivity, lastChanges } from '#lib/modules/views/model/sidebar.ts';
 	import WorkspaceMenu from './workspace-menu.svelte';
@@ -71,7 +72,8 @@
 	const byId = $derived(new Map([...BUILTIN, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
 	const order = (section: Section) => sortOf(section, $sidebarSettings);
 	const changes = $derived(SECTIONS.some((s) => order(s) === 'changed') ? lastChanges($issues, $lists) : new Map<string, number>());
-	const compare = (section: Section) => byActivity(order(section), $sidebarSettings.recent ?? [], changes);
+	const compare = (section: Section) => byActivity(order(section), $sidebarSettings.recent ?? [], changes,
+		section === 'Favorites' ? undefined : $sidebarSettings[`${section}Order`]);
 	const views = $derived([...$filters].sort(compare('Views').view));
 	const spaces = $derived([...$projects].sort(compare('Spaces').view));
 	const sortedBoards = $derived([...$boards].sort(compare('Boards').view));
@@ -135,11 +137,21 @@
 		});
 	}
 
-	const peers = (group: Target['group']) => !personal || group === undefined ? [] : group === null ? folders.map((f) => f.name) : group ? contents.get(group) ?? [] : loose;
+	const visibleBoards = $derived(sortedBoards.filter((b) => !hidden.includes(b.id)));
+	const ranks = $derived({
+		Views: views.map(v => v.id), Boards: visibleBoards.map(v => v.id), Spaces: spaces.map(v => v.id)
+	});
+	function peers({ section, group }: Target) {
+		if (section && $me?.kind === 'cloud') return ranks[section];
+		if (!$canPin || !personal || group === undefined) return [];
+		return group === null ? folders.map((f) => f.name) : group ? contents.get(group) ?? [] : loose;
+	}
 	function moveTo(target: Target, to: number) {
-		const ids = [...peers(target.group)];
+		const ids = [...peers(target)];
 		const from = ids.indexOf(keyOf(target));
-		if (target.group === undefined || from < 0 || from === to || to < 0 || to >= ids.length) return;
+		if (from < 0 || from === to || to < 0 || to >= ids.length) return;
+		if (target.section) return moveDestination(target.section, ids, from, to);
+		if (target.group === undefined) return;
 		ids.splice(to, 0, ...ids.splice(from, 1));
 		action(reorderFavorites(target.group, ids));
 	}
@@ -169,9 +181,9 @@
 		const target = menu;
 		const { name, view, group, anchor } = target;
 		const items: Item[] = [];
-		const ids = peers(group);
+		const ids = peers(target);
 		const index = ids.indexOf(keyOf(target));
-		if ($canPin && index >= 0) {
+		if (index >= 0) {
 			if (index > 0) items.push({ label: 'Move up', Icon: ArrowUp, run: () => moveTo(target, index - 1) });
 			if (index + 1 < ids.length) items.push({ label: 'Move down', Icon: ArrowDown, run: () => moveTo(target, index + 1) });
 		}
@@ -215,6 +227,11 @@
 						action(resetFavoriteOrder());
 				} });
 		}
+		if ((name === 'Views' || name === 'Boards' || name === 'Spaces') && $sidebarSettings[`${name}Order`]?.length) {
+			out.push({ label: 'Reset personal order…', Icon: RotateCcw, run: () => {
+				if (confirm(`Reset your custom order for ${name} on all devices?`)) resetSectionOrder(name);
+			} });
+		}
 		if ($me?.kind === 'cloud') out.push({ label: 'Sort sidebar…', Icon: ArrowDownUp, run: () => workspace.openSettings() });
 		if (name === 'Views') {
 			out.push({ label: 'New view', Icon: Plus, run: newView });
@@ -239,8 +256,11 @@
 </script>
 
 {#snippet actions(target: Target)}
-	{#if $canPin && peers(target.group).length > 1}
-		<button data-action class="{more} touch-none cursor-grab active:cursor-grabbing pointer-coarse:opacity-100" aria-label="Reorder {target.name}" title="Drag to reorder or click for actions" aria-haspopup="dialog"
+	{#if peers(target).length > 1}
+		<button data-action class="{more} touch-none cursor-grab active:cursor-grabbing {target.section && order(target.section) !== 'personal' ? 'more' : 'pointer-coarse:opacity-100'}"
+			aria-label={target.section ? 'Reorder or open actions' : `Reorder ${target.name}`}
+			aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+			title={`Drag to reorder ${target.name} or click for actions`} aria-haspopup="dialog" onkeydown={(e) => gestures.moveKey(target, e)}
 			ontouchstart={(e) => e.stopPropagation()} ontouchend={(e) => e.stopPropagation()}
 			onpointerdown={(e) => gestures.grab(target, e)} onpointermove={gestures.dragOver} onpointerup={gestures.drop}
 			onpointercancel={gestures.cancelDrag} onlostpointercapture={gestures.cancelDrag}
@@ -252,8 +272,8 @@
 	{/if}
 {/snippet}
 
-{#snippet entry(v: View, group?: string)}
-	{@const target = { name: v.name, view: v, group }}
+{#snippet entry(v: View, group?: string, section?: Target['section'])}
+	{@const target = { name: v.name, view: v, group, section }}
 	{@const active = selected === v.id && visiblePin(v.id) === (group !== undefined)}
 	{@const builtin = BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
 	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || ($me?.kind === 'cloud' && v.id.startsWith('p-')) || v.id.startsWith('f-') || !!v.board)}
@@ -261,10 +281,11 @@
 	{@const shared = sharedIcon($viewScopes[v.id], $teamViews[v.id]?.symbol)}
 	{@const Icon = shared ?? ICONS[v.id] ?? (issue ? Ticket : v.id.startsWith('b-') ? Kanban : v.release ? Rocket : PanelsTopLeft)}
 	{@const count = fresh(v)}
-	<div role="group" aria-label={v.name} data-rank={group === undefined ? undefined : v.id} data-group={group}
+	<div role="group" aria-label={v.name} data-rank={section || group !== undefined ? v.id : undefined} data-group={group} data-section={section}
 		class="{row} {gestures.indicator(target)} {active ? 'bg-selected text-text' : 'text-text-muted max-md:text-text hover:text-text'}"
 		oncontextmenu={hasMenu ? (e) => gestures.openMenu(target, e) : undefined} onpointerdown={hasMenu ? (e) => gestures.start(target, e) : undefined}>
 		<button class={label} aria-current={active ? 'page' : undefined} title={v.name}
+			onkeydown={(e) => gestures.moveKey(target, e)}
 			disabled={!issue && !byId.has(v.id) && /^(?:b|r)-/.test(v.id)}
 			onclick={() => issue ? onissue(v.id.slice(2)) : onpick(v.id)}>
 			{#if v.id.startsWith('p-')}<span class="grid size-icon shrink-0 place-items-center"><ProjectIcon name={v.name} avatar={v.avatar} /></span>
@@ -303,6 +324,7 @@
 		onsettings={(value) => settings = value} />
 
 	{#if problem && !naming}<p role="alert" class="sticky top-12 z-10 rounded-md bg-card p-2 text-small text-danger">{problem}</p>{/if}
+	{#if !settings && $settingsStatus.failure}<div class="px-2 py-1"><SettingsStatus /></div>{/if}
 	{#each BUILTIN as v (v.id)}{#if compact || !phone.current || v.id === 'reported'}{@render entry(v)}{/if}{/each}
 	{#if !hasTabs}{@render entry({ id: 'search', name: 'Search', jql: '' })}{/if}
 
@@ -335,7 +357,7 @@
 		{@render heading('Views')}
 		{#if !isClosed('Views')}
 			{#if $teamError}<p class="px-2 py-1 text-small text-danger">{$teamError}</p>{/if}
-			{#each views as v (v.id)}{@render entry(v)}
+			{#each views as v (v.id)}{@render entry(v, undefined, 'Views')}
 			{:else}<p class="px-2 py-1 text-small text-text-faint max-md:px-3">No saved views</p>{/each}
 		{/if}
 	</section>
@@ -343,7 +365,7 @@
 	<section aria-label="Boards">
 		{@render heading('Boards')}
 		{#if !$closed.Boards}
-			{#each sortedBoards.filter((b) => !hidden.includes(b.id)) as v (v.id)}{@render entry(v)}{/each}
+			{#each visibleBoards as v (v.id)}{@render entry(v, undefined, 'Boards')}{/each}
 			{#if !sortedBoards.length}<p class="px-2 py-1 text-small text-text-faint max-md:px-3">No boards</p>{/if}
 			{#if hidden.length}
 				<button class="flex h-control items-center px-2 text-text-faint hover:text-text-muted max-md:px-3" aria-expanded={showHidden} onclick={() => (showHidden = !showHidden)}>{showHidden ? 'Hide' : 'Show'} {hidden.length} hidden</button>
@@ -355,7 +377,7 @@
 	{#if spaces.length}
 		<section aria-label="Spaces">
 			{@render heading('Spaces')}
-			{#if !$closed.Spaces}{#each spaces as v (v.id)}{@render entry(v)}{/each}{/if}
+			{#if !$closed.Spaces}{#each spaces as v (v.id)}{@render entry(v, undefined, 'Spaces')}{/each}{/if}
 		</section>
 	{/if}
 	{#if $releases.length}<div class="mt-4">{@render entry(RELEASES)}</div>{/if}

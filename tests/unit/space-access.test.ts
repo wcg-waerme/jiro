@@ -152,7 +152,11 @@ test('membership must match the fresh read, and a denied write is never replayed
 	await expect(changeSpaceMember(account, info, selected, user, true)).rejects.toThrow('could not confirm');
 	state.refuse = true;
 	await expect(changeSpaceMember(account, info, selected, user, true)).rejects.toThrow('refused');
-	await expect(changeSpaceMember({ ...account, oauth: true }, info, selected, user, true)).rejects.toThrow('reconnect');
+	const oauth = { ...account, oauth: true };
+	await expect(changeSpaceMember(oauth, info, selected, user, true)).rejects.toThrow('Space access changed');
+	expect(state.writes).toHaveLength(2);
+	me.set(oauth);
+	await expect(changeSpaceMember(oauth, info, selected, user, true)).rejects.toThrow('reconnect');
 	expect(state.writes).toHaveLength(3);
 	expect(queue.get()).toEqual([]);
 });

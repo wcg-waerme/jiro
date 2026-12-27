@@ -1,4 +1,5 @@
 import { ordinaryAccess } from '#lib/shared/jira/issue-access.ts';
+import { attachPlanning, withPlanning } from '#lib/shared/jira/planning.ts';
 // The issues Jiro knows, kept in SQLite (db.ts): fetching one in full, what its fields are, what the user has read.
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
 import { atom, computed } from 'nanostores';
@@ -59,7 +60,7 @@ export function sprintChange(issue: Issue, sprint: Sprint | null): Partial<Issue
 	const items = previous?.items.filter((it) => it.text !== issue.sprint?.name && it.text !== sprint?.name) ?? [];
 	if (sprint) items.push({ text: sprint.name });
 	if (items.length) props[id] = { name: previous?.name ?? 'Sprint', items };
-	return { sprint, props };
+	return { sprint, props: withPlanning(issue, props) };
 }
 
 // rich text (description, comments) goes through v3 on Cloud, where it is ADF; v2's wiki markup is all Server/DC has
@@ -123,6 +124,7 @@ async function fetchIssue(key: string, current: () => boolean, inbox: boolean): 
 		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
+		if (cloud && (!inbox || raw.schema)) attachPlanning(issue, raw, readGuard(issue.key));
 		confirmVisible(issue.key);
 		const embedded = issue.comments ?? [];
 		// The initial detail can omit relationships. Keep known parents until the

@@ -9,13 +9,14 @@ const heading = (page: Page) => page.getByRole('heading', { name: 'Exports' });
 const open = (page: Page) => page.getByRole('region', { name: 'Views', exact: true }).getByRole('button', { name: 'Exports Shared' }).click();
 const initial = () => ({ mode: 'list', group: 'priority' } as Record<string, unknown>);
 
-async function start(page: Page, own = true, defaults = initial()) {
+async function start(page: Page, own = true, defaults = initial(), inMyViews = false) {
 	const jira = await fakeJira(page);
 	const saved = {
 		id: '81', name: 'Exports', jql: 'project = DEMO', owner: { accountId: own ? 'me' : 'other' },
 		sharePermissions: [{ type: 'group', group: { groupId: 'demo' } }], editPermissions: []
 	};
-	const row = { id: 'f-81', name: saved.name, jql: saved.jql, symbol: 'Flag', revision: 'one', owner: own, defaults };
+	if (inMyViews) jira.filters.push(saved);
+	const row = { id: 'f-81', name: saved.name, jql: saved.jql, symbol: 'Flag', revision: 'one' as string | null, owner: own, defaults };
 	const writes: unknown[] = [];
 	await page.route('**/api/3/filter/81', (route) => route.fulfill({ json: saved }));
 	await page.route('**/api/oauth', (route) => route.fulfill({ json: route.request().method() === 'GET' ? { site } : { url: '/login?oauth=finish' } }));
@@ -25,7 +26,10 @@ async function start(page: Page, own = true, defaults = initial()) {
 	await page.route('**/api/team-views', (route) => {
 		const request = route.request();
 		expect(request.headers()['x-jiro-session']).toBe(jira.sessionId);
-		if (request.method() === 'GET') return route.fulfill({ json: [row] });
+		if (request.method() === 'GET') {
+			const defaults = Object.keys(row.defaults).length ? row.defaults : undefined;
+			return route.fulfill({ json: row.revision ? [{ ...row, defaults }] : [] });
+		}
 		const data = request.postDataJSON();
 		writes.push(data);
 		if (data.revision !== row.revision) return route.fulfill({ status: 409, json: {} });
@@ -186,4 +190,90 @@ test('a direct Cloud view with no access expansion still needs an explicit perso
 	await page.reload();
 	await expect(heading(page)).toBeVisible();
 	await expect(button(page, 'Remove In Development filter')).toBeVisible();
+});
+
+test('Minimization blocks named filters before checking access and lets the owner publish just the layout', async ({ page }) => {
+	await page.route('**/api/privacy', route => route.fulfill({ json: { minimize: true } }));
+	const { jira, writes } = await start(page, true, { ...initial(), facets: ['s:1'] });
+	await expect(button(page, 'Remove Open filter')).toBeVisible();
+	await button(page, 'Filter').click();
+	await page.getByRole('option', { name: /^Type/ }).click();
+	await page.getByRole('option', { name: /^Task/ }).click();
+	await page.keyboard.press('Escape');
+	let checks = 0;
+	page.on('request', request => { if (request.url().endsWith('/api/3/filter/81')) checks++; });
+	await button(page, 'More save options').click();
+	await expect(page.getByText('Named filters stay personal.', { exact: false })).toBeVisible();
+	await expect(button(page, 'Save for everyone with access')).toHaveCount(0);
+	await expect(button(page, 'Save layout only for everyone with access')).toHaveCount(0);
+	expect(checks).toBe(0);
+	await page.keyboard.press('Escape');
+	await changeGroup(page);
+	await button(page, 'More save options').click();
+	await button(page, 'Save layout only for everyone with access').click();
+	await expect(page.getByText('Shared filters stay unchanged.', { exact: false })).toBeVisible();
+	expect(writes).toEqual([]);
+	await button(page, 'Save shared defaults').click();
+	await expect(page.getByRole('dialog', { name: 'Save view settings' })).toHaveCount(0);
+	expect(writes).toEqual([{ id: '81', revision: 'one', defaults: { mode: 'list', group: 'reporter', facets: ['s:1'] } }]);
+	await expect(button(page, 'Remove Task filter')).toBeVisible();
+	await button(page, 'Save for me').click();
+	await expect.poll(() => jira.settings.get(key)).toBe(JSON.stringify({ facets: ['s:1', 't:Task'] }));
+	expect(jira.writes).toEqual([]);
+});
+
+test('An owner can review a conflict and reapply edits to the new revision, preserving other defaults', async ({ page }) => {
+	await page.route('**/api/privacy', route => route.fulfill({ json: { minimize: true } }));
+	const { row, writes } = await start(page);
+	await chooseStatus(page);
+	await button(page, 'More save options').click();
+	await button(page, 'Save for everyone with access').click();
+	await expect(page.getByText('Filters · In Development')).toBeVisible();
+	row.revision = 'newer';
+	row.defaults.group = 'team';
+	await button(page, 'Save shared defaults').click();
+	await expect(page.getByRole('alert')).toContainText('view changed');
+	await expect(page.getByText('Grouping · Team')).toBeVisible();
+	await button(page, 'Reapply my edits to these defaults').click();
+	await button(page, 'Save for everyone with access').click();
+	expect(writes).toHaveLength(1);
+	await button(page, 'Save shared defaults').click();
+	await expect(button(page, 'Save for me')).toHaveCount(0);
+	expect(writes[1]).toEqual({ id: '81', revision: 'newer', defaults: { mode: 'list', group: 'team', facets: ['s:2'] } });
+});
+
+test('A removed sidebar placement allows an owner to explicitly reapply a draft to empty defaults', async ({ page }) => {
+	const { row, writes } = await start(page, true, {}, true);
+	await changeGroup(page);
+	await button(page, 'More save options').click();
+	await button(page, 'Save for everyone with access').click();
+	row.revision = null;
+	await button(page, 'Save shared defaults').click();
+	await expect(page.getByRole('alert')).toContainText('view changed');
+	await button(page, 'Reapply my edits without shared defaults').click();
+	expect(writes).toHaveLength(1);
+	await button(page, 'Save for everyone with access').click();
+	await button(page, 'Save shared defaults').click();
+	await expect(button(page, 'Save for me')).toHaveCount(0);
+	expect(writes[1]).toEqual({ id: '81', revision: null, defaults: { group: 'reporter' } });
+});
+
+test('OAuth keeps the complete personal quick filter on a built-in view in Jira, outside shared defaults', async ({ page }) => {
+	await page.route('**/api/privacy', route => route.fulfill({ json: { minimize: true } }));
+	const { jira, writes } = await start(page);
+	await page.getByRole('navigation', { name: 'Sidebar' }).getByRole('button', { name: 'My issues' }).click();
+	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	await chooseStatus(page);
+	await button(page, 'Filter').click();
+	await page.getByRole('option', { name: /^Assignee/ }).click();
+	await page.getByRole('option', { name: /^Ann Lee/ }).click();
+	await page.keyboard.press('Escape');
+	const mine = 'demo.atlassian.net:jiro.settings.v1.view.mine';
+	await expect.poll(() => jira.settings.get(mine)).toBe(JSON.stringify({ facets: ['s:2'], people: ['ann'] }));
+	await page.reload();
+	await expect(button(page, 'Remove In Development filter')).toBeVisible();
+	await expect(button(page, 'Remove Ann Lee filter')).toBeVisible();
+	await expect(page.locator('main [data-key]')).toHaveCount(1);
+	expect(jira.settings.has(key)).toBe(false);
+	expect(writes).toEqual([]);
 });

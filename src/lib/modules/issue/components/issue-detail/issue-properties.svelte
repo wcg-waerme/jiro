@@ -16,6 +16,7 @@
 	import Pin from '@lucide/svelte/icons/pin';
 	import { arrange, change, editor, sig, type Editor as Kind, type Opt, type Row } from '#lib/shared/jira/fields.ts';
 	import { dur, rest, secs, type Issue, type Item, type User } from '#lib/shared/jira/api.ts';
+	import { planningOf } from '#lib/shared/jira/planning.ts';
 	import { assign, editable, estimate, fieldMeta, findSprints, findTeams, logWork, metaKey, mrs, mrUrl, prioritize, retype, setField, setLabels, type Editable } from '#lib/modules/issue/model/index.ts';
 	import { me } from '#lib/modules/session/model/index.ts';
 	import { ago, color, type Box } from '#lib/shared/helpers/ui.ts';
@@ -53,7 +54,8 @@
 	const fields = $derived.by(() => {
 		const { shown, more } = arrange(issue.props, meta, own, issue.status.cat, $pinned);
 		if (!rich) return { shown, more };
-		const generic = (row: Row) => row.id !== 'security' && row.id !== 'issuerestriction';
+		const planning = planningOf(issue);
+		const generic = (row: Row) => row.id !== 'security' && row.id !== 'issuerestriction' && !planning.some(link => link.field === row.id);
 		return { shown: shown.filter(generic), more: more.filter(generic) };
 	});
 	const pin = (id: string) => pinned.set($pinned.includes(id) ? $pinned.filter((x) => x !== id) : [...$pinned, id]);

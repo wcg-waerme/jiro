@@ -12,6 +12,6 @@
 			<button class="min-h-control rounded-md border px-2 text-text hover:bg-hover pointer-coarse:min-h-11" onclick={retrySettings}>Retry</button>
 		</div>
 	{:else}
-		<p class="text-small text-text-muted" role="status">{$settingsStatus.saving ? 'Saving to Jira Cloud…' : $settingsStatus.busy ? 'Loading settings…' : saved}</p>
+		<p class="text-small text-text-muted" role="status">{$settingsStatus.saving ? 'Saving settings…' : $settingsStatus.busy ? 'Loading settings…' : saved}</p>
 	{/if}
 {/if}

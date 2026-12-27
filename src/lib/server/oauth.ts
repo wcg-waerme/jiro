@@ -45,6 +45,11 @@ export function expireSessions() {
 	if (target && !inventoryEnabled()) expireUntracked(grants(target));
 }
 
+export function preferenceStore(c: Config, account: string) {
+	if (!inventoryEnabled()) throw new ReportingError('invalid');
+	return { db: grants(c), tag: tag(c, account) };
+}
+
 export function reportingStore() {
 	const target = installation();
 	if (!target || env.JIRO_PRIVACY_REPORTING !== '1') throw new ReportingError('invalid');

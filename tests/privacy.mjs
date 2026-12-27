@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { jiraCache } from '../src/lib/server/jira-cache.ts';
 import { seal } from '../src/lib/server/seal.ts';
+import { personalPreference } from '../src/lib/server/personal-preferences.ts';
 import {
 	expireUntracked, inventory, prepareRemoval, prepareSubject, privacyGeneration, reconcileAge, reconcileAttempt, report, ReportingError, tag
 } from '../src/lib/server/privacy.ts';
@@ -289,16 +290,47 @@ test('oldest copy per account, no pending-only, unknown or foreign reports, dura
 });
 
 for (const status of ['closed', 'updated']) test(status + ' erases matching live and pending grants only', async t => {
-	const { add, run, handles } = fixture(t);
+	const { add, run, handles, db } = fixture(t);
 	const version = privacyGeneration();
 	await add('one');
 	await add('one', { pending: true });
 	const other = await add('two');
 	const foreign = await add('one', { site: 'https://other.atlassian.net' });
+	const prefs = (account, update) => personalPreference(db,
+		{ key: c.key, cloud: 'tenant', tag: tag(c, account), active: () => true }, 'sidebar', update);
+	const edit = { revision: null, value: '{"Views":"used"}' };
+	for (const account of ['one', 'two']) assert.equal((await prefs(account, edit)).status, 200);
 	fixture.response = () => Response.json({ accounts: [{ accountId: 'one', status }] });
 	await assert.rejects(run(now, async handle => handle === other ? undefined : 'Bearer synthetic'), /incomplete/);
 	assert.deepEqual(handles().sort(), [other, foreign].sort());
 	assert.equal(privacyGeneration(), version + 1);
+	assert.equal((await prefs('one')).value, null);
+	assert.equal((await prefs('two')).value, edit.value);
+});
+
+test('private settings reject stale revisions, row swaps, and updates crossing logout', async t => {
+	const { db } = fixture(t);
+	let active = true;
+	const owner = { key: c.key, tag: tag(c, 'owner'), cloud: 'first', active: () => active };
+	const edit = { revision: null, value: '{"Views":"changed"}' };
+	const write = update => personalPreference(db, owner, 'sidebar', update);
+	const attempts = await Promise.all([write(edit), write(edit)]);
+	assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409]);
+	const { revision } = await write();
+	assert.equal((await personalPreference(db, { ...owner, cloud: 'second' }, 'sidebar')).value, null);
+	assert.equal((await personalPreference(db, { ...owner, tag: tag({ ...c, id: 'foreign' }, 'owner') }, 'sidebar')).value, null);
+	const next = { revision, value: '{"Spaces":"personal"}' };
+	const saving = write(next);
+	active = false;
+	assert.equal((await saving).status, 401);
+	active = true;
+	assert.equal((await write()).value, edit.value);
+	assert.equal((await write(next)).status, 200);
+	assert.equal((await write(next)).status, 409);
+	const row = db.prepare('SELECT data FROM personal_preferences').get();
+	assert.ok(row.data.startsWith('v1.') && !row.data.includes('Spaces'));
+	db.exec("UPDATE personal_preferences SET cloud = 'other'");
+	assert.equal((await personalPreference(db, { ...owner, cloud: 'other' }, 'sidebar')).status, 503);
 });
 
 test('rate limit survives another pass and blocks subsequent accounts', async t => {

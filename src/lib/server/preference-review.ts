@@ -15,6 +15,10 @@ export function ensureSettings(db: DatabaseSync) {
 	db.exec(`CREATE TABLE IF NOT EXISTS privacy_settings_followup (
 		slot INTEGER PRIMARY KEY CHECK(slot = 1), revision TEXT NOT NULL
 	) STRICT`);
+	db.exec(`CREATE TABLE IF NOT EXISTS personal_preferences (
+		tag TEXT NOT NULL, cloud TEXT NOT NULL, scope TEXT NOT NULL, revision TEXT NOT NULL, data TEXT NOT NULL,
+		PRIMARY KEY(tag, cloud, scope)
+	) STRICT`);
 	prepared.add(db);
 }
 
@@ -33,6 +37,7 @@ export function touchSettings(db: DatabaseSync, id: string, now = Date.now()) {
 // Each new outstanding review invalidates any earlier operator decision.
 export function forgetSettings(db: DatabaseSync, id: string, now = Date.now()) {
 	ensureSettings(db);
+	db.prepare('DELETE FROM personal_preferences WHERE tag = ?').run(id);
 	const row = db.prepare(`DELETE FROM privacy_settings WHERE tag = ? RETURNING ${due} AS due`)
 		.get(id, now - period, now);
 	if (row?.due) db.prepare('INSERT OR REPLACE INTO privacy_settings_followup VALUES (1, ?)').run(crypto.randomUUID());

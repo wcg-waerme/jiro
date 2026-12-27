@@ -1,29 +1,11 @@
 import type { Event } from '#lib/modules/issue/model/events.ts';
 import type { Issue } from '#lib/shared/jira/api.ts';
 
-export const INBOX_TYPES = {
-	mention: 'Mentions', assigned: 'Assigned to me', comment: 'Comments', change: 'Changes',
-	failed: 'Failed pipelines', passed: 'Passed pipelines'
-};
-export const INBOX_PROPS = { avatar: 'Avatar', key: 'Key', status: 'Status', time: 'Time', preview: 'Preview' };
-export type InboxType = keyof typeof INBOX_TYPES;
+import { INBOX_TYPES, type InboxType, type InboxDisplay } from '#lib/shared/jira/inbox-settings.ts';
+export { INBOX_TYPES, INBOX_PROPS, defaultInboxDisplay, type InboxDisplay, type InboxType } from '#lib/shared/jira/inbox-settings.ts';
+
 export type InboxFolder = 'Inbox' | 'Snoozed' | 'Dismissed';
 export type InboxItem = { event: Event; folder: InboxFolder; unread: boolean };
-export type InboxDisplay = {
-	priority: boolean;
-	include: InboxType[];
-	priorityBadge: boolean;
-	group: 'date' | 'space' | 'type' | 'none';
-	oldest: boolean;
-	unreadFirst: boolean;
-	showSnoozed: boolean;
-	show: (keyof typeof INBOX_PROPS)[];
-};
-export const defaultInboxDisplay: InboxDisplay = {
-	priority: true, include: ['mention', 'assigned', 'failed'], priorityBadge: false,
-	group: 'date', oldest: false, unreadFirst: false, showSnoozed: false,
-	show: ['avatar', 'key', 'status', 'time', 'preview']
-};
 export type InboxFilter = {
 	scope: 'All' | 'Priority' | 'Other';
 	type: InboxType | 'Snoozed' | 'Dismissed' | '';
