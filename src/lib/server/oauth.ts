@@ -8,7 +8,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { JIRO_HOSTS, JIRO_SECRET } from '$app/env/private';
 import { listed } from './guard.ts';
 import { seal, unseal } from './seal.ts';
-import { CALLBACK, CLOUD_SITE, SCOPES } from '#lib/shared/jira/oauth.ts';
+import { CALLBACK, CLOUD_SITE, SCOPES, PLANNING_SCOPES } from '#lib/shared/jira/oauth.ts';
+import { graphPage } from './planning-graph.ts';
 import type { Session } from './session.ts';
 import { binding, requiresOAuth, upgrade } from './upgrades.ts';
 
@@ -57,23 +58,24 @@ export function reportingStore() {
 }
 
 type Tokens = { access: string; refresh: string; expires: number };
-type Grant = Tokens & { collected?: number; cloud: string; site: string; account: string; session: string };
+type Grant = Tokens & { collected?: number; cloud: string; site: string; account: string; session: string; planning?: boolean };
+export const planningEnabled = () => env.JIRO_PLANNING === '1';
 const gateway = (cloud: string) => 'https://api.atlassian.com/ex/jira/' + cloud;
 const auth = 'https://auth.atlassian.com';
 const flowTTL = 600_000;
 const sessionTTL = 30 * 86_400_000;
 
-export async function begin(c: Config, current?: Session, account?: string, reconnect = false) {
+export async function begin(c: Config, current?: Session, account?: string, reconnect = false, planning?: 'goals' | 'projects') {
 	const state = crypto.randomUUID();
-	const challenge = await seal(JSON.stringify({ state, site: c.site, previous: binding(current), account, reconnect, until: Date.now() + flowTTL }), c.key);
+	const challenge = await seal(JSON.stringify({ state, site: c.site, previous: binding(current), account, reconnect, planning, until: Date.now() + flowTTL }), c.key);
 	const query = new URLSearchParams({
-		audience: 'api.atlassian.com', client_id: c.id, scope: SCOPES, redirect_uri: c.redirect,
+		audience: 'api.atlassian.com', client_id: c.id, scope: planning ? [SCOPES, ...PLANNING_SCOPES].join(' ') : SCOPES, redirect_uri: c.redirect,
 		state, response_type: 'code', prompt: 'consent'
 	});
 	return { challenge, url: auth + '/authorize?' + query };
 }
 
-async function exchange(c: Config, flow: Record<string, string>): Promise<Tokens | null> {
+async function exchange(c: Config, flow: Record<string, string>, extending = false): Promise<Tokens | null> {
 	const res = await fetch(auth + '/oauth/token', {
 		method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
 		headers: { 'Content-Type': 'application/json' },
@@ -82,6 +84,11 @@ async function exchange(c: Config, flow: Record<string, string>): Promise<Tokens
 	const data = await res.json();
 	if (!res.ok && data.error === 'invalid_grant') return null;
 	if (!res.ok || !data.access_token || !data.refresh_token || !(data.expires_in > 0)) throw new Error('Token exchange failed');
+	if (extending && data.scope !== undefined) {
+		const granted = new Set(typeof data.scope === 'string' ? data.scope.split(/\s+/) : []);
+		// The refresh token already proves offline_access. Never trade away Jira permissions.
+		if ([...SCOPES.split(' '), ...PLANNING_SCOPES].some(s => s !== 'offline_access' && !granted.has(s))) return null;
+	}
 	return { access: data.access_token, refresh: data.refresh_token, expires: Date.now() + data.expires_in * 1000 };
 }
 
@@ -98,7 +105,7 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 	const flow = cookie.startsWith('v1.') && JSON.parse(await unseal(cookie, c.key) || 'null');
 	const code = query.get('code');
 	if (!code || !flow?.state || flow.state !== query.get('state') || !(flow.until > Date.now()) || flow.site !== c.site) return null;
-	const tokens = await exchange(c, { grant_type: 'authorization_code', code, redirect_uri: c.redirect });
+	const tokens = await exchange(c, { grant_type: 'authorization_code', code, redirect_uri: c.redirect }, !!flow.planning);
 	if (!tokens) return null;
 	const sites = await get('https://api.atlassian.com/oauth/token/accessible-resources', tokens.access);
 	const cloud = sites.find((item: { url: string; scopes: string[] }) => item.url === c.site && item.scopes?.includes('read:jira-work'))?.id;
@@ -112,22 +119,57 @@ export async function callback(c: Config, query: URLSearchParams, cookie: string
 	const user = minimizeData() ? { id: me.accountId, name: '' }
 		: { id: me.accountId, name: me.displayName, avatar: me.avatarUrls?.['48x48'] };
 	const grant: Grant = { ...tokens, collected, site: c.site, cloud, account: user.id, session: crypto.randomUUID() };
+	if (flow.planning) {
+		if (!planningEnabled() || !flow.previous || !flow.account) return null;
+		grant.planning = true;
+	}
 	const pending = crypto.randomUUID();
 	const db = grants(c);
-	const data = await seal(JSON.stringify({ grant, user, previous: flow.previous, account: flow.account }), c.key);
+	const data = await seal(JSON.stringify({ grant, user, previous: flow.previous, account: flow.account, planning: flow.planning }), c.key);
 	if (generation !== privacyGeneration()) return null;
 	db.prepare('INSERT INTO grants VALUES (?, ?, ?)').run(pending, Date.now() + flowTTL, data);
-	return { pending, upgrading: !!flow.account };
+	return { pending, upgrading: !!flow.account, planning: !!flow.planning };
+}
+
+async function consume(c: Config, pending: string) {
+	const row = grants(c).prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data').get(pending, Date.now());
+	if (!row) return {};
+	return JSON.parse(await unseal(String(row.data), c.key) || '{}');
+}
+
+// Extend only the initiating OAuth session. A denied or incomplete consent,
+// logout or simultaneous refresh leaves the existing grant alone. Keep the
+// original session deadline, inventory timestamps and browser binding intact.
+export async function connectPlanning(c: Config, pending: string, current?: Session) {
+	if (!planningEnabled() || !current?.oauth || !current.sessionId || current.site !== c.site) return;
+	const generation = privacyGeneration();
+	const { grant, previous, account, planning } = await consume(c, pending);
+	if (!grant?.planning || (planning !== 'goals' && planning !== 'projects') ||
+		grant.site !== c.site || previous !== binding(current) || !account || account !== grant.account) return;
+	const db = grants(c);
+	const row = db.prepare('SELECT data FROM grants WHERE handle = ? AND expires > ?').get(current.token, Date.now());
+	if (typeof row?.data !== 'string') return;
+	const old = JSON.parse(await unseal(row.data, c.key) || 'null') as Grant | null;
+	if (!old || old.session !== current.sessionId || old.site !== c.site || old.cloud !== grant.cloud || old.account !== account) return;
+	// A Jira grant does not establish access to either of the other products.
+	await Promise.all(['goal', 'project'].map(kind => graphPage(old.cloud, 'Bearer ' + grant.access, { kind })));
+	const replacement = await seal(JSON.stringify({
+		...old, access: grant.access, refresh: grant.refresh, expires: grant.expires, planning: true
+	}), c.key);
+	if (generation !== privacyGeneration() || !planningEnabled()) return;
+	const saved = db.prepare('UPDATE grants SET data = ? WHERE handle = ? AND data = ? AND expires > ?')
+		.run(replacement, current.token, row.data, Date.now());
+	if (!saved.changes) return;
+	jiraCache.clear(current.sessionId);
+	return planning as 'goals' | 'projects';
 }
 
 // Finish on a same-origin POST. The existing Strict multi-site cookie isn't available on Atlassian's redirect.
 export async function finish(c: Config, pending: string, current?: Session, account?: string) {
 	const db = grants(c);
 	const generation = privacyGeneration();
-	const row = db.prepare('DELETE FROM grants WHERE handle = ? AND expires > ? RETURNING data').get(pending, Date.now());
-	if (!row) return null;
-	const { grant, user, previous, account: expected } = JSON.parse(await unseal(String(row.data), c.key) || '{}');
-	if (!grant || grant.site !== c.site || previous !== binding(current) || expected !== account ||
+	const { grant, user, previous, account: expected } = await consume(c, pending);
+	if (!grant || grant.planning || grant.site !== c.site || previous !== binding(current) || expected !== account ||
 		(expected && (!current || current.oauth || expected !== grant.account))) return null;
 	if (!knownAccount(grant.account) || user?.id !== grant.account) return null;
 	// A pending callback from before collection tracking must restart the flow.
@@ -215,7 +257,7 @@ export async function credentials(s: Session, interactive = true) {
 		origin: c.origin, client: c.id, site: c.site, account: grant.account, session: grant.session,
 		until: Math.min(Number(row.expires), grant.expires), version: grant.expires, active: () => !!lookup()
 	};
-	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account, access };
+	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account, access, planning: grant.planning };
 }
 
 // An inventory-only pass has no network dependency or outbound alert target.

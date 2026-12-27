@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { SCOPES } from '../src/lib/shared/jira/oauth.ts';
 
 const dir = await mkdtemp(join(tmpdir(), 'jiro-auth-'));
 const origin = 'https://app.example.org';
@@ -26,6 +27,7 @@ if (contentOnly) {
 } else delete process.env.JIRO_PRIVACY_INVENTORY;
 delete process.env.JIRO_PRIVACY_MINIMIZE;
 delete process.env.JIRO_READONLY;
+delete process.env.JIRO_PLANNING;
 delete process.env.JIRO_DEMO;
 delete process.env.JIRO_PRIVACY_REPORTING;
 const { handler } = await import('../build/handler.js');
@@ -35,6 +37,7 @@ const direct = fetch;
 let exchange = 0, refreshed = 0, shared = true, revoked = false, writes = 0;
 const accounts = new Map();
 let readFixture;
+const planning = {};
 const filter = { id: '32', name: 'Sprint', owner: { accountId: 'owner' }, jql: 'status = Open' };
 
 globalThis.fetch = async (target, init) => {
@@ -61,7 +64,7 @@ globalThis.fetch = async (target, init) => {
 		const access_token = crypto.randomUUID(), refresh_token = crypto.randomUUID();
 		accounts.set(access_token, who);
 		accounts.set(refresh_token, who);
-		return Response.json({ access_token, refresh_token, expires_in: !refresh && who === 'owner' ? 1 : 3600 });
+		return Response.json({ access_token, refresh_token, scope: planning.scope, expires_in: !refresh && who === 'owner' ? 1 : 3600 });
 	}
 	assert.equal(url.origin, 'https://api.atlassian.com');
 	const who = accounts.get(new Headers(init.headers).get('authorization').slice(7));
@@ -70,6 +73,7 @@ globalThis.fetch = async (target, init) => {
 		return Response.json([{ url: 'https://other.atlassian.net', id: other, scopes: ['read:jira-work'] },
 			...who === 'wrong' ? [] : [{ url: site, id: who === 'second' ? other : tenant, scopes: ['read:jira-work'] }]]);
 	}
+	if (url.pathname === '/graphql' && planning.graph) return planning.graph(init, who);
 	const prefix = '/ex/jira/' + (who === 'second' ? other : tenant) + '/rest/';
 	assert.ok(url.pathname.startsWith(prefix));
 	const path = url.pathname.slice(prefix.length);
@@ -107,20 +111,24 @@ const request = (path, method = 'GET', body, headers = {}) => direct('http://127
 	method, headers: { origin, 'content-type': 'application/json', ...headers }, redirect: 'manual', body: JSON.stringify(body)
 });
 const cookie = (res, name) => res.headers.getSetCookie().find((v) => v.startsWith(name + '='))?.split(';')[0];
-async function sessionExpiry(headers) {
+const sessionExpiry = async headers => (await sessionGrant(headers))?.expires;
+async function sessionGrant(headers) {
 	const { unseal } = await import('../src/lib/server/seal.ts');
 	const sessions = JSON.parse(await unseal(decodeURIComponent(headers.cookie.slice('jiro='.length)), process.env.JIRO_SECRET));
 	const selected = sessions.find(s => s.sessionId === headers['x-jiro-session']);
 	assert.ok(selected?.oauth);
 	const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
-	try { return db.prepare('SELECT expires FROM grants WHERE handle = ?').get(selected.token)?.expires; }
-	finally { db.close(); }
+	try {
+		const row = db.prepare('SELECT expires, data FROM grants WHERE handle = ?').get(selected.token);
+		if (row) return { expires: row.expires, grant: JSON.parse(await unseal(row.data, process.env.JIRO_SECRET)) };
+	} finally { db.close(); }
 }
 
 async function login(account) {
 	const start = await request('oauth', 'POST');
 	const location = new URL((await start.json()).url);
 	assert.equal(location.origin, 'https://auth.atlassian.com');
+	assert.equal(location.searchParams.get('scope'), SCOPES);
 	const scopes = location.searchParams.get('scope').split(' ');
 	for (const scope of ['offline_access', 'read:jql:jira', 'read:project-category:jira', 'write:project-role:jira', 'delete:project-role:jira'])
 		assert.ok(scopes.includes(scope));
@@ -478,7 +486,11 @@ try {
 	if (contentOnly) {
 		const { checkContent } = await import('./oauth-content.mjs');
 		await checkContent({ login, request, site, host, provider: handler => { readFixture = handler; } });
-	} else await checkOAuth();
+	} else {
+		await checkOAuth();
+		const { checkPlanning } = await import('./planning-oauth.mjs');
+		await checkPlanning({ login, request, cookie, sessionGrant, tenant, host, site, planning });
+	}
 } finally {
 	globalThis.fetch = direct;
 	server.close();

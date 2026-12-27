@@ -16,6 +16,7 @@ type Fields = Record<string, unknown>;
 const customField = /^customfield_([1-9]\d{0,18})$/;
 const resource = /^ari:cloud:townsquare:([a-zA-Z0-9][a-zA-Z0-9-]{0,127}):(goal|project)\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})$/;
 const goalField = 'com.atlassian.jira.plugin.system.customfieldtypes:goals';
+export { resource as planningResource, customField as planningField, validKey as planningKey, goalField };
 const validKey = (key: unknown): key is string => typeof key === 'string' && /^[A-Z][A-Z0-9_]{0,63}-\d{1,20}$/.test(key);
 
 function linkOf(field: string, value: unknown, goals: boolean): PlanningLink | undefined {
@@ -76,33 +77,48 @@ export function withPlanning(issue: Issue, props: NonNullable<Issue['props']>) {
 // which isn't a JQL key. Fetch one bounded page of the specific field and
 // require an exact ARI match in both cases. Never search by label.
 export function planningQuery(target: PlanningLink, projects: string[], nextPageToken?: string) {
-	const field = customField.exec(target.field)?.[1];
-	if (!field || resource.exec(target.id)?.[2] !== target.kind) throw new Error('Invalid planning link.');
-	const predicate = validKey(target.key) ? '= "' + target.key + '"' : 'IS NOT EMPTY';
-	const related = target.kind === 'goal' ? projects.filter(id => customField.test(id)) : [];
+	if (resource.exec(target.id)?.[2] !== target.kind) throw new Error('Invalid planning link.');
+	return planningSearch([target.field], target.kind === 'goal' ? projects : [], target.key, nextPageToken);
+}
+
+export function planningSearch(fields: string[], related: string[], key?: string, nextPageToken?: string) {
+	const predicate = validKey(key) ? '= "' + key + '"' : 'IS NOT EMPTY';
+	const clauses = fields.map(id => {
+		const field = customField.exec(id)?.[1];
+		if (!field) throw new Error('Invalid planning field.');
+		return 'cf[' + field + '] ' + predicate;
+	});
+	if (!clauses.length) throw new Error('Missing planning field.');
 	return {
-		jql: 'cf[' + field + '] ' + predicate + ' ORDER BY updated DESC, key ASC',
-		fields: ['summary', 'status', 'issuetype', ...new Set([target.field, ...related])],
+		jql: clauses.join(' OR ') + ' ORDER BY updated DESC, key ASC',
+		fields: ['summary', 'status', 'issuetype', ...new Set([...fields, ...related.filter(id => customField.test(id))])],
 		maxResults: 50, nextPageToken
 	};
 }
 
 type RawPage = { issues?: { key?: string; fields?: Fields }[]; nextPageToken?: string; isLast?: boolean };
 
-export function planningPage(page: RawPage, target: PlanningLink, source: string) {
+export function readPlanningPage(page: RawPage) {
 	if (!Array.isArray(page?.issues) || (page.isLast === false && !page.nextPageToken) ||
 		(page.nextPageToken != null && typeof page.nextPageToken !== 'string'))
 		throw new Error('Incomplete linked work page.');
+	const issues = page.issues.filter((row): row is { key: string; fields: Fields } =>
+		!!row?.fields && validKey(row.key) && typeof row.fields.summary === 'string');
+	const next = page.isLast !== true && page.nextPageToken || undefined;
+	return { issues, next };
+}
+
+export function planningPage(page: RawPage, target: PlanningLink, source: string) {
+	const { issues, next } = readPlanningPage(page);
 	const rows: LinkedWork[] = [];
 	const site = resource.exec(target.id)?.[1];
 	const schema = target.kind === 'goal' ? { [target.field]: { custom: goalField } } : undefined;
-	for (const row of page.issues) {
-		if (!row?.fields || !validKey(row.key) || row.key === source || typeof row.fields.summary !== 'string') continue;
+	for (const row of issues) {
+		if (row.key === source) continue;
 		const links = planningLinks(row.fields, schema);
 		if (!links.some(link => link.id === target.id && link.field === target.field)) continue;
 		const projects = links.filter(link => target.kind === 'goal' && link.kind === 'project' && resource.exec(link.id)?.[1] === site);
 		rows.push({ issue: ref(row), projects });
 	}
-	const next = page.isLast !== true && page.nextPageToken || undefined;
 	return { rows, next };
 }

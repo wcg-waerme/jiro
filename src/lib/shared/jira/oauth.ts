@@ -14,5 +14,7 @@ export const PERMISSIONS = {
 	'Jira Service Management API': ['read:servicedesk-request', 'write:servicedesk-request']
 };
 export const SCOPES = ['offline_access', ...Object.values(PERMISSIONS).flat()].join(' ');
+// Requested only from an already signed-in account that chooses to connect these products.
+export const PLANNING_SCOPES = ['read:goal:goals', 'read:project:projects'];
 export const CALLBACK = '/api/oauth/callback';
 export const CLOUD_SITE = /^https:\/\/[a-z0-9-]+\.atlassian\.net$/;

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { begin, config } from '#lib/server/oauth.ts';
+import { begin, config, credentials, planningEnabled } from '#lib/server/oauth.ts';
 import { current, tokenAccount } from '#lib/server/session.ts';
 import { requiresOAuth } from '#lib/server/upgrades.ts';
 import type { RequestHandler } from './$types';
@@ -27,6 +27,8 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const session = await current(cookies, c.site);
 	const expected = await request.json().catch(() => null);
 	let reconnect = false;
+	let planning: 'goals' | 'projects' | undefined;
+	let account: string | undefined;
 	// A normal sign-in must never replace a token connection, even from the Add site page.
 	if (session && !session.oauth) {
 		if (session.kind !== 'cloud' || expected?.site !== c.site ||
@@ -39,8 +41,16 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		} else if (typeof expected.account !== 'string' || !expected.account || (previous && previous !== expected.account))
 			return new Response(null, { status: 409 });
 		reconnect = !previous;
-	} else if (expected) return new Response(null, { status: 409 });
-	const { challenge, url } = await begin(c, session, expected?.account, reconnect);
+		account = expected.account;
+	} else if (expected) {
+		if (!planningEnabled() || !session?.oauth || !session.sessionId || request.headers.get('x-jiro-session') !== session.sessionId ||
+			(expected.planning !== 'goals' && expected.planning !== 'projects')) return new Response(null, { status: 409 });
+		const grant = await credentials(session);
+		if (!grant) return new Response(null, { status: 401 });
+		planning = expected.planning;
+		account = grant.account;
+	}
+	const { challenge, url } = await begin(c, session, account, reconnect, planning);
 	cookies.set('__Host-jiro-flow', challenge, { path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 600 });
 	return json({ url }, { headers });
 };

@@ -44,9 +44,11 @@
 	import { SettingsStatus } from '#lib/modules/views/components/settings-status/index.ts';
 	import { sidebarGestures, keyOf, type Menu, type Target } from './sidebar-gestures.svelte.ts';
 	import { byActivity, lastChanges } from '#lib/modules/views/model/sidebar.ts';
+	import GoalIcon from '@lucide/svelte/icons/target';
+	import ProjectMark from '@lucide/svelte/icons/box';
 	import WorkspaceMenu from './workspace-menu.svelte';
 	import PersonalSettings from './personal-settings.svelte';
-	import { boards, BUILTIN, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, teamError, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, PLANNING, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, teamError, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
 	import { sharedIcon, viewIcons, ViewSharing } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { fail, me } from '#lib/modules/session/model/index.ts';
@@ -68,8 +70,8 @@
 	const phone = new MediaQuery('(max-width: 767px)');
 	const hasTabs = $derived(phone.current || compact);
 
-	const ICONS: Record<string, typeof Inbox> = { mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
-	const byId = $derived(new Map([...BUILTIN, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
+	const ICONS: Record<string, typeof Inbox> = { goals: GoalIcon, projects: ProjectMark, mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
+	const byId = $derived(new Map([...BUILTIN, ...PLANNING, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
 	const order = (section: Section) => sortOf(section, $sidebarSettings);
 	const changes = $derived(SECTIONS.some((s) => order(s) === 'changed') ? lastChanges($issues, $lists) : new Map<string, number>());
 	const compare = (section: Section) => byActivity(order(section), $sidebarSettings.recent ?? [], changes,
@@ -215,7 +217,7 @@
 			{ label: 'Remove folder, keep favorites', Icon: FolderMinus, run: () => action(saveFavoriteFolder(name, null)) }
 		];
 		const out: Item[] = [{ label: isClosed(name) ? 'Expand' : 'Collapse', Icon: isClosed(name) ? ChevronsUpDown : ChevronsDownUp, run: () => toggle(name) }];
-		const others = SECTIONS.filter((s) => s !== name);
+		const others = [...($me?.kind === 'cloud' ? ['Workspace'] : []), ...SECTIONS].filter((s) => s !== name);
 		if (others.some((s) => !isClosed(s))) out.push({ label: 'Collapse others', Icon: ChevronsDownUp, run: () => closed.set({ ...$closed, ...Object.fromEntries(others.map((s) => [s, true])), [name]: false }) });
 		if (name === 'Favorites' && $canPin) {
 			out.push({ label: 'New folder', Icon: FolderPlus, run: () => nameFolder(anchor) });
@@ -232,7 +234,7 @@
 				if (confirm(`Reset your custom order for ${name} on all devices?`)) resetSectionOrder(name);
 			} });
 		}
-		if ($me?.kind === 'cloud') out.push({ label: 'Sort sidebar…', Icon: ArrowDownUp, run: () => workspace.openSettings() });
+		if (name !== 'Workspace' && $me?.kind === 'cloud') out.push({ label: 'Sort sidebar…', Icon: ArrowDownUp, run: () => workspace.openSettings() });
 		if (name === 'Views') {
 			out.push({ label: 'New view', Icon: Plus, run: newView });
 			out.push({ label: 'Find a Jira view…', Icon: Search, run: onsearch });
@@ -275,7 +277,7 @@
 {#snippet entry(v: View, group?: string, section?: Target['section'])}
 	{@const target = { name: v.name, view: v, group, section }}
 	{@const active = selected === v.id && visiblePin(v.id) === (group !== undefined)}
-	{@const builtin = BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
+	{@const builtin = PLANNING.some(item => item.id === v.id) || BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
 	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || ($me?.kind === 'cloud' && v.id.startsWith('p-')) || v.id.startsWith('f-') || !!v.board)}
 	{@const issue = v.id.startsWith('i-')}
 	{@const shared = sharedIcon($viewScopes[v.id], $teamViews[v.id]?.symbol)}
@@ -327,6 +329,10 @@
 	{#if !settings && $settingsStatus.failure}<div class="px-2 py-1"><SettingsStatus /></div>{/if}
 	{#each BUILTIN as v (v.id)}{#if compact || !phone.current || v.id === 'reported'}{@render entry(v)}{/if}{/each}
 	{#if !hasTabs}{@render entry({ id: 'search', name: 'Search', jql: '' })}{/if}
+	{#if $me?.kind === 'cloud'}
+		{@render heading('Workspace')}
+		{#if !$closed.Workspace}{#each PLANNING as v (v.id)}{@render entry(v)}{/each}{/if}
+	{/if}
 
 	<section aria-label="Favorites">
 		{@render heading('Favorites')}

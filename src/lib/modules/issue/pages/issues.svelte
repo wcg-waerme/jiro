@@ -44,6 +44,7 @@
 	import RowMenus from './row-menus.svelte';
 	import IssueResults from './issue-results.svelte';
 	import IssueSync from './issue-sync.svelte';
+	import PlanningPage from './planning-page.svelte';
 	import ViewToolbar from './view-toolbar.svelte';
 	import IssueCommands from './issue-commands.svelte';
 
@@ -54,7 +55,8 @@
 	let toolbar = $state<ViewToolbar>();
 	let rendered = $state<IssueResults>();
 	let synchronizer: IssueSync;
-	const syncNow = () => synchronizer.syncNow();
+	let planner = $state<PlanningPage>();
+	const syncNow = () => planner ? planner.refresh() : synchronizer.syncNow();
 	const signedIn = $derived(!!$me);
 	let inboxFilter = $state({ ...defaultInboxFilter });
 	let inboxList = $state<ReturnType<typeof InboxList>>();
@@ -71,6 +73,7 @@
 	const compact = $derived(railWidth > 0);
 	const phoneRail = $derived(narrow && compact);
 	const menuPage = $derived(phoneRail && !key && (page.params.view === 'menu' || page.state.menuDepth === 0));
+	const planning = $derived(!key && !menuPage && (view.id === 'goals' || view.id === 'projects'));
 	const inbox = $derived(view.id === INBOX.id && !key && !menuPage);
 	let hideSidebar = $state(false);
 	setContext('sheet-actions', sideActions);
@@ -142,7 +145,7 @@
 		get signedIn() { return signedIn; },
 		get view() { return view.id; },
 		get mode() { return mode; },
-		get inbox() { return inbox; },
+		get inbox() { return inbox || planning; },
 		get order() { return order; },
 		leave() {
 			drawer = false;
@@ -169,7 +172,7 @@
 
 	const touch = matchMedia('(pointer: coarse)').matches;
 	const gestures = listGestures({
-		get inbox() { return inbox; },
+		get inbox() { return inbox || planning; },
 		get compact() { return compact; },
 		get find() { return toolbar?.controls().localInput; },
 		get canGoBack() { return !!(key || phoneRail || page.state.inApp); },
@@ -234,7 +237,7 @@
 							if (show) inboxList?.showDisplay(e.currentTarget);
 						}}><SlidersHorizontal class="size-icon" /></button>
 				</div>
-			{:else if !key && !menuPage && view.id !== RELEASES.id}
+			{:else if !key && !menuPage && !planning && view.id !== RELEASES.id}
 				{@const { localOpen, badges, onlyMe } = toolbar?.controls() ?? {}}
 				<div class="glass flex flex-col rounded-full" role="group" aria-label="View controls">
 					{#if !search}
@@ -266,7 +269,7 @@
 {/snippet}
 
 {#if $ready && $me}
-	<IssueCommands {data} {rows} {edits} navigation={navigationState} {target} {inbox} {menuPage} {phoneRail}
+	<IssueCommands {data} {rows} {edits} navigation={navigationState} {target} inbox={inbox || planning} {menuPage} {phoneRail}
 		bind:palette {toolbar} oncreate={() => creating = true} {closeMenus} {syncNow} {takeBack} {say} {report} />
 	<div class="pointer-events-none fixed h-0" style:width="var(--side-actions, 0px)" aria-hidden="true" bind:clientWidth={railWidth}></div>
 	{@render sideActions()}
@@ -318,8 +321,10 @@
 				if (gestures.dismissTap && el.closest('[data-key]')) { e.preventDefault(); e.stopPropagation(); }
 				gestures.clearTap();
 			}} oncontextmenu={contextmenu} ontouchstart={touchstart} ontouchmove={touchmove} ontouchend={touchend} ontouchcancel={touchend}>
+				{#if !planning}
 				<ViewToolbar bind:this={toolbar} {data} navigation={navigationState} {narrow} {compact} {touch}
 					hasCursor={!!rows.cursor} {inbox} onmenu={() => drawer = true} {syncNow} {say} {report} />
+				{/if}
 				{#if key}
 					<!-- an issue takes the whole panel -->
 					{#if current}
@@ -345,6 +350,9 @@
 							{#each [92, 80, 86, 54] as w (w)}<div class="h-3 rounded bg-hover" style:width="{w}%"></div>{/each}
 						</div>
 					{/if}
+				{:else if planning}
+					<PlanningPage bind:this={planner} kind={view.id === 'goals' ? 'goal' : 'project'} copy={edits.copy}
+						{back} onissue={openIssue} {report} onmenu={narrow && !compact ? () => drawer = true : undefined} />
 				{:else if inbox}
 					<div id="inbox" class="flex min-h-0 flex-1 flex-col pb-[calc(var(--page-bottom)+var(--tab-bar))]">
 						<InboxList bind:this={inboxList} {compact} bind:filter={inboxFilter} onselect={openIssue} onmenu={narrow && !compact ? () => (drawer = true) : undefined} />
