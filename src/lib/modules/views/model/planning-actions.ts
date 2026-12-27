@@ -1,6 +1,6 @@
 import { atom } from 'nanostores';
 import { revalidate } from '#lib/modules/session/model/resume.model.ts';
-import { offline } from '#lib/modules/session/model/session.model.ts';
+import { offline, postProduct } from '#lib/modules/session/model/session.model.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import type { Me } from '#lib/shared/jira/api.ts';
 import type { PlanningAction, PlanningActionResult } from '#lib/shared/jira/planning-actions.ts';
@@ -9,11 +9,7 @@ import { planningResource } from '#lib/shared/jira/planning-identity.ts';
 import { currentCloud } from './cloud-preference.ts';
 
 export async function planningRead<T = GraphPage>(sessionId: string, input: object, signal: AbortSignal): Promise<T> {
-	const res = await fetch('/api/planning', {
-		method: 'POST', cache: 'no-store', redirect: 'error', signal,
-		headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': sessionId },
-		body: JSON.stringify(input)
-	});
+	const res = await postProduct('planning', sessionId, input, signal);
 	if (!res.ok) throw res.status;
 	return res.json();
 }
@@ -46,11 +42,7 @@ export async function savePlanning(account: Me | null, input: PlanningAction, al
 	const release = holdUpdate();
 	try {
 		if (!await revalidate() || !currentCloud(account) || !allowed() || offline.get()) return unavailable;
-		const response = await fetch('/api/planning/actions', {
-			method: 'POST', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(45_000),
-			headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': account.sessionId },
-			body: JSON.stringify(input)
-		});
+		const response = await postProduct('planning/actions', account.sessionId, input, AbortSignal.timeout(45_000));
 		if (response.status === 401 && currentCloud(account)) void revalidate(true);
 		if (rejected[response.status]) return { error: rejected[response.status] };
 		if (response.status === 200) {

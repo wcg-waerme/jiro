@@ -124,6 +124,13 @@ export async function signIn(m: Me) {
 /** Shows another site signed in to. */
 export const switchTo = (site: string) => show(site);
 
+// Renewed access still belongs to the same session. Retiring the session
+// would interrupt edits in tabs that stayed open during consent.
+export function resumeWorkspace(site: string) {
+	localStorage.setItem('jiro.permissions', crypto.randomUUID());
+	show(site);
+}
+
 /** Signs out of the site shown, dropping its cache; the next site signed in to is shown, or the sign-in page. */
 export async function signOut() {
 	const active = me.get();

@@ -3,7 +3,7 @@
 	import { watchStoredData } from '../model/resume.model.ts';
 	import favicon from '#lib/assets/favicon.svg';
 	import type { Kind, Me } from '#lib/shared/jira/api.ts';
-	import { finishUpgrade, lastSite, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
+	import { finishUpgrade, lastSite, resumeWorkspace, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
 	import { AtlassianSetup } from '#lib/modules/session/components/atlassian-setup/index.ts';
 	import { AtlassianUpgrade } from '#lib/modules/session/components/atlassian-upgrade/index.ts';
 	import { PolicyLinks } from '#lib/modules/session/components/policy-links/index.ts';
@@ -74,7 +74,8 @@
 			const response = await fetch(finish ? '/api/oauth/finish' : '/api/oauth', { method: 'POST' });
 			if (!response.ok) throw new Error();
 			const data = await response.json();
-			if (finish) await signIn(data as Me);
+			if (finish && data.renewed) resumeWorkspace(data.site);
+			else if (finish) await signIn(data as Me);
 			else location.assign(data.url);
 		} catch {
 			error = 'Could not sign in with Atlassian. Please try again.';

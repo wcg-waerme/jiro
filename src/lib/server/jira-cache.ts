@@ -22,7 +22,10 @@ const freshResponse = ({ bytes, status, type, retry }: Payload) => new Response(
 	status, headers: { 'Content-Type': type, ...(retry && { 'Retry-After': retry }) }
 });
 const discard = (res: Response) => void res.body?.cancel().catch(() => {});
-const signedOut = () => Response.json({ error: 'Sign in again' }, { status: 401 });
+// A credential refresh invalidates the response, not the user's session.
+const accessChanged = (auth: ReadAuthority) => auth.sessionAlive?.()
+	? Response.json({ error: 'Access changed. Refresh to try again.' }, { status: 503 })
+	: Response.json({ error: 'Sign in again' }, { status: 401 });
 
 // One process owns the grants. No persistence, background fetches or credential store.
 export class JiraCache {
@@ -138,14 +141,14 @@ export class JiraCache {
 		// An overflow or retry runs outside the flight map. A second invalidation
 		// must still win, without starting an unbounded chain of retries.
 		const direct = async (recheck = false) => {
-			if (auth.until <= Date.now() || (recheck && !auth.active())) return signedOut();
+			if (auth.until <= Date.now() || (recheck && !auth.active())) return accessChanged(auth);
 			const read = { key };
 			this.bypasses.add(read);
 			try {
 				const result = await origin();
 				if (!result.ok || (this.bypasses.has(read) && auth.until > Date.now())) return result;
 				discard(result);
-				if (auth.until <= Date.now() || !auth.active()) return signedOut();
+				if (auth.until <= Date.now() || !auth.active()) return accessChanged(auth);
 				return Response.json({ error: 'Access changed. Refresh to try again.' }, { status: 503 });
 			} finally {
 				this.bypasses.delete(read);
@@ -161,7 +164,7 @@ export class JiraCache {
 			this.flights.delete(key);
 			return direct();
 		}
-		if (auth.until <= Date.now()) return signedOut();
+		if (auth.until <= Date.now()) return accessChanged(auth);
 		// Comment pages have no trustworthy Space or issue security fields.
 		// Only the matching retained full detail can establish eligibility.
 		if (content?.parent && (this.entries.get(content.parent)?.expires ?? 0) <= Date.now()) return direct();

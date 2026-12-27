@@ -32,10 +32,18 @@
 	type GoalType = { id: string; name: string };
 	let types = $state.raw<GoalType[]>();
 	let goalType = $state('');
+	let choice = $state.raw<PlanningItem>();
+	const authorized = $derived(allowed && !$offline);
 	const needsType = $derived(action === 'create' && kind === 'goal');
 	const showDate = $derived(action !== 'edit' || kind === 'goal');
 
 	$effect(() => {
+		if (!authorized) {
+			choice = undefined;
+			types = undefined;
+			goalType = '';
+			return;
+		}
 		if (!needsType || !account?.sessionId || !currentCloud(account)) return;
 		const signal = getAbortSignal();
 		planningRead<{ types: GoalType[] }>(account.sessionId, { section: 'goalTypes' }, signal).then(result => {
@@ -49,11 +57,10 @@
 		});
 	});
 
-	let choice = $state.raw<PlanningItem>();
 	let error = $state('');
 	let uncertain = $state(false);
 	const linked = $derived(new Set(related.filter(entry => entry.direct).map(entry => entry.id)));
-	const ready = $derived(allowed && !$offline && !uncertain);
+	const ready = $derived(authorized && !uncertain);
 	const input = $derived.by((): PlanningAction | undefined => {
 		if (action === 'link') {
 			if (!item || !choice || choice.kind !== other || linked.has(choice.id)) return;
@@ -131,37 +138,39 @@
 			{title}
 		</h2>
 		<div class="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3" inert={$planningSaving}>
-			{#if action === 'link' && item}
-				<p class="text-small text-text-muted wrap-anywhere">Link an existing {other} to <strong class="font-medium text-text">{item.label}</strong> in Atlassian.</p>
-				<LinkDirectory kind={other} source={item.id} {linked} bind:choice disabled={!ready} />
-			{:else}
-				<label class="grid gap-1 text-small text-text-muted">
-					Name
-					<input class={control} placeholder={kind === 'goal' ? 'Goal name' : 'Project name'} bind:value={name} maxlength="255" required readonly={uncertain} />
-				</label>
-				{#if needsType}
-					{#if !types}
-						<p role="status" class="text-small text-text-muted">Loading goal types…</p>
-					{:else if !types.length}
-						<p role="alert" class="text-small text-danger">No goal types available. Check access to goal types in Atlassian and reopen this form.</p>
-					{:else if types.length > 1}
+			{#if authorized}
+				{#if action === 'link' && item}
+					<p class="text-small text-text-muted wrap-anywhere">Link an existing {other} to <strong class="font-medium text-text">{item.label}</strong> in Atlassian.</p>
+					<LinkDirectory kind={other} source={item.id} {linked} bind:choice disabled={!ready} />
+				{:else}
+					<label class="grid gap-1 text-small text-text-muted">
+						Name
+						<input class={control} placeholder={kind === 'goal' ? 'Goal name' : 'Project name'} bind:value={name} maxlength="255" required readonly={uncertain} />
+					</label>
+					{#if needsType}
+						{#if !types}
+							<p role="status" class="text-small text-text-muted">Loading goal types…</p>
+						{:else if !types.length}
+							<p role="alert" class="text-small text-danger">No goal types available. Check access to goal types in Atlassian and reopen this form.</p>
+						{:else if types.length > 1}
+							<label class="grid gap-1 text-small text-text-muted">
+								Goal type
+								<select class={control} bind:value={goalType} required disabled={uncertain}>
+									<option value="" disabled>Choose a type…</option>
+									{#each types as type (type.id)}<option value={type.id}>{type.name}</option>{/each}
+								</select>
+							</label>
+						{/if}
+					{/if}
+					{#if showDate}
 						<label class="grid gap-1 text-small text-text-muted">
-							Goal type
-							<select class={control} bind:value={goalType} required disabled={uncertain}>
-								<option value="" disabled>Choose a type…</option>
-								{#each types as type (type.id)}<option value={type.id}>{type.name}</option>{/each}
-							</select>
+							Target date
+							<input class={control} type="date" bind:value={date} required={!!item?.targetDate} readonly={uncertain} />
 						</label>
 					{/if}
-				{/if}
-				{#if showDate}
-					<label class="grid gap-1 text-small text-text-muted">
-						Target date
-						<input class={control} type="date" bind:value={date} required={!!item?.targetDate} readonly={uncertain} />
-					</label>
-				{/if}
-				{#if item?.targetDate && !date}
-					<p class="text-small text-danger" role="alert">Choose a date. An existing target date can’t be removed here.</p>
+					{#if item?.targetDate && !date}
+						<p class="text-small text-danger" role="alert">Choose a date. An existing target date can’t be removed here.</p>
+					{/if}
 				{/if}
 			{/if}
 		</div>

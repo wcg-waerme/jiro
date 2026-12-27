@@ -267,6 +267,12 @@ test('one workspace sign-in covers all products, old sessions keep linked work p
 		? { status: 428, json: {} }
 		: { json: { items: [{ ...project, kind: 'project', label: 'Native project' }] } }));
 	await oauth(page, jira.sessionId);
+	const key = 'jiro.session.' + site;
+	const marker = await page.evaluate(key => localStorage.getItem(key), key);
+	expect(marker).toBeTruthy();
+	await page.route('**/api/oauth/finish', route => route.fulfill({ json: {
+		user: { id: 'me', name: 'Egor Tester' }, sessionId: jira.sessionId, site, kind: 'cloud', oauth: true, renewed: true
+	} }));
 	await page.route('**/api/oauth', route => {
 		const req = route.request();
 		expect(req.headers()['x-jiro-session']).toBe(jira.sessionId);
@@ -292,6 +298,7 @@ test('one workspace sign-in covers all products, old sessions keep linked work p
 	await expect(login).toBeEnabled();
 	await login.click();
 	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(marker);
 	await sidebar(page, 'Projects').click();
 	await expect(planning(page).getByText('Native project')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'New project' })).toBeVisible();

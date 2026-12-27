@@ -5,7 +5,7 @@ import { catalogKind } from './jira-catalog.ts';
 
 export type ReadAuthority = {
 	origin: string; client: string; site: string; account: string; session: string;
-	until: number; version: number; active: () => boolean;
+	until: number; version: number; active: () => boolean; sessionAlive?: () => boolean;
 };
 export type JiraCall = {
 	request: Request; path: string; url: string; body?: ArrayBuffer; auth?: ReadAuthority;

@@ -290,6 +290,21 @@ test('logout and invalidation during a flight cannot publish stale data or remov
 	}
 });
 
+test('a replaced credential discards the old response without signing out a valid session', async () => {
+	const cache = create();
+	let active = true;
+	const stale = call('api/2/field', { auth: { active: () => active, sessionAlive: () => true } });
+	const reply = Promise.withResolvers();
+	const pending = cache.run(stale, () => reply.promise);
+	await Promise.resolve();
+	active = false;
+	cache.clear(stale.auth.session);
+	reply.resolve(catalog());
+	assert.equal((await pending).status, 503);
+	assert.equal(cache.stats().entries, 0);
+	assert.deepEqual(await json(cache.run(call(), () => catalog())), hints);
+});
+
 test('logout or a second invalidation during a clean retry wins over a late success', async () => {
 	for (const logout of [true, false]) {
 		const cache = create();

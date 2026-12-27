@@ -76,3 +76,39 @@ test('disabled Confluence keeps ordinary issue links without a preview control',
 	const { preview } = await openIssue(page, false);
 	await expect(preview).toHaveCount(0);
 });
+
+test('a permission change in a visible tab offers one workspace sign-in and guards inline edits', async ({ page }) => {
+	const { preview } = await openIssue(page);
+	await page.route('**/api/confluence', route => route.fulfill({ status: 428, json: {} }));
+	await preview.click();
+	const login = page.getByRole('button', { name: 'Sign in with Atlassian', exact: true });
+	await expect(login).toBeVisible();
+	await expect(preview).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Assets', exact: true })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Add web link' }).click();
+	const field = page.getByLabel('Web link URL');
+	const url = 'https://example.org/page';
+	await field.fill(url);
+	let confirmed = false;
+	page.once('dialog', async prompt => {
+		confirmed = prompt.type() === 'confirm' && prompt.message().includes('Unsubmitted changes');
+		await prompt.dismiss();
+	});
+	await login.click();
+	expect(confirmed).toBe(true);
+	await expect(field).toHaveValue(url);
+
+	const pending = Promise.withResolvers<void>();
+	await page.route('**/api/oauth', async route => {
+		await pending.promise;
+		return route.fulfill({ json: { url: '/login?oauth=finish' } });
+	});
+	page.once('dialog', prompt => prompt.accept());
+	const sending = page.waitForRequest(request => request.url().endsWith('/api/oauth') && request.method() === 'POST');
+	await login.click();
+	await sending;
+	await field.fill(url + '/new');
+	pending.resolve();
+	await expect(page.getByText(/Finish pending changes/)).toBeVisible();
+	await expect(field).toHaveValue(url + '/new');
+});

@@ -19,9 +19,11 @@
 
 	async function signIn() {
 		if (loading || blocked()) return;
+		if (hasDraft() && !window.confirm('Continue to Atlassian? Unsubmitted changes may be lost.')) return;
+		const before = edits;
 		loading = true;
 		message = '';
-		try { await renewSignIn(); }
+		try { await renewSignIn(() => before === edits && !blocked()); }
 		catch (error) {
 			message = error instanceof Error ? error.message : 'Could not start sign-in.';
 			loading = false;

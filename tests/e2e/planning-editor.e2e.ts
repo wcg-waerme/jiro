@@ -3,6 +3,7 @@ import { fakeJira } from './jira.ts';
 
 const site = 'https://demo.atlassian.net';
 const prefix = 'ari:cloud:townsquare:00000000-0000-0000-0000-000000000001:';
+const goalType = 'ari:cloud:goal:00000000-0000-0000-0000-000000000001:goal-type/activation/';
 const goal = { kind: 'goal', id: prefix + 'goal/1', key: 'G-1', label: 'Reliability' };
 const project = { kind: 'project', id: prefix + 'project/2', key: 'P-2', label: 'Redesign' };
 const linked = { ...project, id: prefix + 'project/3', key: 'P-3', label: 'Monitoring' };
@@ -12,7 +13,7 @@ const planning = (page: Page) => page.locator('[data-issue-scroll="planning"]');
 async function workspace(page: Page, write = true) {
 	const jira = await fakeJira(page);
 	const data = {
-		types: [{ id: prefix + 'goal-type/1', name: 'Objective' }, { id: prefix + 'goal-type/2', name: 'Outcome' }],
+		types: [{ id: goalType + '1', name: 'Objective' }, { id: goalType + '2', name: 'Outcome' }],
 		status: 200, actions: [] as object[], linked: false, waiting: Promise.resolve()
 	};
 	const features = { planning: true, write, assets: true, renew: false };
@@ -182,4 +183,37 @@ test('linking from the project opens the goal that confirms the relationship', a
 	await expect(planning(page).getByRole('heading', { name: goal.label })).toBeVisible();
 	await expect(planning(page).getByRole('button', { name: /Redesign.*Direct/ })).toBeVisible();
 	expect(data.actions).toEqual([{ action: 'link', goal: goal.id, project: project.id }]);
+});
+
+test('linking rechecks permissions and forgets the previous selection on return', async ({ page }) => {
+	const data = await workspace(page);
+	await button(page, 'Projects').click();
+	await button(page, 'Load more projects').click();
+	await planning(page).getByText(project.label).click();
+	await button(page, 'Link goal').click();
+	const dialog = page.getByRole('dialog', { name: 'Link goal' });
+	await dialog.getByRole('radio', { name: /Reliability/ }).check();
+	const submit = dialog.getByRole('button', { name: 'Link goal' });
+	await expect(submit).toBeEnabled();
+	let reads = 0;
+	await page.route('**/api/planning', route => {
+		const { kind, id, section, relatedProject } = route.request().postDataJSON();
+		if (kind !== 'goal' || id || section || relatedProject) return route.fallback();
+		reads++;
+		return route.fulfill({ json: { items: [] } });
+	});
+	await page.evaluate(() => {
+		Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+		document.dispatchEvent(new Event('visibilitychange'));
+	});
+	await expect(dialog.getByText(/Reliability/)).toHaveCount(0);
+	await expect(submit).toBeDisabled();
+	await page.evaluate(() => {
+		Reflect.deleteProperty(document, 'hidden');
+		document.dispatchEvent(new Event('visibilitychange'));
+	});
+	await expect.poll(() => reads).toBeGreaterThan(0);
+	await expect(dialog.getByRole('radio')).toHaveCount(0);
+	await expect(submit).toBeDisabled();
+	expect(data.actions).toEqual([]);
 });

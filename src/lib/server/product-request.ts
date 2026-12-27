@@ -34,11 +34,12 @@ export function productRequest(product: Product, run: Action, status: (error: un
 		if (!grant) return reply(401);
 		if (!grant.features[product]) return reply(428);
 		const active = () => grant.access.active() && grant.access.until > Date.now() && products()[product];
-		if (!active()) return reply(401);
+		const changed = () => reply(grant.access.sessionAlive() ? 503 : 401);
+		if (!active()) return changed();
 		try {
 			const result = await run(grant, input, active);
 			// A lost session after dispatch cannot prove the mutation was rejected.
-			return active() ? reply(200, result) : reply(product === 'write' ? 502 : 401);
+			return active() ? reply(200, result) : product === 'write' ? reply(502) : changed();
 		} catch (error) {
 			return reply(status(error) ?? (error instanceof TypeError ? 400 : 502));
 		}

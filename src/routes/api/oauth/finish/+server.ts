@@ -17,9 +17,11 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const { session, user, commit } = result;
 	// Renewal keeps the same cookie and handle. Replacing the cookie would
 	// also revoke that handle just after the new credentials were committed.
-	const save = session === active ? () => {} : await prepare(cookies, session.site, session).catch(() => null);
+	const renewed = session === active;
+	const save = renewed ? () => {} : await prepare(cookies, session.site, session).catch(() => null);
 	if (!save) return new Response(null, { status: 409 });
 	if (!commit()) return new Response(null, { status: 409 });
 	save();
-	return json({ site: session.site, kind: session.kind, sessionId: session.sessionId, oauth: true, user }, { headers: { 'Cache-Control': 'no-store' } });
+	return json({ site: session.site, kind: session.kind, sessionId: session.sessionId, oauth: true, user, renewed: renewed || undefined },
+		{ headers: { 'Cache-Control': 'no-store' } });
 };

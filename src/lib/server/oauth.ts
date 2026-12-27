@@ -274,11 +274,15 @@ export async function credentials(s: Session, interactive = true) {
 	const db = grants(c);
 	const lookup = () => db.prepare('SELECT expires FROM grants WHERE handle = ? AND expires > ? AND data = ?').get(s.token, Date.now(), sealed);
 	const row = lookup();
-	if (!row) return null;
+	const sessionAlive = () => !!db.prepare('SELECT 1 FROM grants WHERE handle = ? AND expires > ?').get(s.token, Date.now());
+	if (!row) {
+		if (sessionAlive()) throw new Error('Credentials changed during this request.');
+		return null;
+	}
 	if (interactive && inventoryEnabled()) touchSettings(db, tag(c, grant.account));
 	const access = {
 		origin: c.origin, client: c.id, site: c.site, account: grant.account, session: grant.session,
-		until: Math.min(Number(row.expires), grant.expires), version: grant.expires, active: () => !!lookup()
+		until: Math.min(Number(row.expires), grant.expires), version: grant.expires, active: () => !!lookup(), sessionAlive
 	};
 	return { base: gateway(grant.cloud), authorization: 'Bearer ' + grant.access, cloud: grant.cloud, account: grant.account, access, features: features(grant) };
 }

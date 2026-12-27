@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import BookOpen from '@lucide/svelte/icons/book-open';
 	import X from '@lucide/svelte/icons/x';
-	import { features, me, revalidate } from '#lib/modules/session/model/index.ts';
+	import { features, me, postProduct, revalidate } from '#lib/modules/session/model/index.ts';
 	import { sameSession } from '#lib/modules/issue/model/index.ts';
 	import type { ConfluencePreview } from '#lib/shared/jira/confluence.ts';
 
@@ -31,11 +31,7 @@
 	async function read() {
 		if (!account?.oauth || !account.sessionId || !current()) return close();
 		try {
-			const res = await fetch('/api/confluence', {
-				method: 'POST', cache: 'no-store', redirect: 'error', signal: controller.signal,
-				headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': account.sessionId },
-				body: JSON.stringify({ id })
-			});
+			const res = await postProduct('confluence', account.sessionId, { id }, controller.signal);
 			if (!current()) return;
 			if (res.status === 401) void revalidate(true);
 			if (!res.ok) throw new Error();

@@ -34,6 +34,7 @@ export function watchUpgrade(account: Me) {
 		const check = async () => {
 			if (!matches(account, me.get()) || document.hidden || !navigator.onLine || Date.now() - checked < 60_000) return;
 			const current = ++revision;
+			const before = features.get();
 			checked = Date.now();
 			try {
 				const res = await fetch('/api/oauth', {
@@ -42,11 +43,16 @@ export function watchUpgrade(account: Me) {
 				});
 				if (!res.ok) throw new Error();
 				const options: { site: string; features?: Features } = await res.json();
-				if (revision === current && matches(account, me.get()) && options.site === account.site)
+				if (revision === current && before === features.get() && matches(account, me.get()) && options.site === account.site)
 					features.set(options.features ?? noFeatures);
 			} catch { if (revision === current) checked = 0; }
 		};
 		window.addEventListener('online', check);
+		window.addEventListener('storage', (event) => {
+			if (event.key !== 'jiro.permissions') return;
+			checked = 0;
+			void check();
+		});
 		document.addEventListener('visibilitychange', check);
 		void check();
 	}
@@ -67,10 +73,10 @@ const changed = 'The connection changed. Reopen Jiro in the same browser and try
 const blocked = 'Finish pending changes, file uploads and view edits in all tabs before switching.';
 
 // The normal sign-in and callback also handle a change in workspace permissions.
-export async function renewSignIn() {
+export async function renewSignIn(ready: () => boolean) {
 	const active = me.get();
 	if (!active?.oauth || !active.sessionId || !features.get().renew) throw new Error(changed);
-	return startUpgrade({ site: active.site }, active);
+	return startUpgrade({ site: active.site }, active, ready);
 }
 
 // Check twice, including after the provider redirect. Share the queue lock with submissions
@@ -107,7 +113,7 @@ const request = (account: Me) => ({
 	body: JSON.stringify({ site: account.site, account: account.user.id })
 });
 
-export async function startUpgrade(options: SignInOptions, active?: Me) {
+export async function startUpgrade(options: SignInOptions, active?: Me, ready?: () => boolean) {
 	if (options.reconnect && !active && options.site && !(await db.everySite<Me>('me')).some((a) => a.site === options.site)) {
 		const { orphan, site } = await signInOptions(true);
 		if (!orphan || site !== options.site || unsaved.get()) throw new Error(changed);
@@ -124,7 +130,7 @@ export async function startUpgrade(options: SignInOptions, active?: Me) {
 		const res = await fetch('/api/oauth', request(account));
 		if (!res.ok) throw new Error(changed);
 		const { url } = await res.json();
-		if (unsaved.get() || (active?.oauth && queue.get().length) || (active && !matches(account, me.get()))) throw new Error(blocked);
+		if (unsaved.get() || (active?.oauth && queue.get().length) || (active && !matches(account, me.get())) || (ready && !ready())) throw new Error(blocked);
 		location.assign(url);
 	});
 }

@@ -99,6 +99,7 @@ export async function checkPlanning({ login, request, cookie, sessionGrant, tena
 		assert.equal(done.status, 200);
 		assert.equal(cookie(done, 'jiro'), undefined);
 		const renewed = await done.json();
+		assert.equal(renewed.renewed, true);
 		assert.equal(renewed.sessionId, first['x-jiro-session']);
 		assert.equal(renewed.user.id, account);
 		assert.deepEqual(await options(first), features);

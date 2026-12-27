@@ -9,6 +9,23 @@ export const features = atom<Features>(noFeatures);
 me.listen((next, old) => {
 	if (!next || next.sessionId !== old?.sessionId || next.site !== old?.site) features.set(noFeatures);
 });
+
+// All products use one grant. If a refresh loses a permission, stop offering
+// actions in this workspace immediately, even in a tab that never lost focus.
+export async function postProduct(path: 'assets' | 'confluence' | 'planning' | 'planning/actions',
+	sessionId: string, input: object, signal: AbortSignal) {
+	const options = features.get();
+	const response = await fetch('/api/' + path, {
+		method: 'POST', cache: 'no-store', redirect: 'error', signal,
+		headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': sessionId },
+		body: JSON.stringify(input)
+	});
+	const account = me.get();
+	if (response.status === 428 && !signal.aborted && account?.oauth && account.sessionId === sessionId && features.get() === options)
+		features.set({ ...noFeatures, renew: true });
+	return response;
+}
+
 /** Every site signed in to in this browser, the one shown among them. */
 export const accounts = atom<Me[]>([]);
 /** The last sync's failure; cleared by the next one that works. */
