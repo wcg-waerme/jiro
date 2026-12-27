@@ -8,7 +8,7 @@ export type WorkPage = { rows: LinkedWork[]; more?: boolean; loading?: boolean; 
 
 // One reader per expanded link. Close and discard everything on a session
 // change, an access fence or a denied follow-up page, including earlier rows.
-export function linkedWork(issue: Issue, target: PlanningLink, update: (page: WorkPage) => void) {
+export function linkedWork(issue: Issue, target: PlanningLink, update: (page: WorkPage) => void, depth = 1) {
 	const owner = me.get();
 	const valid = readGuard();
 	const links = planningOf(issue);
@@ -17,6 +17,7 @@ export function linkedWork(issue: Issue, target: PlanningLink, update: (page: Wo
 	const tokens = new Set<string>();
 	let disposed = false, loading = false;
 	let token: string | undefined;
+	let pages = 0;
 	const current = () => valid() && sameSession(owner) && owner.kind === 'cloud' && links.includes(target);
 
 	function stop() {
@@ -40,14 +41,19 @@ export function linkedWork(issue: Issue, target: PlanningLink, update: (page: Wo
 		loading = true;
 		update({ rows: [...rows.values()], loading });
 		try {
-			const raw = await api('POST', 'api/2/search/jql', planningQuery(target, projects, token));
-			if (disposed) return;
-			if (!current()) return unavailable();
-			const page = planningPage(raw, target, issue.key);
-			if (page.next && tokens.has(page.next)) return unavailable();
-			token = page.next;
-			if (token) tokens.add(token);
-			for (const item of page.rows) rows.set(item.issue.key, item);
+			// A refresh starts from a new cursor chain and rechecks just the pages
+			// the user opened. Never reuse rows or tokens across access checks.
+			do {
+				const raw = await api('POST', 'api/2/search/jql', planningQuery(target, projects, token));
+				if (disposed) return;
+				if (!current()) return unavailable();
+				const page = planningPage(raw, target, issue.key);
+				if (page.next && tokens.has(page.next)) return unavailable();
+				token = page.next;
+				if (token) tokens.add(token);
+				for (const item of page.rows) rows.set(item.issue.key, item);
+				pages++;
+			} while (token && pages < depth);
 			update({ rows: [...rows.values()], more: !!token });
 		} catch {
 			unavailable();
@@ -56,5 +62,9 @@ export function linkedWork(issue: Issue, target: PlanningLink, update: (page: Wo
 		}
 	}
 	void load();
-	return { stop, more: () => { if (token) void load(); } };
+	return {
+		stop,
+		get pages() { return loading ? Math.max(depth, pages + 1) : pages; },
+		more: () => { if (token) void load(); }
+	};
 }

@@ -35,6 +35,13 @@ test('native planning links narrow by project and open a related issue with Back
 	expect(reads).toEqual(['first', 'second']);
 	await panel.getByRole('combobox', { name: 'Also linked to project' }).selectOption({ label: 'Redesign' });
 	await expect(panel.getByText('DEMO-3')).toHaveCount(0);
+	// A fresh details response must verify both pages without losing the user's filter.
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect.poll(() => reads).toEqual(['first', 'second', 'first', 'second']);
+	await expect(panel.getByRole('combobox')).toHaveValue(project.id);
+	await expect(panel.getByText('DEMO-3')).toHaveCount(0);
+	await panel.getByRole('combobox').selectOption({ label: 'All projects' });
+	await expect(panel.getByText('DEMO-3')).toBeVisible();
 	await panel.getByText('DEMO-2').click();
 	await expect(page.getByRole('button', { name: 'Copy DEMO-2', exact: true })).toBeVisible();
 	await page.goBack();

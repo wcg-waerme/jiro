@@ -12,9 +12,11 @@
 	const links = $derived($me?.kind === 'cloud' ? planningOf(issue) : []);
 	let selected = $state('');
 	const active = $derived(links.find(link => selected === link.id));
+	const scope = $derived(active && $me ? JSON.stringify([$me.site, $me.user.id, $me.sessionId, issue.key, active.field, active.id]) : '');
 	let project = $state('');
 	let page = $state.raw<WorkPage>({ rows: [] });
 	let reader: ReturnType<typeof linkedWork> | undefined;
+	let previous = '';
 	let retry = $state(0);
 
 	// A shared project means the issues also have that project field, not
@@ -24,12 +26,17 @@
 
 	$effect(() => {
 		void retry;
+		const depth = scope === previous ? reader?.pages : undefined;
+		if (!scope || scope !== previous) project = '';
+		previous = scope;
 		page = { rows: [] };
-		project = '';
 		if (!active) return;
 		// Comments and transitions replace the issue object without changing
 		// the selected link. Only a new field response should repeat the search.
-		const view = linkedWork(untrack(() => issue), active, next => { page = next; });
+		const view = linkedWork(untrack(() => issue), active, next => {
+			page = next;
+			if (!next.loading && project && !projects.some(item => item.id === project)) project = '';
+		}, depth);
 		reader = view;
 		return view.stop;
 	});

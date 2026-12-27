@@ -31,7 +31,11 @@ export function markInboxRead(key: string) {
 	const issue = issues.get()[key];
 	if (issue) look(issue);
 	const latest = inbox.get().find((e) => e.key === key);
-	const at = latest && Date.parse(latest.at);
+	// A direct link can be opened before the Inbox list arrives. Sync only activity
+	// that is already visible, not the timestamp of an unrelated issue update.
+	const user = me.get()?.user;
+	const visible = issue && user ? eventsOf(issue, user).at(-1) : undefined;
+	const at = Math.max(latest ? Date.parse(latest.at) || 0 : 0, visible ? Date.parse(visible.at) || 0 : 0);
 	if (at) readThrough(key, at);
 	const pipeline = at && (!issue || at > Date.parse(issue.updated)) ? at : undefined;
 	const old = readPipelines.get();

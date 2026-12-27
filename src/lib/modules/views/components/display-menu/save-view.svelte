@@ -22,6 +22,8 @@
 	const stale = $derived(change && change.revision !== (shared?.revision ?? null));
 	const options = $derived(menu && change && publication(change, shared?.defaults));
 	const canShare = $derived(!stale && !$teamError && !!(options?.all || options?.layout));
+	// Removing the sole sidebar placement also removes an otherwise empty server row.
+	const removed = $derived(stale && !shared && !$teamError);
 	const patch = $derived(confirming && options?.[confirming]);
 	const allowed = $derived(access && $me?.user.id && access.owner?.accountId === $me.user.id && sharingScope(access) === 'Shared');
 
@@ -32,7 +34,7 @@
 		error = '';
 		confirming = undefined;
 		if (id && (id !== view || !change)) return close();
-		if (!id || !account?.oauth || !canShare) return;
+		if (!id || !account?.oauth || !(canShare || removed)) return;
 		const signal = getAbortSignal();
 		loadSharing(account, id).then(
 			(f) => { if (!signal.aborted) access = f; },
@@ -56,7 +58,9 @@
 			await saveForEveryone(view, change, access, confirming);
 			close();
 		} catch (e) {
-			error = (e as Error).message;
+			// A conflict has already refreshed the catalog. Keep the new access
+			// check independent of the previous revision's write error.
+			if (!stale) error = (e as Error).message;
 			confirming = undefined;
 		} finally {
 			saving = false;
@@ -123,6 +127,15 @@
 							{#if shared.defaults}{@render preview(shared.defaults)}{/if}
 							<button class="min-h-control rounded-md border px-2 text-left hover:bg-hover" disabled={saving}
 								onclick={() => reviewLatest(view, change)}>Reapply my edits to these defaults</button>
+						{:else if error}
+							<p class="text-danger">{error}</p>
+						{:else if !access}
+							<p class="text-text-muted">Checking Jira access…</p>
+						{:else if allowed}
+							<button class="min-h-control rounded-md border px-2 text-left hover:bg-hover" disabled={saving}
+								onclick={() => reviewLatest(view, change)}>Reapply my edits without shared defaults</button>
+						{:else}
+							<p class="text-text-muted">Shared defaults are unavailable. You can save your changes for yourself.</p>
 						{/if}
 					{:else if error}
 						<p role="alert" class="text-danger">{error}</p>

@@ -9,13 +9,14 @@ const heading = (page: Page) => page.getByRole('heading', { name: 'Exports' });
 const open = (page: Page) => page.getByRole('region', { name: 'Views', exact: true }).getByRole('button', { name: 'Exports Shared' }).click();
 const initial = () => ({ mode: 'list', group: 'priority' } as Record<string, unknown>);
 
-async function start(page: Page, own = true, defaults = initial()) {
+async function start(page: Page, own = true, defaults = initial(), inMyViews = false) {
 	const jira = await fakeJira(page);
 	const saved = {
 		id: '81', name: 'Exports', jql: 'project = DEMO', owner: { accountId: own ? 'me' : 'other' },
 		sharePermissions: [{ type: 'group', group: { groupId: 'demo' } }], editPermissions: []
 	};
-	const row = { id: 'f-81', name: saved.name, jql: saved.jql, symbol: 'Flag', revision: 'one', owner: own, defaults };
+	if (inMyViews) jira.filters.push(saved);
+	const row = { id: 'f-81', name: saved.name, jql: saved.jql, symbol: 'Flag', revision: 'one' as string | null, owner: own, defaults };
 	const writes: unknown[] = [];
 	await page.route('**/api/3/filter/81', (route) => route.fulfill({ json: saved }));
 	await page.route('**/api/oauth', (route) => route.fulfill({ json: route.request().method() === 'GET' ? { site } : { url: '/login?oauth=finish' } }));
@@ -25,7 +26,10 @@ async function start(page: Page, own = true, defaults = initial()) {
 	await page.route('**/api/team-views', (route) => {
 		const request = route.request();
 		expect(request.headers()['x-jiro-session']).toBe(jira.sessionId);
-		if (request.method() === 'GET') return route.fulfill({ json: [row] });
+		if (request.method() === 'GET') {
+			const defaults = Object.keys(row.defaults).length ? row.defaults : undefined;
+			return route.fulfill({ json: row.revision ? [{ ...row, defaults }] : [] });
+		}
 		const data = request.postDataJSON();
 		writes.push(data);
 		if (data.revision !== row.revision) return route.fulfill({ status: 409, json: {} });
@@ -236,6 +240,22 @@ test('An owner can review a conflict and reapply edits to the new revision, pres
 	await button(page, 'Save shared defaults').click();
 	await expect(button(page, 'Save for me')).toHaveCount(0);
 	expect(writes[1]).toEqual({ id: '81', revision: 'newer', defaults: { mode: 'list', group: 'team', facets: ['s:2'] } });
+});
+
+test('A removed sidebar placement allows an owner to explicitly reapply a draft to empty defaults', async ({ page }) => {
+	const { row, writes } = await start(page, true, {}, true);
+	await changeGroup(page);
+	await button(page, 'More save options').click();
+	await button(page, 'Save for everyone with access').click();
+	row.revision = null;
+	await button(page, 'Save shared defaults').click();
+	await expect(page.getByRole('alert')).toContainText('view changed');
+	await button(page, 'Reapply my edits without shared defaults').click();
+	expect(writes).toHaveLength(1);
+	await button(page, 'Save for everyone with access').click();
+	await button(page, 'Save shared defaults').click();
+	await expect(button(page, 'Save for me')).toHaveCount(0);
+	expect(writes[1]).toEqual({ id: '81', revision: null, defaults: { group: 'reporter' } });
 });
 
 test('OAuth keeps the complete personal quick filter on a built-in view in Jira, outside shared defaults', async ({ page }) => {

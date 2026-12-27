@@ -2,8 +2,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import {
 	chosenFacets, chosenPeople, displayDrafts, personalLayouts, publication,
-	reviewLatest, setDisplay, statusFacet
+	choose, loadDisplay, restoreStatusChoices, reviewLatest, setDisplay, statusFacet
 } from '#lib/modules/views/model/display.model.ts';
+import { settingsStatus } from '#lib/modules/views/model/personal-setting.ts';
 import { teamCatalog } from '#lib/modules/views/model/team-views.ts';
 
 const original = me.get();
@@ -58,6 +59,35 @@ test('reviewing the latest defaults preserves edits and cannot revive an old dra
 	me.set({ ...login, sessionId: 'replacement' });
 	reviewLatest(id, original);
 	expect(displayDrafts.get()).toEqual({});
+});
+
+test('the first people edit keeps restored statuses unless another device already set filters', async () => {
+	const originalFetch = fetch;
+	let value = '{}';
+	globalThis.fetch = (async (_url, init) => {
+		if (init?.method !== 'PUT') return new Response(value);
+		value = String(init.body);
+		return new Response(null, { status: 204 });
+	}) as typeof fetch;
+	try {
+		for (const alreadySaved of [false, true]) {
+			me.set({ ...login, sessionId: 'old-' + alreadySaved });
+			value = alreadySaved ? '{"facets":["c:Done"]}' : '{"mode":"board"}';
+			restoreStatusChoices({ mine: ['s:42'] });
+			expect(chosenFacets.get().mine).toEqual(['s:42']);
+			choose('mine', ['ann']);
+			expect(chosenFacets.get().mine).toEqual(['s:42']);
+			for (let n = 0; n < 50 && settingsStatus.get().busy; n++) await Bun.sleep(1);
+			expect(settingsStatus.get().busy).toBe(false);
+			me.set({ ...login, sessionId: 'next' });
+			await loadDisplay('mine');
+			expect(chosenFacets.get().mine).toEqual([alreadySaved ? 'c:Done' : 's:42']);
+			expect(chosenPeople.get().mine).toEqual(['ann']);
+		}
+	} finally {
+		restoreStatusChoices({});
+		globalThis.fetch = originalFetch;
+	}
 });
 
 test('personal quick filters are scoped to OAuth and the exact view, never to search', () => {

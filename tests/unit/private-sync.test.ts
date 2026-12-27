@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { cloudPreference, currentCloud, preferenceLimit } from '#lib/modules/views/model/cloud-preference.ts';
-import { fresh } from '#lib/modules/views/model/inbox.model.ts';
+import { fresh, lookInboxIssue } from '#lib/modules/views/model/inbox.model.ts';
+import { issues, seen } from '#lib/modules/issue/model/issue.model.ts';
+import type { Issue } from '#lib/shared/jira/api.ts';
 import {
 	inboxSince, loadPersonalSettings, readHistory, readThrough, setManualUnread, settingsStatus,
 	setSidebarSort, sidebarSettings
@@ -101,6 +103,27 @@ test('a later installation inherits the original boundary, explicit unread and o
 	expect(fresh({}, { ...event, key: 'DEMO-2', at: new Date(now - 5000).toISOString() })).toBe(true);
 	expect(legacy).not.toContain('jiro.settings.v1.read');
 	expect(values.get('read')!.value).not.toContain(event.text);
+});
+
+test('opening a deep link records visible activity even while the Inbox list is still loading', async () => {
+	const now = Date.now();
+	const saved = { issues: issues.get(), seen: seen.get() };
+	const issue = {
+		key: 'DEMO-901', updated: new Date(now).toISOString(),
+		comments: [{ id: '90', created: new Date(now - 5000).toISOString(), author: { id: 'guest' }, body: 'visible' }]
+	} as Issue;
+	try {
+		inboxSince.set(now - 120000);
+		await loadPersonalSettings();
+		await settled();
+		issues.set({ [issue.key]: issue });
+		lookInboxIssue(issue);
+		await settled();
+		expect(decodeHistory(values.get('read')!.value).through).toEqual({ 'DEMO-901': now - 5000 });
+	} finally {
+		issues.set(saved.issues);
+		seen.set(saved.seen);
+	}
 });
 
 test('invalid reads and failed writes never substitute a stale provider copy or cross a session change', async () => {

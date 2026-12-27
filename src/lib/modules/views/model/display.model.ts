@@ -10,7 +10,7 @@ import { me } from '#lib/modules/session/model/session.model.ts';
 import { currentCloud } from './cloud-preference.ts';
 import { listOf, mergeSelection, options } from './personal-setting.ts';
 import { viewScopes } from './view-sharing.ts';
-import { canShareDefaults, sharedFilters, teamCatalog, publishDefaults } from './team-views.ts';
+import { canShareDefaults, sharedFilters, teamCatalog, teamError, publishDefaults } from './team-views.ts';
 import type { Access } from './view-sharing.ts';
 
 export { PROPS, type Display, type Mode } from '#lib/shared/jira/view-defaults.ts';
@@ -167,8 +167,8 @@ export function publication(change: Change, defaults: ViewDefaults = {}, minimiz
 
 /** Reapplying edits to a newer revision requires an explicit review. Never publish here. */
 export function reviewLatest(view: string, change: Change) {
-	const revision = teamCatalog.get()[view]?.revision;
-	if (revision && revision !== change.revision && displayDrafts.get()[view] === change)
+	const revision = teamCatalog.get()[view]?.revision ?? null;
+	if (!teamError.get() && revision !== change.revision && displayDrafts.get()[view] === change)
 		save(displayDrafts, view, { ...change, revision });
 }
 
@@ -211,7 +211,14 @@ function setChoice(view: string, key: 'people' | 'facets', values: string[]) {
 		return;
 	}
 	const patch = { [key]: values };
-	if (!temporary(view, patch)) displaySetting(view).edit((current) => merge(current, patch));
+	if (temporary(view, patch)) return;
+	// Capture the safe cold-start filter before an optimistic people edit clears the
+	// local copy. Explicit choices from a newer device, even empty ones, take priority.
+	const restored = key === 'people' && account.oauth && quickFilters.test(view)
+		? durableStatuses({ [view]: localFacets.get()[view] ?? [] }, localPeople.get())[view] : undefined;
+	displaySetting(view).edit((current) => restored && !current.facets && !current.people
+		? { ...current, facets: restored, people: values }
+		: merge(current, patch));
 }
 export const choose = (view: string, ids: string[]) => setChoice(view, 'people', ids);
 export const setFacets = (view: string, facets: string[]) => setChoice(view, 'facets', facets);
