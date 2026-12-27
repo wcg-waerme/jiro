@@ -340,3 +340,16 @@ test('only unequivocal fractions become percentages and malformed progress is re
 		await expect(read(input)).rejects.toThrow('Planning data unavailable.');
 	}
 });
+
+test('opening a project directly lists its native goals only from that project and site', async () => {
+	const input = { kind: 'goal', relatedProject: project.id, cursor: 'next' };
+	const response = (id: string, node: unknown) => Response.json({ data: { projects_byId: { id, goals: directory(node) } } });
+	replies.push(response(project.id, goal), response(goal.id, goal), response(project.id, { ...goal, id: foreign }));
+	expect((await read(input)).items[0].id).toBe(goal.id);
+	expect(await query()).toContain('goals(first: 25 after: "next")');
+	await expect(read(input)).rejects.toThrow();
+	await expect(read(input)).rejects.toThrow();
+	for (const change of [{ kind: 'project' }, { relatedProject: foreign }, { relatedGoal: goal.id }, { scope: 'starred' }])
+		await expect(read({ ...input, ...change })).rejects.toThrow(TypeError);
+	expect(calls).toHaveLength(3);
+});

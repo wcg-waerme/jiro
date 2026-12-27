@@ -1,9 +1,14 @@
 // Who is signed in, and whether Jira answers. The leaf of the models: the others read it, it reads none of them.
+import { noFeatures, type Features } from '#lib/shared/jira/oauth.ts';
 import { atom } from 'nanostores';
 import { JiraError, type Me } from '#lib/shared/jira/api.ts';
 
 /** Who is signed in; null after signing out or when Jira refuses the session (the page then goes to /login). */
 export const me = atom<Me | null>(null);
+export const features = atom<Features>(noFeatures);
+me.listen((next, old) => {
+	if (!next || next.sessionId !== old?.sessionId || next.site !== old?.site) features.set(noFeatures);
+});
 /** Every site signed in to in this browser, the one shown among them. */
 export const accounts = atom<Me[]>([]);
 /** The last sync's failure; cleared by the next one that works. */

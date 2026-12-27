@@ -4,7 +4,8 @@ import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
 import type { Me } from '#lib/shared/jira/api.ts';
 import { requestFiles } from '#lib/modules/issue/model/service-request.ts';
 import { queue } from '#lib/modules/issue/model/queue.model.ts';
-import { me } from '#lib/modules/session/model/session.model.ts';
+import { noFeatures, type Features } from '#lib/shared/jira/oauth.ts';
+import { features, me } from '#lib/modules/session/model/session.model.ts';
 import { settingsStatus } from '#lib/modules/views/model/personal-setting.ts';
 import { drafts } from '#lib/modules/views/model/search.model.ts';
 
@@ -26,7 +27,30 @@ const lock = (m: Me) => 'jiro:upgrade:' + owner(m);
 // An upload, a live filter draft or a preference write in another open tab must not be
 // discarded when that tab retires. Saved comment drafts already live under this account.
 export function watchUpgrade(account: Me) {
-	if (account.oauth || account.kind !== 'cloud' || !navigator.locks) return;
+	if (account.kind !== 'cloud') return;
+	if (account.oauth && account.sessionId) {
+		let checked = 0;
+		let revision = 0;
+		const check = async () => {
+			if (!matches(account, me.get()) || document.hidden || !navigator.onLine || Date.now() - checked < 60_000) return;
+			const current = ++revision;
+			checked = Date.now();
+			try {
+				const res = await fetch('/api/oauth', {
+					cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+					headers: { 'X-Jiro-Session': account.sessionId! }
+				});
+				if (!res.ok) throw new Error();
+				const options: { site: string; features?: Features } = await res.json();
+				if (revision === current && matches(account, me.get()) && options.site === account.site)
+					features.set(options.features ?? noFeatures);
+			} catch { if (revision === current) checked = 0; }
+		};
+		window.addEventListener('online', check);
+		document.addEventListener('visibilitychange', check);
+		void check();
+	}
+	if (!navigator.locks) return;
 	let release: (() => void) | undefined;
 	unsaved.subscribe((busy) => {
 		if (!busy) {
@@ -42,18 +66,11 @@ export function watchUpgrade(account: Me) {
 const changed = 'The connection changed. Reopen Jiro in the same browser and try again.';
 const blocked = 'Finish pending changes, file uploads and view edits in all tabs before switching.';
 
-export async function connectPlanning(planning: 'goals' | 'projects') {
+// The normal sign-in and callback also handle a change in workspace permissions.
+export async function renewSignIn() {
 	const active = me.get();
-	if (!active?.oauth || !active.sessionId) throw new Error(changed);
-	if (unsaved.get() || queue.get().length) throw new Error(blocked);
-	const res = await fetch('/api/oauth', {
-		...request(active), body: JSON.stringify({ planning })
-	});
-	if (!res.ok) throw new Error(changed);
-	const { url } = await res.json();
-	if (!matches(active, me.get())) throw new Error(changed);
-	if (unsaved.get() || queue.get().length) throw new Error(blocked);
-	location.assign(url);
+	if (!active?.oauth || !active.sessionId || !features.get().renew) throw new Error(changed);
+	return startUpgrade({ site: active.site }, active);
 }
 
 // Check twice, including after the provider redirect. Share the queue lock with submissions
@@ -66,7 +83,7 @@ async function guarded(options: SignInOptions, active: Me | undefined, run: (acc
 			stored = { site, kind: 'cloud', user: { id: profile.account, name: '' }, sessionId: profile.sessionId };
 	}
 	const account = stored;
-	if (!account || account.oauth || account.kind !== 'cloud' || (active && !matches(account, active))) throw new Error(changed);
+	if (!account || !!account.oauth !== !!active?.oauth || account.kind !== 'cloud' || (active && !matches(account, active))) throw new Error(changed);
 	const check = async () => {
 		const pending = await db.readQueue(account);
 		if (!pending || (active && !matches(account, me.get()))) throw new Error(changed);
@@ -107,7 +124,7 @@ export async function startUpgrade(options: SignInOptions, active?: Me) {
 		const res = await fetch('/api/oauth', request(account));
 		if (!res.ok) throw new Error(changed);
 		const { url } = await res.json();
-		if (unsaved.get() || (active && !matches(account, me.get()))) throw new Error(blocked);
+		if (unsaved.get() || (active?.oauth && queue.get().length) || (active && !matches(account, me.get()))) throw new Error(blocked);
 		location.assign(url);
 	});
 }

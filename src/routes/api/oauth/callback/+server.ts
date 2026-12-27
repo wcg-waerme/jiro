@@ -8,6 +8,6 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const result = c && await callback(c, url.searchParams, challenge).catch(() => null);
 	if (result) cookies.set('__Host-jiro-pending', result.pending, { path: '/', secure: true, httpOnly: true, sameSite: 'strict', maxAge: 600 });
 	return new Response(null, { status: 303, headers: {
-		Location: '/login?oauth=' + (!result ? 'error' : result.planning ? 'planning' : result.upgrading ? 'upgrade' : 'finish'), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'
+		Location: '/login?oauth=' + (!result ? 'error' : result.upgrading ? 'upgrade' : 'finish'), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'
 	} });
 };

@@ -14,7 +14,17 @@ export const PERMISSIONS = {
 	'Jira Service Management API': ['read:servicedesk-request', 'write:servicedesk-request']
 };
 export const SCOPES = ['offline_access', ...Object.values(PERMISSIONS).flat()].join(' ');
-// Requested only from an already signed-in account that chooses to connect these products.
 export const PLANNING_SCOPES = ['read:goal:goals', 'read:project:projects'];
+export const PLANNING_WRITE_SCOPES = ['write:goal:goals', 'write:project:projects'];
+export const ASSETS_SCOPES = ['read:cmdb-object:jira'];
+export const CONFLUENCE_SCOPES = ['read:page:confluence'];
+export type Features = { planning: boolean; write: boolean; assets: boolean; confluence: boolean; renew: boolean };
+export const noFeatures: Features = { planning: false, write: false, assets: false, confluence: false, renew: false };
+
+// An installation requests all enabled products in the same Atlassian sign-in.
+export function loginScopes({ planning, write, assets, confluence }: Omit<Features, 'renew'>) {
+	return [SCOPES, ...(planning ? PLANNING_SCOPES : []), ...(planning && write ? PLANNING_WRITE_SCOPES : []),
+		...(assets ? ASSETS_SCOPES : []), ...(confluence ? CONFLUENCE_SCOPES : [])].join(' ');
+}
 export const CALLBACK = '/api/oauth/callback';
 export const CLOUD_SITE = /^https:\/\/[a-z0-9-]+\.atlassian\.net$/;

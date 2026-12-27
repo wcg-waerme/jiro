@@ -40,7 +40,6 @@ export async function load() {
 			ready.set(true);
 			return;
 		}
-		watchUpgrade(shown);
 		const key = loginKey(shown.site);
 		const marker = localStorage.getItem(key);
 		const retire = () => {
@@ -62,6 +61,7 @@ export async function load() {
 		db.set('schema', SCHEMA);
 	}
 	me.set(shown ?? null);
+	if (shown) watchUpgrade(shown);
 	restoreStatusChoices(kv.statusChoices);
 	adoptViews(shown?.oauth ? undefined : kv.views);
 	filters.set(kv.filters ?? []);

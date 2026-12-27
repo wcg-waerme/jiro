@@ -7,6 +7,8 @@
 
 <script lang="ts">
 	import Plus from '@lucide/svelte/icons/plus';
+	import Boxes from '@lucide/svelte/icons/boxes';
+	import { openAssets } from '#lib/modules/views/model/assets.model.ts';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -51,7 +53,7 @@
 	import { boards, BUILTIN, PLANNING, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, teamError, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
 	import { sharedIcon, viewIcons, ViewSharing } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
-	import { fail, me } from '#lib/modules/session/model/index.ts';
+	import { fail, features, me } from '#lib/modules/session/model/index.ts';
 	import { ProjectIcon } from '#lib/shared/components/project-icon/index.ts';
 	import { MediaQuery } from 'svelte/reactivity';
 
@@ -331,7 +333,16 @@
 	{#if !hasTabs}{@render entry({ id: 'search', name: 'Search', jql: '' })}{/if}
 	{#if $me?.kind === 'cloud'}
 		{@render heading('Workspace')}
-		{#if !$closed.Workspace}{#each PLANNING as v (v.id)}{@render entry(v)}{/each}{/if}
+		{#if !$closed.Workspace}
+			{#each PLANNING as v (v.id)}{@render entry(v)}{/each}
+			{#if $features.assets}
+				<div class="{row} text-text-muted max-md:text-text hover:text-text">
+					<button class={label} aria-haspopup="dialog" onclick={() => openAssets()}>
+						<Boxes class="size-icon shrink-0 text-text-muted" />Assets
+					</button>
+				</div>
+			{/if}
+		{/if}
 	{/if}
 
 	<section aria-label="Favorites">

@@ -1,3 +1,4 @@
+import { planningRead } from './planning-actions.ts';
 import { atom } from 'nanostores';
 import { issues, readGuard } from '#lib/modules/issue/model/issue-reads.ts';
 import { jiraPages } from '#lib/modules/issue/model/planning-jira.ts';
@@ -69,7 +70,6 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 	let selected: PlanningItem | undefined;
 	let parent: PlanningItem | undefined;
 	let native = false;
-	let connect = false;
 
 	function emit() {
 		if (!current()) return;
@@ -79,7 +79,7 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 		const items = planningEntries(kind, work, detail ? selected ? [selected] : [] : graph);
 		const other = kind === 'goal' ? 'project' : 'goal';
 		publish({
-			kind, detail, native, connect, rows: work, items: scope ? items.filter(i => records.has(i.id)) : items,
+			kind, detail, native, rows: work, items: scope ? items.filter(i => records.has(i.id)) : items,
 			selected: target && items.find(i => i.id === target.id), parent,
 			related: detail ? planningEntries(other, work, graph, true) : [],
 			children: [...children.values()], jira: { ...feeds.jira }, graph: { ...feeds.graph },
@@ -91,15 +91,7 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 		});
 	}
 
-	async function read<T = GraphPage>(input: object): Promise<T> {
-		const res = await fetch('/api/planning', {
-			method: 'POST', cache: 'no-store', signal: controller.signal,
-			headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': owner!.sessionId! },
-			body: JSON.stringify(input)
-		});
-		if (!res.ok) throw res.status;
-		return res.json();
-	}
+	const read = <T = GraphPage>(input: object) => planningRead<T>(owner!.sessionId!, input, controller.signal);
 
 	// Navigation context is only a hint. Prove the incoming edge again using
 	// the selected item's fresh key, then compare the full resource IDs.
@@ -108,8 +100,7 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 		try {
 			const edge = await read({ kind, relatedGoal: fromGoal, memberKey: item.key });
 			if (!current() || edge.source?.id !== fromGoal || !edge.items.some(i => i.id === item.id)) return;
-			if (kind === 'goal') parent = edge.source;
-			else records.set(fromGoal, edge.source);
+			parent = edge.source;
 			emit();
 		} catch (error) {
 			rejectedSession(error);
@@ -139,15 +130,12 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 			selected = data.items.find(item => item.id === target.id);
 			if (!selected) throw new Error('Unavailable');
 			native = true;
-			void verifySource(selected);
+			if (kind === 'goal') void verifySource(selected);
 			void load('updates');
-			if (kind === 'project') {
-				if (depth.risks) void load('risks');
-				return;
-			}
-			void load('children');
+			if (kind === 'project' && depth.risks) void load('risks');
+			if (kind === 'goal') void load('children');
 		}
-		const data = await read(target ?
+		const data = await read(target && kind === 'project' ? { kind: 'goal', relatedProject: target.id, cursor } : target ?
 			{ kind: source === 'children' ? 'goal' : 'project', relatedGoal: target.id, cursor } :
 			{ kind, cursor, scope });
 		if (!current()) return;
@@ -182,7 +170,6 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 			else records.clear();
 			if (source !== 'jira' && (error === 404 || error === 428)) {
 				f.missing = true;
-				connect = error === 428;
 			} else f.unavailable = true;
 			f.more = false;
 		} finally {

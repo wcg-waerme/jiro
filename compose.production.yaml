@@ -10,6 +10,9 @@ services:
       JIRO_SECRET: ${JIRO_SECRET:?set stable cookie secret}
       JIRO_REPORT_ALERT_URL: ${JIRO_REPORT_ALERT_URL:-}
       JIRO_PLANNING: ${JIRO_PLANNING:-0}
+      JIRO_PLANNING_WRITE: ${JIRO_PLANNING_WRITE:-0}
+      JIRO_ASSETS: ${JIRO_ASSETS:-0}
+      JIRO_CONFLUENCE: ${JIRO_CONFLUENCE:-0}
       BODY_SIZE_LIMIT: 25M
     networks:
       gateway:

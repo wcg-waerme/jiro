@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { begin, config, credentials, planningEnabled } from '#lib/server/oauth.ts';
+import { begin, config, credentials } from '#lib/server/oauth.ts';
 import { current, tokenAccount } from '#lib/server/session.ts';
 import { requiresOAuth } from '#lib/server/upgrades.ts';
 import type { RequestHandler } from './$types';
@@ -9,6 +9,10 @@ const headers = { 'Cache-Control': 'no-store' };
 export const GET: RequestHandler = async ({ cookies, request }) => {
 	const c = config();
 	const session = c && await current(cookies, c.site);
+	if (c && session?.oauth && session.sessionId && request.headers.get('x-jiro-session') === session.sessionId) {
+		const grant = await credentials(session);
+		return grant ? json({ site: c.site, features: grant.features }, { headers }) : json({}, { headers, status: 401 });
+	}
 	if (!c || !session || session.oauth || session.kind !== 'cloud') return json({ site: c?.site ?? null }, { headers });
 	const account = await tokenAccount(session);
 	if (!account) {
@@ -27,7 +31,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const session = await current(cookies, c.site);
 	const expected = await request.json().catch(() => null);
 	let reconnect = false;
-	let planning: 'goals' | 'projects' | undefined;
+	let renew: { account: string; cloud: string } | undefined;
 	let account: string | undefined;
 	// A normal sign-in must never replace a token connection, even from the Add site page.
 	if (session && !session.oauth) {
@@ -43,14 +47,13 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 		reconnect = !previous;
 		account = expected.account;
 	} else if (expected) {
-		if (!planningEnabled() || !session?.oauth || !session.sessionId || request.headers.get('x-jiro-session') !== session.sessionId ||
-			(expected.planning !== 'goals' && expected.planning !== 'projects')) return new Response(null, { status: 409 });
+		if (!session?.oauth || !session.sessionId || request.headers.get('x-jiro-session') !== session.sessionId ||
+			expected.site !== c.site || !expected.account) return new Response(null, { status: 409 });
 		const grant = await credentials(session);
-		if (!grant) return new Response(null, { status: 401 });
-		planning = expected.planning;
-		account = grant.account;
+		if (!grant || grant.account !== expected.account) return new Response(null, { status: 401 });
+		renew = { account: grant.account, cloud: grant.cloud };
 	}
-	const { challenge, url } = await begin(c, session, account, reconnect, planning);
+	const { challenge, url } = await begin(c, session, account, reconnect, renew);
 	cookies.set('__Host-jiro-flow', challenge, { path: '/', httpOnly: true, secure: true, sameSite: 'lax', maxAge: 600 });
 	return json({ url }, { headers });
 };

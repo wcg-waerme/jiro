@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { updated } from '$app/state';
-	import { activateUpdate } from '#lib/modules/app/model/index.ts';
+	import { activateUpdate, renewSignIn } from '#lib/modules/app/model/index.ts';
 	import { draftsFor, queue, requestFiles } from '#lib/modules/issue/model/index.ts';
-	import { me } from '#lib/modules/session/model/index.ts';
+	import { features, me } from '#lib/modules/session/model/index.ts';
 	import { drafts } from '#lib/modules/views/model/index.ts';
 	import { updateLocks } from '#lib/shared/helpers/update-lock.ts';
 
@@ -15,6 +15,18 @@
 	let reminder: number;
 	const edited = new WeakSet<Element>();
 	let edits = 0;
+	const renew = $derived(!updated.current && $me?.oauth && $features.renew);
+
+	async function signIn() {
+		if (loading || blocked()) return;
+		loading = true;
+		message = '';
+		try { await renewSignIn(); }
+		catch (error) {
+			message = error instanceof Error ? error.message : 'Could not start sign-in.';
+			loading = false;
+		}
+	}
 
 	function input(event: Event) {
 		if (event.target instanceof Element) edited.add(event.target);
@@ -93,18 +105,20 @@
 
 <svelte:window ononline={check} onoffline={check} onpageshow={check} />
 
-{#if updated.current && online && !later}
+{#if (updated.current || renew) && online && !later}
 	<div
 		class="fixed right-[calc(var(--safe-area-right)+0.75rem)] z-40 flex max-w-[calc(100vw-1.5rem-var(--safe-area-left)-var(--safe-area-right))] flex-wrap items-center gap-1 rounded-xl border bg-card p-1.5 pl-3 text-control text-text shadow-xl max-md:top-[calc(var(--safe-area-top)+0.75rem)] md:bottom-[calc(var(--page-bottom)+1rem)]"
 	>
 		<div role="status" class="mr-auto pr-2">
-			<span class="font-medium">Update available</span>
+			<span class="font-medium">{renew ? 'Workspace permissions changed' : 'Update available'}</span>
 			{#if unsent.length}
 				<p class="text-small text-text-muted">Unsent files on {unsent[0]}</p>
 			{:else if $updateLocks || $queue.length}
 				<p class="text-small text-text-muted">Waiting for pending changes</p>
 			{:else if message}
-				<p class="text-small text-text-muted">{message}</p>
+				<p class="max-w-72 text-small text-text-muted">{message}</p>
+			{:else if renew}
+				<p class="text-small text-text-muted">Sign in again for the new features.</p>
 			{/if}
 		</div>
 		<button type="button" class="h-control rounded-lg px-2 text-text-muted hover:bg-hover pointer-coarse:min-h-11" disabled={loading} onclick={postpone}>Later</button>
@@ -112,7 +126,7 @@
 			type="button"
 			class="h-control rounded-lg bg-accent px-3 text-on-accent disabled:opacity-50 pointer-coarse:min-h-11"
 			disabled={loading || unsent.length > 0 || $updateLocks > 0 || $queue.length > 0}
-			onclick={reload}
-		>{loading ? 'Updating…' : 'Reload'}</button>
+			onclick={renew ? signIn : reload}
+		>{renew ? (loading ? 'Signing in…' : 'Sign in with Atlassian') : (loading ? 'Updating…' : 'Reload')}</button>
 	</div>
 {/if}

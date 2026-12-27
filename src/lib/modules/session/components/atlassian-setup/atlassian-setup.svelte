@@ -4,7 +4,7 @@
 	import Copy from '@lucide/svelte/icons/copy';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
-	import { CALLBACK, CLOUD_SITE, PERMISSIONS, PLANNING_SCOPES } from '#lib/shared/jira/oauth.ts';
+	import { ASSETS_SCOPES, CALLBACK, CLOUD_SITE, CONFLUENCE_SCOPES, PERMISSIONS, PLANNING_SCOPES, PLANNING_WRITE_SCOPES } from '#lib/shared/jira/oauth.ts';
 	import { signInOptions } from '#lib/modules/app/model/index.ts';
 
 	let { site, onready }: { site?: string | null; onready: () => void } = $props();
@@ -127,9 +127,12 @@
 					{@render value(label, scopes.join('\n'))}
 				{/each}
 				<details>
-					<summary class="cursor-pointer">Optional Goals and Projects directories</summary>
-					<p>Add read access to both APIs and enable <code>JIRO_PLANNING=1</code> on this server. Each user can then select <strong>Connect Atlassian</strong> in Goals or Projects.</p>
-					{@render value('Planning read scopes', PLANNING_SCOPES.join('\n'))}
+					<summary class="cursor-pointer">Goals, Projects, Assets and Confluence</summary>
+					<p>Add the scopes for the features you want before enabling their settings on this server. One sign-in covers all enabled features. Existing users may need to sign in again.</p>
+					{@render value('Goals and Projects · JIRO_PLANNING=1', PLANNING_SCOPES.join('\n'))}
+					{@render value('Editing · also set JIRO_PLANNING_WRITE=1', PLANNING_WRITE_SCOPES.join('\n'))}
+					{@render value('Assets · JIRO_ASSETS=1', ASSETS_SCOPES.join('\n'))}
+					{@render value('Page previews · JIRO_CONFLUENCE=1', CONFLUENCE_SCOPES.join('\n'))}
 				</details>
 				<p>Jiro adds <code>offline_access</code> to the consent request for rotating refresh tokens. Jira permissions still apply.</p>
 			{:else if step === 3}

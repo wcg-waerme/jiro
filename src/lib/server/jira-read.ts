@@ -54,7 +54,11 @@ export async function boundedBody(res: Response, image = false) {
 	const type = res.headers.get('content-type');
 	if (!res.body || !type || !(image ? raster : json).test(type) || res.headers.has('content-range') ||
 		Number(res.headers.get('content-length')) > maxBody) return;
-	const reader = res.clone().body!.getReader();
+	return readBytes(res.clone().body!, maxBody);
+}
+
+export async function readBytes(stream: ReadableStream<Uint8Array>, limit: number) {
+	const reader = stream.getReader();
 	const chunks = [];
 	let size = 0;
 	try {
@@ -62,7 +66,7 @@ export async function boundedBody(res: Response, image = false) {
 			const { value, done } = await reader.read();
 			if (done) break;
 			size += value.length;
-			if (size > maxBody || chunks.length >= 1024) return;
+			if (size > limit || chunks.length >= 1024) return;
 			chunks.push(value);
 		}
 		const bytes = new Uint8Array(size);

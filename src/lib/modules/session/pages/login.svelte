@@ -29,7 +29,6 @@
 
 	onMount(() => {
 		const result = new URL(location.href).searchParams.get('oauth');
-		if (result === 'planning') return void finishPlanning();
 		if (result === 'finish') return void atlassian(true);
 		if (result === 'upgrade') {
 			busy = true;
@@ -66,22 +65,6 @@
 		resetForm('cloud');
 		await tick();
 		(showToken ? firstField : primary)?.focus();
-	}
-
-	async function finishPlanning() {
-		busy = true;
-		try {
-			const response = await fetch('/api/oauth/finish', {
-				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planning: true })
-			});
-			if (!response.ok) throw new Error();
-			const { destination } = await response.json();
-			location.replace(destination === 'projects' ? '/projects' : '/goals');
-		} catch {
-			busy = false;
-			error = 'Could not connect Goals and Projects. Return to Jiro to keep using your existing Jira access.';
-			void loadOptions();
-		}
 	}
 
 	async function atlassian(finish = false) {
