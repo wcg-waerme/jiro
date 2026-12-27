@@ -7,7 +7,8 @@ import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { eventsOf, type Event } from '#lib/modules/issue/model/events.ts';
 import { pipelineEvents } from '#lib/modules/issue/model/mr.model.ts';
 import { inboxFolder, inboxType, type InboxItem } from './inbox.ts';
-import { inboxDisplay, manualUnread, setManualUnread } from './personal-settings.model.ts';
+import { inboxDisplay, inboxSince, manualUnread, readHistory, readThrough, setManualUnread } from './personal-settings.model.ts';
+export { inboxSince } from './personal-settings.model.ts';
 import { INBOX_WINDOW_MS, inboxTriage, triageNow } from './inbox-triage.model.ts';
 import { INBOX, lists, listed } from './navigation.model.ts';
 
@@ -19,8 +20,6 @@ export const inbox = computed([issues, lists, me, pipelineEvents, triageNow], (a
 		.filter((e) => all[e.key] && Date.parse(e.at) >= since)
 		.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 });
-/** When Inbox first ran on this site (ms): what came before is read, so it doesn't open on a hundred old lines. */
-export const inboxSince = atom(0);
 // A pipeline can finish after Jira's updated timestamp. Keep that read boundary separate
 // from both the issue's actual update time and synced manual unread marks.
 const readPipelines = atom<Record<string, number>>({});
@@ -33,11 +32,12 @@ export function markInboxRead(key: string) {
 	if (issue) look(issue);
 	const latest = inbox.get().find((e) => e.key === key);
 	const at = latest && Date.parse(latest.at);
-	const readThrough = at && (!issue || at > Date.parse(issue.updated)) ? at : undefined;
+	if (at) readThrough(key, at);
+	const pipeline = at && (!issue || at > Date.parse(issue.updated)) ? at : undefined;
 	const old = readPipelines.get();
-	if (old[key] === readThrough) return;
+	if (old[key] === pipeline) return;
 	const next = { ...old };
-	if (readThrough) next[key] = readThrough;
+	if (pipeline) next[key] = pipeline;
 	else delete next[key];
 	readPipelines.set(next);
 }
@@ -46,10 +46,12 @@ export function lookInboxIssue(issue: Issue) {
 	markInboxRead(issue.key);
 }
 export const fresh = (s: Record<string, string>, e: Event) => {
+	const remote = readHistory.get();
 	return manualUnread.get()[e.key]?.startsWith(e.id + '~') ||
-		Date.parse(e.at) > Math.max(inboxSince.get(), readPipelines.get()[e.key] ?? 0, s[e.key] ? Date.parse(s[e.key]) : 0);
+		Date.parse(e.at) > Math.max(remote.since || inboxSince.get(), remote.through[e.key] ?? 0,
+			readPipelines.get()[e.key] ?? 0, s[e.key] ? Date.parse(s[e.key]) : 0);
 };
-export const inboxItems = computed([inbox, seen, inboxSince, manualUnread, readPipelines, inboxTriage, triageNow], (events, s, _since, _marks, _read, triage, now): InboxItem[] =>
+export const inboxItems = computed([inbox, seen, inboxSince, manualUnread, readPipelines, inboxTriage, triageNow, readHistory], (events, s, _since, _marks, _read, triage, now): InboxItem[] =>
 	events.map((event) => ({ event, unread: fresh(s, event), folder: inboxFolder(event, triage[event.key], now) })));
 /** Badge scope is independent of search and display filters. */
 export const unreadInbox = computed([inboxItems, inboxDisplay], (items, display) => items
@@ -93,7 +95,10 @@ export function notifyInbox(onclick: (key: string) => void) {
 // so a permanently incomplete first batch cannot block the rest of the list.
 let lastAttempt: string | undefined;
 me.listen((_, previous) => {
-	if (!previous || !sameSession(previous)) lastAttempt = undefined;
+	if (!previous || !sameSession(previous)) {
+		lastAttempt = undefined;
+		readPipelines.set({});
+	}
 });
 
 /** Refresh up to twenty changed issues per pass, one at a time. */

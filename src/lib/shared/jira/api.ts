@@ -247,7 +247,7 @@ export const normalizeComment = (c: any): Comment => ({
   ...(typeof c.jsdPublic === "boolean" && { jsdPublic: c.jsdPublic }),
 });
 
-const ref = (r: any): Ref => ({
+export const ref = (r: any): Ref => ({
   key: r.key,
   summary: r.fields?.summary ?? "",
   status: r.fields?.status ? status(r.fields.status) : { id: "", name: "", cat: "new" },

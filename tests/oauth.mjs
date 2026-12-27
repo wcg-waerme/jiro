@@ -394,6 +394,18 @@ async function checkOAuth() {
 	const [listed] = await (await team(guest)).json();
 	assert.equal(listed.symbol, 'Flag');
 	assert.deepEqual(listed.defaults, defaults);
+	// Rehydrate both settings from an actual snapshot. A snapshot grants no access.
+	const snapshot = new DatabaseSync(join(dir, 'views.sqlite'));
+	snapshot.prepare('VACUUM INTO ?').run(join(dir, 'shared-copy.sqlite'));
+	snapshot.exec('DELETE FROM views');
+	assert.deepEqual(await (await team(guest)).json(), []);
+	snapshot.prepare('ATTACH DATABASE ? AS saved').run(join(dir, 'shared-copy.sqlite'));
+	snapshot.exec('INSERT INTO views SELECT * FROM saved.views');
+	snapshot.close();
+	revoked = true;
+	assert.deepEqual(await (await team(guest)).json(), []);
+	revoked = false;
+	assert.deepEqual(await (await team(guest)).json(), [listed]);
 	assert.equal((await team(owner, 'DELETE', { ...view, revision: listed.revision })).status, 200);
 	const [unlisted] = await (await team(guest)).json();
 	assert.equal(unlisted.symbol, undefined);
@@ -409,12 +421,28 @@ async function checkOAuth() {
 		assert.equal(inspect.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'privacy%'").get().n, 0);
 	} finally { inspect.close(); }
 	delete process.env.JIRO_PRIVACY_MINIMIZE;
+	const prefs = (as, scope, edit) => request('personal-settings', edit ? 'PUT' : 'GET', edit, { ...as, 'x-jiro-preference': scope });
+	assert.equal((await prefs(owner, 'sidebar')).status, 404);
 	process.env.JIRO_PRIVACY_INVENTORY = '1';
-	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true, personalSync: true });
 	const tracked = await login('inventory-only');
 	assert.ok(await sessionExpiry(tracked));
+	const pins = JSON.stringify([['', ...Array.from({ length: 950 }, (_, i) => 'i-DEMO-' + (i + 1))]]);
+	const edit = { revision: null, value: pins };
+	assert.equal((await prefs({ ...tracked, origin: 'https://other.invalid' }, 'favorites', edit)).status, 403);
+	assert.equal((await prefs({ ...tracked, 'x-jiro-session': 'stale' }, 'favorites')).status, 401);
+	assert.equal((await prefs(tracked, 'drafts', edit)).status, 400);
+	assert.equal((await prefs(tracked, 'sidebar', { revision: null, value: '{"title":"hello"}' })).status, 400);
+	const saved = await prefs(tracked, 'favorites', edit);
+	assert.equal(saved.status, 200);
+	assert.equal(saved.headers.get('cache-control'), 'no-store');
+	assert.equal((await prefs(tracked, 'favorites', edit)).status, 409);
+	assert.equal((await (await prefs(guest, 'favorites')).json()).value, null);
 	await request('logout', 'POST', { site, sessionId: tracked['x-jiro-session'] }, tracked);
 	assert.equal(await sessionExpiry(tracked), undefined);
+	assert.equal((await prefs(tracked, 'favorites')).status, 401);
+	const again = await login('inventory-only');
+	assert.deepEqual(await (await prefs(again, 'favorites')).json(), { ...await saved.json(), value: pins });
 	const inventory = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
 	try {
 		const { unseal } = await import('../src/lib/server/seal.ts');
@@ -425,7 +453,7 @@ async function checkOAuth() {
 	} finally { inventory.close(); }
 	delete process.env.JIRO_PRIVACY_INVENTORY;
 	process.env.JIRO_PRIVACY_REPORTING = '1';
-	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true, personalSync: true });
 	await login('unknown');
 	await login('minimal');
 	assert.equal((await team(guest)).status, 422);

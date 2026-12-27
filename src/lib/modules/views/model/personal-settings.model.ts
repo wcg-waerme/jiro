@@ -1,22 +1,16 @@
-import { computed } from 'nanostores';
+import { atom, computed } from 'nanostores';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { currentCloud } from './cloud-preference.ts';
-import { defaultInboxDisplay, INBOX_PROPS, INBOX_TYPES, type InboxDisplay } from './inbox.ts';
-import { INBOX_WINDOW_MS } from './inbox-triage.model.ts';
-import { flag, invalidSetting, listOf, mergeSelection, oneOf, options, personalSetting } from './personal-setting.ts';
+import { currentCloud, privateSync } from './cloud-preference.ts';
+import { decodeHistory, type History } from '#lib/shared/jira/personal-preferences.ts';
+import { INBOX_WINDOW_MS, issueKey } from '#lib/shared/jira/inbox-triage.ts';
+import { defaultInboxDisplay, inboxChecks, decodeMarks, encodeMarks, type InboxDisplay, type Marks } from '#lib/shared/jira/inbox-settings.ts';
+import { mergeSelection, options, personalSetting } from './personal-setting.ts';
+import { isDestination, sidebarChecks, SECTIONS, type OrderedSection, type Section, type Sidebar, type Sort } from '#lib/shared/jira/sidebar-preferences.ts';
+import { movedOrder } from './sidebar.ts';
 export { settingsStatus, retrySettings } from './personal-setting.ts';
+export { SECTIONS, SORTS, type Section, type Sort, type OrderedSection } from '#lib/shared/jira/sidebar-preferences.ts';
 
-export const SECTIONS = ['Favorites', 'Views', 'Boards', 'Spaces'] as const;
-export type Section = typeof SECTIONS[number];
-export const SORTS = { personal: 'Personal order', name: 'Alphabetical', used: 'Recently used', changed: 'Recently changed' };
-export type Sort = keyof typeof SORTS;
-type Sidebar = Record<Section, Sort> & { recent: string[] };
-const automatic = oneOf(['name', 'used', 'changed']);
-const destination = /^(?:mine|reported|recent|inbox|releases|[frb]-\d+|p-[a-zA-Z]\w*|i-[a-zA-Z]\w*-\d+)$/;
-const sidebar = options<Sidebar>('', {
-	Favorites: oneOf(Object.keys(SORTS)), Views: automatic, Boards: automatic, Spaces: automatic,
-	recent: listOf((id) => typeof id === 'string' && destination.test(id))
-});
+const sidebar = options<Sidebar>('', sidebarChecks);
 export const sidebarSettings = sidebar.value;
 export const sortOf = (section: Section, settings: Partial<Sidebar>): Sort =>
 	settings[section] ?? (section === 'Favorites' ? 'personal' : 'name');
@@ -32,7 +26,7 @@ function recents(ids: string[], previous: string[] = []) {
 	return [...new Set([...ids, ...previous])].slice(0, RECENT_LIMIT);
 }
 export function visitDestination(id: string) {
-	if (!destination.test(id)) return;
+	if (!isDestination(id)) return;
 	const settings = sidebarSettings.get();
 	if (!SECTIONS.some((section) => settings[section] === 'used')) {
 		opened = recents([id], opened);
@@ -49,11 +43,24 @@ export function setSidebarSort(section: Section, sort: Sort) {
 	}));
 }
 
-const inbox = options<InboxDisplay>('inbox', {
-	priority: flag, include: listOf(oneOf(Object.keys(INBOX_TYPES))), priorityBadge: flag,
-	group: oneOf(['date', 'space', 'type', 'none']), oldest: flag, unreadFirst: flag,
-	showSnoozed: flag, show: listOf(oneOf(Object.keys(INBOX_PROPS)))
-});
+export function moveDestination(section: OrderedSection, ids: readonly string[], from: number, to: number) {
+	const key = `${section}Order` as const;
+	if (me.get()?.kind !== 'cloud' || !ids[from] || !ids[to] || from === to || !sidebarChecks[key](ids)) return;
+	sidebar.edit((old) => ({
+		...old, [section]: 'personal',
+		[key]: movedOrder(old[key] ?? [], old[section] === 'personal', ids, from, to)
+	}));
+}
+
+export function resetSectionOrder(section: OrderedSection) {
+	sidebar.edit((old) => {
+		const next = { ...old };
+		delete next[`${section}Order`];
+		return next;
+	});
+}
+
+const inbox = options<InboxDisplay>('inbox', inboxChecks);
 export const inboxDisplay = computed(inbox.value, (data): InboxDisplay => ({ ...defaultInboxDisplay, ...data }));
 export function setInboxDisplay(patch: Partial<InboxDisplay>) {
 	const before = inboxDisplay.get();
@@ -65,32 +72,6 @@ export function setInboxDisplay(patch: Partial<InboxDisplay>) {
 	});
 }
 
-// A mark refers to one event within an issue. Its timestamp only expires the mark at the
-// end of Inbox's two-week window. A newer event still follows the normal read history.
-type Marks = Record<string, string>;
-function decodeMarks(text: string): Marks {
-	const marks: Marks = {};
-	if (text === '-') return marks;
-	const seen = new Set<string>();
-	for (const row of text.split(',')) {
-		const match = /^([a-zA-Z]\w*-\d+):([chp][\w-]+)~([0-9a-z]+)$/.exec(row);
-		if (!match || seen.has(match[1])) throw invalidSetting();
-		const [, key, id, stamp] = match;
-		const at = parseInt(stamp, 36);
-		if (!Number.isFinite(new Date(at).getTime()) || at.toString(36) !== stamp) throw invalidSetting();
-		seen.add(key);
-		if (at >= Date.now() - INBOX_WINDOW_MS) marks[key] = id + '~' + stamp;
-	}
-	return marks;
-}
-function encodeMarks(data: Marks) {
-	const text = Object.entries(data).map(([key, mark]) => {
-		if (!/^[a-zA-Z]\w*-\d+$/.test(key) || !/^[chp][\w-]+~[0-9a-z]+$/.test(mark)) throw invalidSetting();
-		return key + ':' + mark;
-	}).join(',') || '-';
-	decodeMarks(text);
-	return text;
-}
 const unread = personalSetting<Marks>('unread', () => ({}), decodeMarks, encodeMarks);
 export const manualUnread = unread.value;
 export function setManualUnread(key: string, event?: { id: string; at: string }) {
@@ -106,4 +87,29 @@ export function setManualUnread(key: string, event?: { id: string; at: string })
 	});
 }
 
-export const loadPersonalSettings = () => Promise.all([sidebar.sync(), inbox.sync(), unread.sync()]);
+/** The first device establishes the initial read boundary. New devices must never
+ * mark everything that arrived before their own installation as read. */
+export const inboxSince = atom(0);
+const history = personalSetting<History>('read', () => ({ since: 0, through: {} }), decodeHistory, JSON.stringify);
+export const readHistory = history.value;
+async function loadHistory() {
+	const account = me.get();
+	if (!privateSync(account)) return;
+	if (await history.sync() && currentCloud(account) && !readHistory.get().since) {
+		const since = inboxSince.get() || Date.now();
+		history.edit(old => old.since ? old : { ...old, since });
+	}
+}
+
+export function readThrough(key: string, at: number) {
+	if (!privateSync() || !issueKey.test(key) || !Number.isSafeInteger(at) || at < Date.now() - INBOX_WINDOW_MS) return;
+	const first = inboxSince.get() || Date.now();
+	history.edit(old => {
+		const since = old.since || first;
+		if (old.since && at <= Math.max(since, old.through[key] ?? 0)) return old;
+		const through = at > since ? { ...old.through, [key]: at } : old.through;
+		return { since, through };
+	});
+}
+
+export const loadPersonalSettings = () => Promise.all([sidebar.sync(), inbox.sync(), unread.sync(), loadHistory()]);

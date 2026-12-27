@@ -16,9 +16,10 @@
 	import Columns3 from '@lucide/svelte/icons/columns-3';
 	import List from '@lucide/svelte/icons/list';
 	import { GROUPS, ORDERS, defaultDirection, type Direction, type Grouping, type Ordering } from '#lib/modules/issue/model/grouping.ts';
+	import { me } from '#lib/modules/session/model/index.ts';
 	import {
 		displayDrafts, displays, followTeam, personalLayouts, PROPS, setDisplay, sharedFilters, shownProps,
-		teamCatalog, TIMELINE_PROPS, type Mode
+		teamCatalog, teamError, TIMELINE_PROPS, type Mode
 	} from '#lib/modules/views/model/index.ts';
 	import type { Box } from '#lib/shared/helpers/ui.ts';
 	import { Popover } from '#lib/shared/components/popover/index.ts';
@@ -152,10 +153,22 @@
 		<button class="h-control rounded-md bg-accent px-3 text-control font-medium text-on-accent disabled:bg-hover disabled:text-text-faint" disabled={saving || !name.trim()}>Save</button>
 	</form>
 	{#if $displayDrafts[view] || $sharedFilters.has(view)}
-		<SettingsStatus saved="Layout and quick filters are temporary until you save them. Use Save for me to keep your choices." />
-		{#if $teamCatalog[view]?.defaults && $personalLayouts[view] && !$displayDrafts[view]}
-			<button class="min-h-control rounded-md border px-3 text-small hover:bg-hover" onclick={() => followTeam(view)}>Reset my settings to shared defaults</button>
+		{#if $displayDrafts[view]}
+			<SettingsStatus saved="Temporary changes. Choose Save for me to keep them when you leave." />
+		{:else if $personalLayouts[view]}
+			<SettingsStatus saved="Your saved choices override the defaults for this view." />
+			{#if !$teamError}
+				<button class="min-h-control rounded-md border px-3 text-small hover:bg-hover" onclick={() => followTeam(view)}>
+					{$teamCatalog[view]?.defaults ? 'Reset my settings to shared defaults' : 'Reset my view settings'}
+				</button>
+			{/if}
+		{:else}
+			<SettingsStatus saved={$teamCatalog[view]?.defaults
+				? 'Following shared defaults. Changes are temporary until you save them.'
+				: 'Changes to this view are temporary until you save them.'} />
 		{/if}
+	{:else if $me?.oauth && view !== 'search'}
+		<SettingsStatus saved="Display options sync with your Jira Cloud account, including quick filters for this view." />
 	{:else}
 		<SettingsStatus saved="Display options sync with your Jira Cloud account for this view." />
 	{/if}

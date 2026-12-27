@@ -1,5 +1,5 @@
 import type { Issue, View } from '#lib/shared/jira/api.ts';
-import type { Sort } from './personal-settings.model.ts';
+import type { Sort } from '#lib/shared/jira/sidebar-preferences.ts';
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const byName = (a: View, b: View) => collator.compare(a.name, b.name) || a.id.localeCompare(b.id);
@@ -24,9 +24,9 @@ export function lastChanges(issues: Record<string, Issue>, lists: Record<string,
 	return changes;
 }
 
-export function byActivity(sort: Sort, recent: string[], changes: Map<string, number>) {
-	const score = sort === 'changed' ? changes : sort === 'used' ?
-		new Map(recent.map((id, i) => [id, recent.length - i])) : new Map<string, number>();
+export function byActivity(sort: Sort, recent: string[], changes: Map<string, number>, manual: string[] = []) {
+	const order = sort === 'used' ? recent : sort === 'personal' ? manual : [];
+	const score = sort === 'changed' ? changes : new Map(order.map((id, i) => [id, order.length - i]));
 	const rank = (id: string) => score.get(id) ?? 0;
 	const latest = (ids: string[]) => ids.reduce((max, id) => Math.max(max, rank(id.replace(/^~/, ''))), 0);
 	return {
@@ -34,4 +34,19 @@ export function byActivity(sort: Sort, recent: string[], changes: Map<string, nu
 		folder: (a: { name: string; ids: string[] }, b: { name: string; ids: string[] }) =>
 			latest(b.ids) - latest(a.ids) || collator.compare(a.name, b.name)
 	};
+}
+
+/** Replay a single relative move on the latest personal order. Missing and hidden destinations
+ * keep their slots. The first move from an automatic sort starts with the order on screen. */
+export function movedOrder(saved: string[], personal: boolean, visible: readonly string[], from: number, to: number) {
+	const pending = new Set(visible);
+	const ordered = personal ? saved.filter((id) => pending.delete(id)) : [];
+	ordered.push(...pending);
+	const source = visible[from];
+	ordered.splice(ordered.indexOf(source), 1);
+	ordered.splice(ordered.indexOf(visible[to]) + (to > from ? 1 : 0), 0, source);
+	const onScreen = new Set(visible);
+	let i = 0;
+	const merged = saved.map((id) => onScreen.has(id) ? ordered[i++] : id);
+	return merged.concat(ordered.slice(i));
 }

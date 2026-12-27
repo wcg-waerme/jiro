@@ -1,15 +1,16 @@
 import { onDestroy } from 'svelte';
+import type { OrderedSection } from '#lib/shared/jira/sidebar-preferences.ts';
 import type { View } from '#lib/shared/jira/api.ts';
 import type { Box } from '#lib/shared/helpers/ui.ts';
 
 // null is a folder heading, '' is a loose pin, undefined is outside Favorites.
-export type Target = { name: string; view?: View; group?: string | null };
+export type Target = { name: string; view?: View; group?: string | null; section?: OrderedSection };
 export type Menu = Target & { anchor: Box; owner: HTMLElement };
 export const keyOf = (t: Target) => t.view?.id ?? t.name;
 
 export function sidebarGestures(
 	show: (menu: Menu) => void,
-	peers: (group: Target['group']) => readonly string[],
+	peers: (target: Target) => readonly string[],
 	moveTo: (target: Target, index: number) => void,
 ) {
 	function openMenu(target: Target, e: MouseEvent) {
@@ -57,21 +58,34 @@ export function sidebarGestures(
 		if (!drag || e.pointerId !== drag.id || (!held && Math.abs(e.clientY - drag.y) < 5)) return;
 		held = true;
 		const row = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-rank]');
-		drag.over = row && (row.dataset.group ?? null) === drag.target.group ? row.dataset.rank : undefined;
+		const match = drag.target.section ? row?.dataset.section === drag.target.section :
+			!row?.dataset.section && (row?.dataset.group ?? null) === drag.target.group;
+		drag.over = match ? row?.dataset.rank : undefined;
 	}
 	function drop(e: PointerEvent) {
 		if (!drag || e.pointerId !== drag.id) return;
 		dragOver(e);
-		if (drag.over) moveTo(drag.target, peers(drag.target.group).indexOf(drag.over));
+		if (drag.over) moveTo(drag.target, peers(drag.target).indexOf(drag.over));
 		drag = null;
 	}
 	function indicator(target: Target) {
-		if (!drag || drag.target.group !== target.group || !drag.over) return '';
+		if (!drag || drag.target.section !== target.section || drag.target.group !== target.group || !drag.over) return '';
 		const source = keyOf(drag.target);
 		if (source === keyOf(target)) return 'opacity-50';
 		if (drag.over !== keyOf(target)) return '';
-		const ids = peers(target.group);
+		const ids = peers(target);
 		return ids.indexOf(source) < ids.indexOf(drag.over) ? 'drop-after' : 'drop-before';
+	}
+
+	function moveKey(target: Target, event: KeyboardEvent) {
+		if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+		if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+		const ids = peers(target);
+		const index = ids.indexOf(keyOf(target));
+		if (index < 0 || ids.length < 2) return;
+		event.preventDefault();
+		event.stopPropagation();
+		moveTo(target, index + (event.key === 'ArrowUp' ? -1 : 1));
 	}
 
 	// A browser can synthesize a click over the sheet after a long press.
@@ -86,7 +100,7 @@ export function sidebarGestures(
 	}
 
 	return {
-		openMenu, start, cancel, move, grab, dragOver, drop, indicator, touchEnd, click,
+		openMenu, start, cancel, move, moveKey, grab, dragOver, drop, indicator, touchEnd, click,
 		reset() { held = false; },
 		cancelDrag() { drag = null; },
 	};

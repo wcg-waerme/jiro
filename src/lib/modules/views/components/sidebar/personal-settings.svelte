@@ -3,6 +3,7 @@
 	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
 	import Bell from '@lucide/svelte/icons/bell';
 	import X from '@lucide/svelte/icons/x';
+	import { personalSync } from '#lib/shared/cache-policy.ts';
 	import { SettingsStatus } from '#lib/modules/views/components/settings-status/index.ts';
 	import { InboxOptions } from '#lib/modules/views/components/inbox-list/index.ts';
 	import { RECENT_LIMIT, SECTIONS, SORTS, setSidebarSort, sidebarSettings, sortOf, type Sort } from '#lib/modules/views/model/index.ts';
@@ -30,6 +31,7 @@
 	let dialog: HTMLDialogElement;
 	const spaces = $derived([...$knownSpaces].sort((a,b) => a.name.localeCompare(b.name)));
 	const space = $derived(selected ? spaces.find((s) => s.id === selected) : spaces[0]);
+	const synced = $derived($personalSync && $me?.oauth);
 	const used = $derived(SECTIONS.some((section) => sortOf(section, $sidebarSettings) === 'used'));
 	const changed = $derived(SECTIONS.some((section) => sortOf(section, $sidebarSettings) === 'changed'));
 
@@ -99,20 +101,21 @@
 							<label class="flex min-h-control items-center justify-between gap-2 text-text-muted">
 								{section}
 								<select class="h-control w-44 max-w-[63%] truncate rounded-md border bg-card pl-2 text-text hover:bg-hover pointer-coarse:min-h-11"
-									aria-label="Sort {section}" value={sortOf(section, $sidebarSettings)} onchange={(e) => setSidebarSort(section, e.currentTarget.value as Sort)}
-									>
+									aria-label="Sort {section}" value={sortOf(section, $sidebarSettings)} onchange={(e) => setSidebarSort(section, e.currentTarget.value as Sort)}>
 									{#each Object.entries(SORTS) as [id, label] (id)}
-										{#if id !== 'personal' || section === 'Favorites'}<option value={id}>{label}</option>{/if}
+										<option value={id}>{label}</option>
 									{/each}
 								</select>
 							</label>
 						{/each}
 						<div class="flex flex-col gap-1 text-small text-text-muted">
-							{#if sortOf('Favorites', $sidebarSettings) === 'personal'}<p>Drag favorites and folders to arrange them.</p>{/if}
+							<p>In Personal order, drag items or use Move up and Move down. Switching sorts keeps your order for later.</p>
 							{#if used}<p>Recently used remembers the last {RECENT_LIMIT} destinations.</p>{/if}
 							{#if changed}<p>Recently changed uses the latest issue updates loaded on this device.</p>{/if}
 						</div>
-						<div class="border-t pt-2"><SettingsStatus /></div>
+						<div class="border-t pt-2">
+							<SettingsStatus saved={synced ? 'Jiro syncs your private order, favorites and Inbox across devices. Drafts stay on this device.' : undefined} />
+						</div>
 					</div>
 				{/if}
 			</div>

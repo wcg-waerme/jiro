@@ -1,3 +1,5 @@
+import { validOptions, type Check } from '#lib/shared/jira/setting-checks.ts';
+export { flag, oneOf, listOf } from '#lib/shared/jira/setting-checks.ts';
 import { atom, computed } from 'nanostores';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { cloudPreference, currentCloud } from './cloud-preference.ts';
@@ -23,7 +25,7 @@ me.listen((_, previous) => {
 	for (const clear of reset) clear();
 });
 
-/** Optimistic changes are replayed in order against Jira's latest value. A slow read or earlier
+/** Optimistic changes are replayed in order against the latest value. A slow read or earlier
  * save must not undo newer clicks. A refused save remains visible and retryable in this tab. */
 export function personalSetting<T>(scope: string, empty: () => T, decode: (text: string) => T, encode: (data: T) => string) {
 	const remote = cloudPreference('settings', empty, decode, encode, scope);
@@ -70,6 +72,7 @@ export function personalSetting<T>(scope: string, empty: () => T, decode: (text:
 				}
 			}
 			status();
+			return true;
 		} catch (e) {
 			if (reading === revision) status({ saving: writing, error: (e as Error).message, retry: sync });
 		} finally {
@@ -90,10 +93,6 @@ export function personalSetting<T>(scope: string, empty: () => T, decode: (text:
 
 // Preferences can be edited outside Jiro. Accept only the options this version understands.
 // Validate writes too, so no extra fields (such as an issue summary or query) can reach Jira.
-type Check = (value: unknown) => boolean;
-export const flag: Check = (v) => typeof v === 'boolean';
-export const oneOf = (allowed: readonly string[]): Check => (v) => typeof v === 'string' && allowed.includes(v);
-export const listOf = (check: Check): Check => (v) => Array.isArray(v) && v.every(check) && new Set(v).size === v.length;
 export const invalidSetting = () => new Error('Invalid personal settings. Jira was left unchanged.');
 
 /** A chip only changes its own membership, even if another device edited the list meanwhile. */
@@ -107,11 +106,8 @@ export function mergeSelection<T>(before: T[], next: T[], current?: T[]): T[] {
 
 export function options<T extends object>(scope: string, checks: Record<keyof T, Check>) {
 	function checked(data: unknown): Partial<T> {
-		if (!data || typeof data !== 'object' || Array.isArray(data)) throw invalidSetting();
-		for (const [key, value] of Object.entries(data)) {
-			if (!Object.hasOwn(checks, key) || !checks[key as keyof T](value)) throw invalidSetting();
-		}
-		return data as Partial<T>;
+		if (!validOptions<T>(data, checks)) throw invalidSetting();
+		return data;
 	}
 	const decode = (text: string) => {
 		try {

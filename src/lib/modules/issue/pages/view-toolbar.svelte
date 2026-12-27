@@ -275,7 +275,7 @@
 					<button class="grid size-control place-items-center" aria-label="Find in view" onclick={findInView}><TextSearch class="size-icon" /></button>
 				{/if}
 				{#if filterView && !(narrow && localOpen)}
-					<SaveView view={view.id} />
+					<SaveView view={view.id} {facetLabel} />
 					{#if $me?.kind === 'cloud'}
 						{@const scope = $viewScopes[base.id]}
 						<button class="flex min-h-control min-w-control shrink-0 items-center justify-center gap-1 rounded-md px-2 text-small text-text-muted hover:bg-hover hover:text-text" aria-label="Share view"

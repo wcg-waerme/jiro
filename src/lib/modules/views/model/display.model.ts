@@ -5,12 +5,12 @@ import { and, type Cat, type Issue, type Status } from '#lib/shared/jira/api.ts'
 import { UNASSIGNED } from '#lib/shared/helpers/people.ts';
 import { localChoice } from '#lib/modules/session/model/local-choice.ts';
 import * as db from '#lib/shared/db/db.ts';
-import { displayChecks, durableStatuses, validDefaults, type Display, type ViewDefaults } from '#lib/shared/jira/view-defaults.ts';
+import { displayChecks, durableStatuses, restrictedDefaults, validDefaults, type Display, type ViewDefaults } from '#lib/shared/jira/view-defaults.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { currentCloud } from './cloud-preference.ts';
 import { listOf, mergeSelection, options } from './personal-setting.ts';
 import { viewScopes } from './view-sharing.ts';
-import { sharedFilters, teamCatalog, publishDefaults } from './team-views.ts';
+import { canShareDefaults, sharedFilters, teamCatalog, publishDefaults } from './team-views.ts';
 import type { Access } from './view-sharing.ts';
 
 export { PROPS, type Display, type Mode } from '#lib/shared/jira/view-defaults.ts';
@@ -66,6 +66,7 @@ export const displays = computed([remembered, layouts, me, effective], (previous
 });
 
 const savedFilter = /^f-\d+$/;
+const quickFilters = /^(?:mine|reported|recent|[br]-\d+|p-[a-zA-Z]\w*)$/;
 
 function choices(local: typeof localPeople, key: 'people' | 'facets') {
 	return computed([local, effective, me], (saved, cloud, account) => {
@@ -74,7 +75,13 @@ function choices(local: typeof localPeople, key: 'people' | 'facets') {
 		// Jira identifies the audience or when a previously shared filter becomes private.
 		const result = { ...saved };
 		for (const id of Object.keys(saved)) if (savedFilter.test(id)) delete result[id];
-		for (const [view, layout] of Object.entries(cloud)) if (savedFilter.test(view)) result[view] = layout[key] ?? [];
+		for (const [view, layout] of Object.entries(cloud)) {
+			if (savedFilter.test(view)) result[view] = layout[key] ?? [];
+			else if (account.oauth && quickFilters.test(view)) {
+				if (layout[key]) result[view] = layout[key];
+				else if (layout.people || layout.facets) delete result[view];
+			}
+		}
 		return result;
 	});
 }
@@ -83,7 +90,7 @@ export const chosenFacets = choices(localFacets, 'facets');
 
 // Each view has its own preference. Adding more views never rewrites another layout or
 // exhausts a shared list. Only a view ID can appear in the key, never its JQL or title.
-const displayId = /^(?:mine|reported|recent|search|[fbr]-\d+|p-[a-zA-Z]\w*)$/;
+const displayId = (view: string) => view === 'search' || savedFilter.test(view) || quickFilters.test(view);
 const settings = new Map<string, ReturnType<typeof options<Preferences>>>();
 function displaySetting(view: string) {
 	const known = settings.get(view);
@@ -98,12 +105,13 @@ function displaySetting(view: string) {
 		if (Object.keys(layout).length) next[view] = layout;
 		else delete next[view];
 		personalLayouts.set(next);
+		if (me.get()?.oauth && quickFilters.test(view) && (layout.people || layout.facets)) rememberStatuses(view, layout);
 	});
 	settings.set(view, setting);
 	return setting;
 }
 export function loadDisplay(view: string) {
-	if (me.get()?.kind === 'cloud' && displayId.test(view)) return displaySetting(view).sync();
+	if (me.get()?.kind === 'cloud' && displayId(view)) return displaySetting(view).sync();
 }
 
 const save = <T>(store: WritableAtom<Record<string, T>>, view: string, value: T) => store.set({ ...store.get(), [view]: value });
@@ -134,7 +142,7 @@ export function saveForMe(view: string) {
 }
 
 export function followTeam(view: string) {
-	if (!teamCatalog.get()[view]?.defaults || !personalLayouts.get()[view] || displayDrafts.get()[view]) return;
+	if (!currentCloud(me.get()) || !sharedFilters.get().has(view) || !personalLayouts.get()[view] || displayDrafts.get()[view]) return;
 	displaySetting(view).edit(() => ({}));
 }
 
@@ -144,13 +152,38 @@ export function sharedChanges(change: Change) {
 	return !people?.length && validDefaults(patch) ? patch : undefined;
 }
 
-export async function saveForEveryone(view: string, change: Change, access: Access) {
-	const patch = sharedChanges(change);
+/** Check the complete result before requesting access. A layout-only publication never
+ * changes even one shared filter, including when a draft clears some of them. */
+export function publication(change: Change, defaults: ViewDefaults = {}, minimized = !db.canCache()) {
+	const full = sharedChanges(change);
+	const { people, facets, ...layout } = change.patch;
+	const allowed = (patch: ViewDefaults) => canShareDefaults(merge(defaults, patch), minimized);
+	return {
+		all: full && allowed(full) ? full : undefined,
+		layout: (facets || people?.length) && validDefaults(layout) && allowed(layout) ? layout : undefined,
+		named: !!full && minimized && restrictedDefaults(full)
+	};
+}
+
+/** Reapplying edits to a newer revision requires an explicit review. Never publish here. */
+export function reviewLatest(view: string, change: Change) {
+	const revision = teamCatalog.get()[view]?.revision;
+	if (revision && revision !== change.revision && displayDrafts.get()[view] === change)
+		save(displayDrafts, view, { ...change, revision });
+}
+
+export async function saveForEveryone(view: string, change: Change, access: Access, part: 'all' | 'layout' = 'all') {
 	const team = teamCatalog.get()[view];
-	if (!patch || displayDrafts.get()[view] !== change || change.revision !== (team?.revision ?? null))
-		throw new Error('This view changed. Discard these changes to use the latest settings.');
-	await publishDefaults(view, change.revision, merge(team?.defaults ?? {}, patch), access);
-	if (displayDrafts.get()[view] === change) discardDisplay(view);
+	if (displayDrafts.get()[view] !== change || change.revision !== (team?.revision ?? null))
+		throw new Error('This view changed. Review the latest settings before saving again.');
+	const patch = publication(change, team?.defaults)[part];
+	if (!patch) throw new Error('These settings cannot be shared. Save them for yourself instead.');
+	const revision = await publishDefaults(view, change.revision, merge(team?.defaults ?? {}, patch), access);
+	if (displayDrafts.get()[view] !== change) return;
+	if (part === 'layout' && revision) {
+		const { people, facets } = change.patch;
+		save(displayDrafts, view, { revision, patch: { ...(people && { people }), ...(facets && { facets }) } });
+	} else discardDisplay(view);
 }
 
 export function restoreStatusChoices(value: unknown) {
@@ -158,10 +191,23 @@ export function restoreStatusChoices(value: unknown) {
 		localFacets.set(durableStatuses(value as Record<string, string[]>, {}));
 }
 
+// Keep the cold-start copy in step with edits on any device. Never restore only the
+// status part of a remote filter that also narrows results by people or names.
+function rememberStatuses(view: string, layout: Preferences) {
+	const safe = durableStatuses({ [view]: layout.facets ?? [] }, { [view]: layout.people ?? [] })[view];
+	const previous = localFacets.get();
+	if (JSON.stringify(previous[view]) === JSON.stringify(safe)) return;
+	const next = { ...previous };
+	if (safe) next[view] = safe;
+	else delete next[view];
+	localFacets.set(next);
+	void db.set('statusChoices', durableStatuses(next, localPeople.get()));
+}
+
 function setChoice(view: string, key: 'people' | 'facets', values: string[]) {
-	if (me.get()?.kind !== 'cloud' || !savedFilter.test(view)) {
+	const account = me.get();
+	if (account?.kind !== 'cloud' || !(savedFilter.test(view) || (account.oauth && quickFilters.test(view)))) {
 		save(key === 'people' ? localPeople : localFacets, view, values);
-		if (me.get()?.oauth) void db.set('statusChoices', durableStatuses(localFacets.get(), localPeople.get()));
 		return;
 	}
 	const patch = { [key]: values };
@@ -176,7 +222,7 @@ export function setDisplay(view: string, d: Display, beforeShow?: string[]) {
 
 export function saveLayout(view: string, d: Display, beforeShow?: string[]) {
 	if (me.get()?.kind === 'cloud') {
-		if (!displayId.test(view)) return;
+		if (!displayId(view)) return;
 		displaySetting(view).edit((current) => {
 			const next = { ...current, ...d };
 			if (d.show && beforeShow) next.show = mergeSelection(beforeShow, d.show, current.show);
@@ -231,6 +277,15 @@ export function statusChoices(statuses: Status[]) {
 		const ambiguous = id && counts.get(name.toLowerCase())! > 1;
 		return { statusId: id || name, id: ambiguous ? id : name, label: ambiguous ? `${name} · ${CATEGORY[cat]} (#${id})` : name, cat };
 	});
+}
+
+// Prefer an ID when names cannot be shared. Keep an existing selection addressable
+// even if the installation policy or the available statuses have changed.
+export function statusFacet(status: { id: string; statusId: string }, selected: string[], minimized = !db.canCache()) {
+	const byName = 's:' + status.id;
+	const byId = 's:' + status.statusId;
+	if (selected.includes(byName)) return byName;
+	return minimized || selected.includes(byId) ? byId : byName;
 }
 
 const KINDS = ['s:', 'c:', 't:', 'l:', 'm:', 'y:', 'j:', 'r:', 'v:'];

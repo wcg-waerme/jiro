@@ -1,3 +1,5 @@
+import { oneOf, flag, listOf as distinct, validOptions } from './setting-checks.ts';
+
 // The same closed set of layout options drives the controls, personal preferences and team storage.
 export const GROUPS = {
 	status: 'Status', cat: 'Status category', assignee: 'Assignee', reporter: 'Reporter', type: 'Type', priority: 'Priority',
@@ -17,10 +19,6 @@ export type Display = Layout & { mode?: Mode; group?: Grouping; show?: string[];
 export const PROPS = ['priority', 'key', 'type', 'labels', 'status', 'assignee', 'reporter', 'due', 'created', 'updated'] as const;
 export type ViewDefaults = Display & { facets?: string[] };
 
-const oneOf = (options: readonly string[]) => (value: unknown) => typeof value === 'string' && options.includes(value);
-const distinct = (check: (value: unknown) => boolean) => (value: unknown) =>
-	Array.isArray(value) && value.every(check) && new Set(value).size === value.length;
-const flag = (value: unknown) => typeof value === 'boolean';
 const group = oneOf(Object.keys(GROUPS));
 export const displayChecks = {
 	mode: oneOf(['list', 'board', 'insights', 'timeline']), group, subgroup: group, boardSubgroup: group,
@@ -35,10 +33,7 @@ const sharedChecks = {
 };
 
 export function validDefaults(data: unknown): data is ViewDefaults {
-	if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-	const entries = Object.entries(data);
-	return !!entries.length && JSON.stringify(data).length <= 4096 &&
-		entries.every(([key, value]) => Object.hasOwn(sharedChecks, key) && sharedChecks[key as keyof ViewDefaults](value));
+	return validOptions<ViewDefaults>(data, sharedChecks) && !!Object.keys(data).length && JSON.stringify(data).length <= 4096;
 }
 
 // The API and offline preflight must agree, including for hidden sidebar entries.

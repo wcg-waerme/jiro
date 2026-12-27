@@ -2,6 +2,7 @@
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { api, attachment, dur, type Attachment, type Comment, type Issue, type Link, type LinkType, type Ref, type Rich, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { change, editor, rebuild, type Change, type Opt } from '#lib/shared/jira/fields.ts';
+import { withPlanning } from '#lib/shared/jira/planning.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { readGuard, trackCommentDeletion } from './issue-reads.ts';
 import { editable, issues, mediaIdOf, open, path, put, sprintChange, sprintField } from './issue.model.ts';
@@ -75,6 +76,7 @@ export const undo = () => undoLast(apply);
 async function edit(key: string, local: Partial<Issue>, body: unknown, label: string, rich = false, back?: Step) {
 	const before = issues.get()[key];
 	const current = readGuard(key);
+	if (local.props) withPlanning(before, local.props);
 	put({ ...before, ...local });
 	const forget = back ? remember(key, label, back) : () => {};
 	try {

@@ -3,18 +3,19 @@ import * as db from '#lib/shared/db/db.ts';
 import { search, type Me } from '#lib/shared/jira/api.ts';
 import { issues } from '#lib/modules/issue/model/issue.model.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
-import { cloudPreference, currentCloud } from './cloud-preference.ts';
+import { cloudPreference, currentCloud, preferenceLimit } from './cloud-preference.ts';
 import { alphabeticalGroups, changedFolder, decodeGroups, emptyGroups, encodeGroups, moved, reordered, type FavoriteGroup } from './favorites.ts';
 export { orderedIds, placedIds } from './favorites.ts';
 
-const preference = cloudPreference('favorites', emptyGroups, decodeGroups, encodeGroups);
+const encode = (groups: FavoriteGroup[]) => encodeGroups(groups, preferenceLimit());
+const preference = cloudPreference('favorites', emptyGroups, decodeGroups, encode);
 export const favoriteGroups = atom<FavoriteGroup[] | null>(null);
 export const canPin = computed([me, favoriteGroups], (m, groups) => m?.kind === 'cloud' && !!groups);
 export const favoritesError = atom('');
 let writing = false;
 
 // Restore pins and hidden stars alongside the same account's cached spaces and boards.
-// The cache is for display only. Every edit still starts from a fresh Jira preference.
+// The cache is for display only. Every edit still starts from the latest confirmed preference.
 export function restoreFavorites(text: unknown) {
 	if (me.get()?.kind === 'cloud' && typeof text === 'string') {
 		try {
@@ -25,7 +26,7 @@ export function restoreFavorites(text: unknown) {
 }
 
 function remember(groups: FavoriteGroup[]) {
-	void db.set('favorites', encodeGroups(groups));
+	void db.set('favorites', encode(groups));
 	favoriteGroups.set(groups);
 	favoritesError.set('');
 }
@@ -82,7 +83,7 @@ export function reorderFavorites(folder: string | null, order: string[]) {
 	// The gesture applied to a particular list. A second tab may have moved or removed a pin meanwhile.
 	const snapshot = favoriteGroups.get();
 	return change((groups) => {
-		if (!snapshot || encodeGroups(snapshot) !== encodeGroups(groups)) {
+		if (!snapshot || encode(snapshot) !== encode(groups)) {
 			remember(groups);
 			throw new Error('Favorites changed elsewhere. Review the updated list and try again.');
 		}

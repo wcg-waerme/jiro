@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { refreshFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, syncInitial, warm } from '#lib/modules/views/model/index.ts';
+	import { refreshFavorites, loadFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, syncInitial, warm } from '#lib/modules/views/model/index.ts';
 	import { canCache } from '#lib/shared/db/db.ts';
+	import { refreshTeamViews, sharedFilters } from '#lib/modules/views/model/team-views.ts';
 	import { goto } from '$app/navigation';
 	import { flush, issues, open, suspendCommentAccess } from '#lib/modules/issue/model/index.ts';
 	import { me, offline, revalidate } from '#lib/modules/session/model/index.ts';
@@ -59,6 +60,10 @@
 			needsRefresh = false;
 			await flush();
 			if (request !== wake || !$me || document.hidden) return;
+			if (returning && $me.oauth) {
+				void loadFavorites();
+				if (sharedFilters.get().has(view.id)) void refreshTeamViews();
+			}
 			refreshSettings();
 			refresh();
 		}

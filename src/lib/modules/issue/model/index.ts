@@ -14,3 +14,4 @@ export * from './timeline.ts';
 export * from './drafts.model.ts';
 export * from './service-request.ts';
 export * from './issue-security.model.ts';
+export * from './planning.model.ts';

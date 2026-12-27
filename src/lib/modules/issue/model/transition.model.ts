@@ -3,6 +3,7 @@ import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { api, JiraError, type Issue, type Transition } from '#lib/shared/jira/api.ts';
 import { plainDocument } from '#lib/shared/jira/adf.ts';
 import { editor } from '#lib/shared/jira/fields.ts';
+import { planningOf } from '#lib/shared/jira/planning.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { issues, open, path, put } from './issue.model.ts';
 import { each, remember } from './edit-history.ts';
@@ -76,6 +77,7 @@ async function screen(issue: Issue, t: Transition, refusal?: JiraError) {
 		if (id === 'duedate') return !!issue.due;
 		if (id === 'labels') return !!issue.labels?.length;
 		if (id === 'issuetype') return !!issue.type;
+		if (planningOf(issue).some(link => link.field === id)) return true;
 		return !!issue.props?.[id]?.items.length || (Object.hasOwn(issue, id) && !!issue[id as keyof Issue]);
 	};
 	for (const [id, raw] of Object.entries<any>(step.fields ?? {})) {
