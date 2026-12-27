@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { watchStoredData } from '../model/resume.model.ts';
 	import favicon from '#lib/assets/favicon.svg';
 	import type { Kind, Me } from '#lib/shared/jira/api.ts';
 	import { finishUpgrade, lastSite, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
 	import { AtlassianSetup } from '#lib/modules/session/components/atlassian-setup/index.ts';
 	import { AtlassianUpgrade } from '#lib/modules/session/components/atlassian-upgrade/index.ts';
+	import { PolicyLinks } from '#lib/modules/session/components/policy-links/index.ts';
 
 	// one more site: the one shown is still there to go back to
 	const adding = !!lastSite.get();
@@ -38,6 +40,7 @@
 		}
 		if (result === 'error') error = 'Atlassian sign-in did not finish. Use the same site, account and browser profile. If the web app opened Safari, return to Jiro and try again.';
 		void loadOptions();
+		return watchStoredData();
 	});
 
 	async function loadOptions() {
@@ -155,5 +158,6 @@
 				</button>
 			{/if}
 		</form>
+		<PolicyLinks />
 	</div>
 </div>

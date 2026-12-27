@@ -1,4 +1,5 @@
 <script lang="ts" module>
+	import { localChoice } from '#lib/modules/session/model/local-choice.ts';
 	import { kept } from '#lib/shared/helpers/ui.ts';
 
 	const PROPS = 18;
@@ -7,7 +8,7 @@
 	/** The properties column's width in rem, dragged by its edge. */
 	export const propsWidth = kept('rem.props', PROPS);
 	/** Fields kept among the shown ones whatever the project's stats say, by field id (Jira's are the same in every project). */
-	const pinned = kept<string[]>('fields.pinned', []);
+	const pinned = localChoice<string[]>('fields.pinned', []);
 </script>
 
 <script lang="ts">

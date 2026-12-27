@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { refreshFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, warm } from '#lib/modules/views/model/index.ts';
+	import { refreshFavorites, fillInbox, INBOX, loadTriage, lookInboxIssue, notifyInbox, loadDisplay, loadPersonalSettings, manualUnread, findReleases, RELEASES, projects, sync, syncInitial, warm } from '#lib/modules/views/model/index.ts';
+	import { canCache } from '#lib/shared/db/db.ts';
 	import { goto } from '$app/navigation';
-	import { flush, issues, open } from '#lib/modules/issue/model/index.ts';
-	import { me, offline } from '#lib/modules/session/model/index.ts';
+	import { flush, issues, open, suspendCommentAccess } from '#lib/modules/issue/model/index.ts';
+	import { me, offline, revalidate } from '#lib/modules/session/model/index.ts';
 	import { load, ready } from '#lib/modules/app/model/index.ts';
 	import type { Issue } from '#lib/shared/jira/api.ts';
 	import type { IssueView } from './issue-view.svelte.ts';
@@ -27,9 +28,9 @@
 	export function refresh() {
 		if (!$me) return;
 		lastRefresh = Date.now();
-		if (inbox) return sync(INBOX, true).then(fillInbox);
 		const ticket = key ?? peek;
 		if (ticket) open(ticket);
+		if (inbox) return sync(INBOX, true).then(fillInbox);
 		if (view.id === RELEASES.id) return findReleases($projects.map((p) => p.id.slice(2)), 0);
 		if (rules && view.board) sync(view, true);
 		return sync(results, true);
@@ -40,12 +41,24 @@
 		void loadDisplay(view.id);
 	}
 	export function syncNow() {
+		suspendCommentAccess();
 		void refreshFavorites();
 		refreshSettings();
 		return refresh();
 	}
-	function resume() {
-		if (!document.hidden && Date.now() - lastRefresh > 1500) {
+	let wake = 0;
+	let needsRefresh = false;
+	async function resume(reconnect = false, returning = true) {
+		if (document.hidden || !$me) return;
+		// focus and visibilitychange often arrive together. Only the last waiter refreshes.
+		const withdrawn = returning && suspendCommentAccess();
+		needsRefresh ||= reconnect || withdrawn;
+		const request = ++wake;
+		if (!await revalidate(reconnect || 'wake') || request !== wake || !$me || document.hidden) return;
+		if (needsRefresh || Date.now() - lastRefresh > 1500) {
+			needsRefresh = false;
+			await flush();
+			if (request !== wake || !$me || document.hidden) return;
 			refreshSettings();
 			refresh();
 		}
@@ -56,10 +69,10 @@
 		if (!$ready) load();
 		else if (!$me) goto('/login', { replace: true });
 		// warm() also restores pinned views and folders on a direct Inbox load.
-		else if (inbox) sync(INBOX, true).then(warm);
+		else if (inbox) syncInitial(INBOX, true).then(warm);
 		else {
 			if (rules && view.board) sync(view);
-			sync(results).then(warm);
+			syncInitial(results).then(warm);
 		}
 	});
 	// signed in or not, not who: a refreshed `me` (new avatar) mustn't refetch the open issue
@@ -95,18 +108,19 @@
 	// step of a held J
 	$effect(() => {
 		const at = key ?? peek ?? rows.cursor;
-		if (!signedIn || !at) return;
+		// A minimized OAuth session fetches full details only when opened.
+		if (!signedIn || !at || ($me?.oauth && !canCache())) return;
 		const t = setTimeout(() => {
 			for (const k of [navigation.step(1), navigation.step(-1)]) if (k && k !== at && $issues[k]?.description === undefined) open(k);
 		}, 400);
 		return () => clearTimeout(t);
 	});
 	$effect(() => {
-		const tick = setInterval(() => navigator.onLine && resume(), $offline ? 15_000 : 60_000);
+		const tick = setInterval(() => navigator.onLine && resume(false, false).catch(report), $offline ? 15_000 : 60_000);
 		return () => clearInterval(tick);
 	});
 </script>
 
-<svelte:window onfocus={resume} onpageshow={(e) => { if (e.persisted) resume(); }} ononline={() => flush().then(() => { refreshSettings(); refresh(); }, report)} />
+<svelte:window onfocus={() => void resume().catch(report)} onpageshow={(e) => { if (e.persisted) void resume(true).catch(report); }} ononline={() => void resume(true).catch(report)} />
 <!-- iOS's app from the home screen comes back without a focus event -->
-<svelte:document onvisibilitychange={() => { visible = !document.hidden; if (visible) resume(); }} />
+<svelte:document onvisibilitychange={() => { visible = !document.hidden; if (visible) void resume().catch(report); }} />

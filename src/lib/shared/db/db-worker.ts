@@ -32,4 +32,4 @@ wasmWorker(
 		return db;
 	},
 	{ shared: 'jiro:db' }
-).catch((e) => console.error('No database, Jiro runs without its cache', e));
+).catch(() => console.error('No database, Jiro runs without its cache'));

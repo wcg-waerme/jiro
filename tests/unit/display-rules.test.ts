@@ -100,7 +100,9 @@ test('Server/DC keeps the browser mode without saving the session layout', () =>
 		setDisplay(id, { order: 'due', direction: 'desc', group: 'reporter', subgroup: 'team', hierarchy: true });
 		setDisplay(id, { mode: 'board', show: ['key'] });
 		expect(displays.get()[id]).toMatchObject({ mode: 'board', show: ['key'], subgroup: 'team', order: 'due', hierarchy: true });
-		const persisted = () => kept<Record<string, unknown>>('display', {}).get()[id];
+		expect(kept<Record<string, unknown>>('display', {}).get()[id]).toBeUndefined();
+		const scope = JSON.stringify(['https://demo.invalid', '1']);
+		const persisted = () => kept<Record<string, unknown>>('display.' + scope, {}).get()[id];
 		expect(persisted()).toEqual({ mode: 'board', show: ['key'] });
 		setDisplay(id, { order: 'priority', group: 'status' });
 		expect(persisted()).toEqual({ mode: 'board', show: ['key'], order: 'priority', group: 'status' });

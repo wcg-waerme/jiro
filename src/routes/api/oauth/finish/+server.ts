@@ -17,7 +17,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const { session, user, commit } = result;
 	const save = await prepare(cookies, session.site, session).catch(() => null);
 	if (!save) return new Response(null, { status: 409 });
-	commit();
+	if (!commit()) return new Response(null, { status: 409 });
 	save();
 	return json({ site: session.site, kind: session.kind, sessionId: session.sessionId, oauth: true, user }, { headers: { 'Cache-Control': 'no-store' } });
 };

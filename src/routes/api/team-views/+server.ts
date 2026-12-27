@@ -1,3 +1,6 @@
+import { jiraCache } from '#lib/server/jira-cache.ts';
+import { ensureViews } from '#lib/server/recovery-catalog.ts';
+import { minimizeData } from '#lib/server/minimization.ts';
 import { json } from '@sveltejs/kit';
 import { JIRO_READONLY } from '$app/env/private';
 import { getBuiltinModule } from 'node:process';
@@ -6,7 +9,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { config, credentials } from '#lib/server/oauth.ts';
 import { read } from '#lib/server/session.ts';
 import { symbols, sharingScope, type FilterSharing, type TeamView } from '#lib/shared/jira/team-view.ts';
-import { validDefaults } from '#lib/shared/jira/view-defaults.ts';
+import { restrictedDefaults, validDefaults } from '#lib/shared/jira/view-defaults.ts';
 import type { RequestHandler } from './$types';
 
 // An empty symbol means this view publishes defaults without appearing in sidebars.
@@ -15,9 +18,7 @@ let database: DatabaseSync | undefined;
 function store(dir: string) {
 	if (database) return database;
 	const db = new (getBuiltinModule('node:sqlite')!.DatabaseSync)(join(dir, 'views.sqlite'));
-	db.exec('CREATE TABLE IF NOT EXISTS views (cloud TEXT, id TEXT, symbol TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY (cloud, id)) STRICT');
-	if (!db.prepare('PRAGMA table_info(views)').all().some((column) => column.name === 'defaults'))
-		db.exec('ALTER TABLE views ADD COLUMN defaults TEXT');
+	ensureViews(db);
 	database = db;
 	return db;
 }
@@ -41,9 +42,13 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		if (!grant) return reply({}, 401);
 		const { cloud, account, authorization, base } = grant;
 		const db = store(c.dir);
-		const jira = (path: string) => fetch(base + '/rest/api/3/filter/' + path, {
-			redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { Authorization: authorization, Accept: 'application/json' }
-		});
+		const jira = async (path: string) => {
+			const res = await fetch(base + '/rest/api/3/filter/' + path, {
+				redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { Authorization: authorization, Accept: 'application/json' }
+			});
+			jiraCache.observe(res.status, session.sessionId);
+			return res;
+		};
 		if (!write) {
 			const rows = db.prepare('SELECT id, symbol, revision, defaults FROM views WHERE cloud = ?').all(cloud);
 			const result: TeamView[] = [];
@@ -61,6 +66,8 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 					const defaults = row.defaults ? JSON.parse(String(row.defaults)) : undefined;
 					if (defaults && !validDefaults(defaults)) return reply({}, 503);
 					if (!symbol && !defaults) continue;
+					// Never silently widen a legacy filter by dropping individual criteria.
+					if (defaults && minimizeData() && restrictedDefaults(defaults)) return reply({}, 422);
 					result.push({ id: 'f-' + f.id, name: f.name, jql: f.jql, favourite: !!f.favourite, owner: f.owner?.accountId === account,
 						symbol, defaults, revision: String(row.revision) });
 				}
@@ -80,6 +87,7 @@ const handle: RequestHandler = async ({ request, cookies }) => {
 		if (!res.ok) return reply({}, [401, 403, 404].includes(res.status) ? res.status : 503);
 		const f = await res.json() as Filter;
 		if (String(f.id) !== id || f.owner?.accountId !== account || !shared(f)) return reply({}, 403);
+		if (layout && minimizeData() && restrictedDefaults(body.defaults)) return reply({}, 422);
 		const next = crypto.randomUUID();
 		const data = layout ? JSON.stringify(body.defaults) : null;
 		// Compare-and-swap the revision in every branch, including first publication and removal.

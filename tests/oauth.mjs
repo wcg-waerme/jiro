@@ -15,17 +15,26 @@ const tenant = crypto.randomUUID();
 const other = crypto.randomUUID();
 const clientSecret = crypto.randomUUID();
 Object.assign(process.env, {
+	JIRO_JIRA_CACHE_MIB: '8', JIRO_JIRA_CACHE_SECONDS: '60',
 	ORIGIN: origin, JIRO_SECRET: crypto.randomUUID(), JIRO_HOSTS: host + ',other.atlassian.net',
 	JIRO_OAUTH_SITE: site, JIRO_DATA_DIR: dir, JIRO_OAUTH_CLIENT_ID: 'test', JIRO_OAUTH_CLIENT_SECRET: clientSecret
 });
+const contentOnly = process.argv.includes('--content');
+if (contentOnly) {
+	process.env.JIRO_PRIVACY_INVENTORY = '1';
+	process.env.JIRO_JIRA_CONTENT_CACHE = 'issues,comments,lists,profiles,images';
+} else delete process.env.JIRO_PRIVACY_INVENTORY;
+delete process.env.JIRO_PRIVACY_MINIMIZE;
 delete process.env.JIRO_READONLY;
 delete process.env.JIRO_DEMO;
+delete process.env.JIRO_PRIVACY_REPORTING;
 const { handler } = await import('../build/handler.js');
 const server = createServer(handler).listen(0, '127.0.0.1');
 await once(server, 'listening');
 const direct = fetch;
 let exchange = 0, refreshed = 0, shared = true, revoked = false, writes = 0;
 const accounts = new Map();
+let readFixture;
 const filter = { id: '32', name: 'Sprint', owner: { accountId: 'owner' }, jql: 'status = Open' };
 
 globalThis.fetch = async (target, init) => {
@@ -64,7 +73,12 @@ globalThis.fetch = async (target, init) => {
 	const prefix = '/ex/jira/' + (who === 'second' ? other : tenant) + '/rest/';
 	assert.ok(url.pathname.startsWith(prefix));
 	const path = url.pathname.slice(prefix.length);
-	if (path === 'api/3/myself') return Response.json({ displayName: who, accountId: who });
+	if (readFixture) {
+		const response = await readFixture(path, init, who, url);
+		if (response) return response;
+	}
+	if (path === 'api/3/myself') return Response.json({ displayName: who, accountId: who,
+		avatarUrls: { '48x48': 'https://example.invalid/avatar' } });
 	if (path === 'greenhopper/1.0/rapid/charts/velocity') {
 		assert.equal(init.method, 'GET');
 		assert.equal(init.redirect, 'manual');
@@ -93,6 +107,16 @@ const request = (path, method = 'GET', body, headers = {}) => direct('http://127
 	method, headers: { origin, 'content-type': 'application/json', ...headers }, redirect: 'manual', body: JSON.stringify(body)
 });
 const cookie = (res, name) => res.headers.getSetCookie().find((v) => v.startsWith(name + '='))?.split(';')[0];
+async function sessionExpiry(headers) {
+	const { unseal } = await import('../src/lib/server/seal.ts');
+	const sessions = JSON.parse(await unseal(decodeURIComponent(headers.cookie.slice('jiro='.length)), process.env.JIRO_SECRET));
+	const selected = sessions.find(s => s.sessionId === headers['x-jiro-session']);
+	assert.ok(selected?.oauth);
+	const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+	try { return db.prepare('SELECT expires FROM grants WHERE handle = ?').get(selected.token)?.expires; }
+	finally { db.close(); }
+}
+
 async function login(account) {
 	const start = await request('oauth', 'POST');
 	const location = new URL((await start.json()).url);
@@ -108,14 +132,26 @@ async function login(account) {
 	assert.equal((await request(back + 'x', 'GET', undefined, headers)).headers.get('location'), '/login?oauth=error');
 	assert.equal(exchange, before);
 	const response = await request(back, 'GET', undefined, headers);
-	if (account === 'wrong') return assert.equal(response.headers.get('location'), '/login?oauth=error');
+	if (account === 'wrong' || account === 'unknown') return assert.equal(response.headers.get('location'), '/login?oauth=error');
 	assert.equal(response.headers.get('location'), '/login?oauth=finish');
 	const pending = { cookie: cookie(response, '__Host-jiro-pending') };
+	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_INVENTORY === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') {
+		const db = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+		try {
+			const { unseal } = await import('../src/lib/server/seal.ts');
+			const handle = pending.cookie.split('=')[1];
+			const row = db.prepare('SELECT data FROM grants WHERE handle = ?').get(handle);
+			const saved = JSON.parse(await unseal(row.data, process.env.JIRO_SECRET));
+			assert.deepEqual(saved.user, { id: account, name: '' });
+		} finally { db.close(); }
+	}
 	const done = await request('oauth/finish', 'POST', undefined, pending);
 	assert.equal((await request('oauth/finish', 'POST', undefined, pending)).status, 401);
 	const me = await done.json();
 	assert.equal(me.site, site);
 	assert.equal(me.user.id, account);
+	if (process.env.JIRO_PRIVACY_REPORTING === '1' || process.env.JIRO_PRIVACY_INVENTORY === '1' || process.env.JIRO_PRIVACY_MINIMIZE === '1') assert.deepEqual(me.user, { id: account, name: '' });
+	else assert.equal(me.user.name, account);
 	assert.equal(me.token, undefined);
 	const jar = cookie(done, 'jiro');
 	assert.ok(jar.startsWith('jiro=v1.'));
@@ -201,15 +237,84 @@ async function checkUpgrade() {
 	restored.close();
 }
 
-try {
+// Exercise the real compiled proxy, sealed cookies, grant store and logout route together.
+async function checkCache() {
+	const first = await login('reader'), second = await login('reader'), other = await login('another');
+	const base = 'jira/' + host + '/api/2/';
+	const fields = (as = first) => request(base + 'field', 'GET', undefined, { ...as, 'x-jiro-catalog': '1' });
+	const search = () => request(base + 'search/jql', 'POST', { jql: 'status = Open', fields: ['updated'] }, first);
+	let catalogs = 0, searches = 0;
+	const started = Promise.withResolvers(), release = Promise.withResolvers();
+	readFixture = async (path, init, who) => {
+		if (path === 'api/2/field') {
+			catalogs++;
+			return Response.json([{ id: who === 'reader' ? 'customfield_1' : 'customfield_2', name: 'Team',
+				schema: { type: 'team' }, description: 'private label' }]);
+		}
+		if (path === 'api/2/search/jql') {
+			searches++;
+			return Response.json({ issues: [], isLast: true });
+		}
+		if (path === 'api/2/priority') {
+			started.resolve();
+			await release.promise;
+			return Response.json([{ name: 'obsolete' }]);
+		}
+		if (path === 'api/2/issue/ABC-1' && init.method === 'PUT') return new Response(null, { status: 204 });
+		if (path === 'api/2/mypermissions') return new Response(null, { status: 403 });
+	};
+	try {
+		const cold = await fields();
+		assert.equal(cold.headers.get('cache-control'), 'no-store');
+		const expected = { fieldHints: { team: 'customfield_1', start: null, reviewer: null, sprint: null } };
+		assert.deepEqual(await cold.json(), expected);
+		assert.deepEqual(await (await fields()).json(), expected);
+		assert.equal(catalogs, 1);
+		assert.equal((await fields({ ...first, 'x-jiro-session': 'stale' })).status, 401);
+		assert.deepEqual(await (await fields(second)).json(), expected);
+		assert.equal((await (await fields(other)).json()).fieldHints.team, 'customfield_2');
+		assert.equal(catalogs, 3);
+		const calls = await Promise.all([search(), search(), search()]);
+		for (const res of calls) assert.deepEqual(await res.json(), { issues: [], isLast: true });
+		// Transport scheduling determines actual overlap. The unit test forces it.
+		const initial = searches;
+		assert.ok(initial >= 1 && initial <= calls.length);
+		await search();
+		assert.equal(searches, initial + 1);
+		assert.equal((await request(base + 'mypermissions', 'GET', undefined, first)).status, 403);
+		await fields();
+		await fields(second);
+		assert.equal(catalogs, 4);
+		assert.equal((await request(base + 'issue/ABC-1', 'PUT', {}, other)).status, 204);
+		await fields();
+		assert.equal(catalogs, 5);
+		const late = request(base + 'priority', 'GET', undefined, { ...first, 'x-jiro-catalog': '1' });
+		await Promise.race([started.promise, late.then(() => assert.fail('priority request bypassed provider'))]);
+		assert.equal((await request('logout', 'POST', { site, sessionId: first['x-jiro-session'] }, first)).status, 200);
+		release.resolve();
+		assert.equal((await late).status, 401);
+		assert.equal((await fields()).status, 401);
+		console.log('OAuth catalog hits, isolation, live JQL reads, invalidation and concurrent logout verified.');
+	} finally {
+		release.resolve();
+		readFixture = undefined;
+	}
+}
+
+async function checkOAuth() {
+	await checkCache();
 	assert.equal((await request('oauth', 'POST', undefined, { origin: 'https://other.example.org' })).status, 403);
 	await login('wrong');
 	await checkUpgrade();
+	const beforeOwner = Date.now();
 	const owner = await login('owner'), guest = await login('guest');
+	const expires = await sessionExpiry(owner);
+	assert.ok(expires >= beforeOwner + 30 * 86_400_000 && expires <= Date.now() + 30 * 86_400_000);
 	const proxy = 'jira/' + host + '/api/2/issue/ABC-1';
 	const reads = await Promise.all([1, 2, 3].map(() => request(proxy, 'GET', undefined, owner).then((r) => r.json())));
 	assert.ok(reads.every((r) => r.who === 'owner'));
 	assert.equal(refreshed, 1);
+	assert.equal(await sessionExpiry(owner), expires);
 	assert.equal((await request(proxy, 'POST', {}, owner)).status, 401);
 	assert.equal(writes, 1);
 	const charts = 'jira/' + host + '/greenhopper/1.0/rapid/charts/velocity?rapidViewId=';
@@ -293,6 +398,45 @@ try {
 	const [unlisted] = await (await team(guest)).json();
 	assert.equal(unlisted.symbol, undefined);
 	assert.deepEqual(unlisted.defaults, defaults);
+	// Hidden defaults remain stored. An existing named criterion needs review.
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: false });
+	process.env.JIRO_PRIVACY_MINIMIZE = '1';
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	await login('minimize-only');
+	assert.equal((await team(guest)).status, 422);
+	const inspect = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+	try {
+		assert.equal(inspect.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'privacy%'").get().n, 0);
+	} finally { inspect.close(); }
+	delete process.env.JIRO_PRIVACY_MINIMIZE;
+	process.env.JIRO_PRIVACY_INVENTORY = '1';
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	const tracked = await login('inventory-only');
+	assert.ok(await sessionExpiry(tracked));
+	await request('logout', 'POST', { site, sessionId: tracked['x-jiro-session'] }, tracked);
+	assert.equal(await sessionExpiry(tracked), undefined);
+	const inventory = new DatabaseSync(join(dir, 'grants.sqlite'), { readOnly: true });
+	try {
+		const { unseal } = await import('../src/lib/server/seal.ts');
+		const rows = inventory.prepare('SELECT data, oldest FROM privacy_subjects').all();
+		const subjects = await Promise.all(rows.map(async ({ data }) => JSON.parse(await unseal(data, process.env.JIRO_SECRET))));
+		assert.ok(subjects.some(person => person.account === 'inventory-only'));
+		assert.ok(rows.every(row => row.oldest > 0 && row.oldest <= Date.now()));
+	} finally { inventory.close(); }
+	delete process.env.JIRO_PRIVACY_INVENTORY;
+	process.env.JIRO_PRIVACY_REPORTING = '1';
+	assert.deepEqual(await (await request('privacy')).json(), { minimize: true });
+	await login('unknown');
+	await login('minimal');
+	assert.equal((await team(guest)).status, 422);
+	for (const facet of ['m:Example', 'l:Example', 's:Example', 't:Example', 'j:Example', 'y:Example']) {
+		assert.equal((await team(owner, 'PUT', { ...layout, revision: unlisted.revision,
+			defaults: { facets: [facet] } })).status, 422);
+	}
+	const safe = { mode: 'board', facets: ['s:123', 'c:Done'] };
+	assert.equal((await team(owner, 'PUT', { ...layout, revision: unlisted.revision, defaults: safe })).status, 200);
+	assert.deepEqual((await (await team(guest)).json())[0].defaults, safe);
+	delete process.env.JIRO_PRIVACY_REPORTING;
 	revoked = true;
 	assert.deepEqual(await (await team(guest)).json(), []);
 	revoked = false;
@@ -300,6 +444,13 @@ try {
 	await request('logout', 'POST', { site, sessionId: owner['x-jiro-session'] }, owner);
 	assert.equal((await request(proxy, 'GET', undefined, owner)).status, 401);
 	console.log('OAuth, token migration, session rotation, team permissions, conflict detection and SQLite snapshot verified.');
+}
+
+try {
+	if (contentOnly) {
+		const { checkContent } = await import('./oauth-content.mjs');
+		await checkContent({ login, request, site, host, provider: handler => { readFixture = handler; } });
+	} else await checkOAuth();
 } finally {
 	globalThis.fetch = direct;
 	server.close();

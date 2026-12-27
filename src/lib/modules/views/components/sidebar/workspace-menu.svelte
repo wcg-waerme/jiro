@@ -8,6 +8,7 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
 	import { accounts, error, me, offline } from '#lib/modules/session/model/index.ts';
+	import { PolicyLinks } from '#lib/modules/session/components/policy-links/index.ts';
 	import { switchTo } from '#lib/modules/app/model/index.ts';
 	import { Avatar } from '#lib/shared/components/avatar/index.ts';
 	import { INBOX, unreadInbox } from '#lib/modules/views/model/index.ts';
@@ -80,5 +81,6 @@
 		<a class="flex h-control w-full items-center gap-2 rounded-inner px-2 text-text-muted hover:bg-hover hover:text-text" href="/login"><Plus class="size-icon-sm" />Add a Jira site</a>
 		<div class="my-1 border-t"></div>
 		<button class="flex h-control w-full items-center gap-2 rounded-inner px-2 text-left hover:bg-hover" onclick={onsignout}><LogOut class="size-icon-sm text-text-muted" /><span class="truncate">Sign out of {workspace}</span></button>
+		<PolicyLinks />
 	</div>
 {/if}

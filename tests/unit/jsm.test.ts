@@ -131,7 +131,7 @@ test('refuse unexpected visibility and surface a Jira response exposing an inter
 test('a queued comment on an issue now in a service project is restored for review, never sent', async () => {
 	const saved = { issues: issues.get(), notice: notice.get(), error: error.get(), offline: offline.get() };
 	const key = ticket.key;
-	queue.set([{ key, method: 'POST', path: `api/3/issue/${key}/comment`, body: { body: 'Review my audience' }, label: 'Commenting' }]);
+	queue.set([{ key, savedAt: Date.now(), method: 'POST', path: `api/3/issue/${key}/comment`, body: { body: 'Review my audience' }, label: 'Commenting' }]);
 	let writes = 0;
 	globalThis.fetch = (async (url: string, init?: RequestInit) => {
 		if (init?.method !== 'GET') writes++;

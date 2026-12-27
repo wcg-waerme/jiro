@@ -1,3 +1,5 @@
+import { draftJson } from '#lib/shared/db/db.ts';
+import { draftPrefix, trackDraft } from './work-review.ts';
 import { persistentMap } from '@nanostores/persistent';
 import type { Pm } from '#lib/shared/jira/adf.ts';
 
@@ -11,11 +13,12 @@ type Draft = string | CommentDraft;
  */
 export function draftsFor(site?: string, accountId?: string) {
 	if (!site || !accountId) return null;
-	return persistentMap<Record<string, Draft | undefined>>(
-		`jiro.drafts.${JSON.stringify([site, accountId])}.`,
+	const prefix = draftPrefix(site, accountId);
+	const store = persistentMap<Record<string, Draft | undefined>>(
+		prefix,
 		{},
 		{
-			encode: JSON.stringify,
+			encode: draftJson,
 			decode(value) {
 				try {
 					const draft = JSON.parse(value);
@@ -26,6 +29,17 @@ export function draftsFor(site?: string, accountId?: string) {
 			}
 		}
 	);
+	const write = store.setKey;
+	store.setKey = (slot, value) => {
+		const key = prefix + slot;
+		const before = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+		write(slot, value);
+		if (value === undefined || before !== draftJson(value)) {
+			trackDraft(key, before === null, value === undefined);
+			if (typeof window !== 'undefined') window.dispatchEvent(new Event('jiro-draft-change'));
+		}
+	};
+	return store;
 }
 
 type Composer = {
@@ -45,7 +59,7 @@ export function registerComposer(site: string, accountId: string, key: string, c
 }
 
 const handoffs = new Map<string, { expected: Draft; keep?: Draft }>();
-const same = (a: Draft | undefined, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: Draft | undefined, b: Draft) => draftJson(a) === draftJson(b);
 const prepend = (lost: Draft, next?: Draft): Draft => typeof lost === 'string'
 	? [lost, typeof next === 'string' && next].filter(Boolean).join('\n')
 	: { ...lost, content: [...(lost.content ?? []), ...(typeof next === 'object' ? next.content ?? [] : [])] };
@@ -103,6 +117,7 @@ export function restoreDraft(site: string, accountId: string, key: string, lost:
 export function forgetDrafts(site: string, accountId?: string) {
 	const drafts = draftsFor(site, accountId);
 	if (!drafts) return;
-	drafts.get(); // hydrate the keys before clearing
+	const slots = Object.keys(drafts.get());
 	drafts.set({});
+	for (const slot of slots) trackDraft(draftPrefix(site, accountId!) + slot, false, true);
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import WorkReview from './work-review.svelte';
 	import Star from '@lucide/svelte/icons/star';
 	import Share2 from '@lucide/svelte/icons/share-2';
 	import { ViewSharing } from '#lib/modules/views/components/view-sharing/index.ts';
@@ -252,9 +253,12 @@
 				<RefreshCw class="size-3 max-md:size-icon-sm {busy ? 'animate-spin' : ''}" />
 			</button>
 		{/if}
+		{#if $me}
+			<WorkReview open={(id) => navigation.go(view.id, id)} {report} />
+		{/if}
 		{#if $queue.length}
 			<!-- changes made with no Jira to tell: sent when it answers -->
-			<button class="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-small text-warning hover:bg-hover" title={`Not sent yet, will be when Jira answers:\n${$queue.map((w) => `${w.label} (${w.key})`).join('\n')}`} onclick={() => flush()}>
+			<button class="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-small text-warning hover:bg-hover" title={`Unsent changes (older changes require review):\n${$queue.map((w) => `${w.label} (${w.key})`).join('\n')}`} onclick={() => flush()}>
 				{$queue.length}<span class="max-md:sr-only"> unsent</span>
 			</button>
 		{/if}

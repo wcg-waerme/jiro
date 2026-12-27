@@ -1,3 +1,5 @@
+import { spaceKind as kind } from '#lib/shared/jira/issue-access.ts';
+import { freshWork } from './work-people.ts';
 import { atom } from 'nanostores';
 import { api, JiraError, type Issue, type Me } from '#lib/shared/jira/api.ts';
 import type { Adf } from '#lib/shared/jira/adf.ts';
@@ -11,12 +13,6 @@ export type RequestAudience = 'internal' | 'public';
 const request = (key: string) => `servicedeskapi/request/${encodeURIComponent(key)}`;
 
 /** Never infer the project type from the project's name, issue type or the presence of comments. */
-function kind(type?: string) {
-	if (type === 'service_desk') return 'service';
-	if (type === 'software' || type === 'business' || type === 'product_discovery') return 'ordinary';
-	return 'unknown';
-}
-
 export const projectKind = (issue: Ticket) => kind(issue.project.type);
 
 // A partial issue (e.g. from an older cache) may omit projectTypeKey. A failed
@@ -188,6 +184,7 @@ export async function sendCustomerDocument(issue: Ticket, account: Me, body: Adf
 	if (account.kind !== 'cloud' || body?.type !== 'doc' || !body.content?.length) throw new Error('Enter a formatted reply in Jira Cloud.');
 	const release = holdUpdate();
 	try {
+		body = await freshWork(body, account);
 		const { access, permissions } = await verify(issue, account, edit ? ',EDIT_OWN_COMMENTS,EDIT_ALL_COMMENTS' : '');
 		if (access !== 'agent') throw new Error('Could not verify access to this request. Nothing was sent.');
 		assertCurrent(issue, key, account);

@@ -50,7 +50,7 @@ test('a lost confirmation survives a refused lookup, a reload and an account cha
 		expect(queue.get()).toHaveLength(1);
 		expect(notice.get()).toContain('still queued');
 
-		const edit = (key: string) => ({ key, method: 'PUT', path: 'api/3/issue/' + key, body: {}, label: 'Editing' });
+		const edit = (key: string) => ({ key, savedAt: Date.now(), method: 'PUT', path: 'api/3/issue/' + key, body: {}, label: 'Editing' });
 		const waiting = [...queue.get(), edit(key)];
 		queue.set([...waiting, edit('OTHER-1')]);
 		await flush();

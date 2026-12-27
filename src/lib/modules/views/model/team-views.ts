@@ -1,3 +1,4 @@
+import { revalidate } from '#lib/modules/session/model/resume.model.ts';
 import { atom, computed } from 'nanostores';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
@@ -29,7 +30,13 @@ export async function refreshTeamViews() {
 	const ticket = ++request;
 	if (!login?.oauth || !login.sessionId) return;
 	try {
+		if (!await revalidate() || !currentCloud(login)) return;
 		const res = await fetch('/api/team-views', { cache: 'no-store', headers: { 'X-Jiro-Session': login.sessionId } });
+		if (res.status === 422 && ticket === request && currentCloud(login)) {
+			teamCatalog.set({});
+			teamError.set('Legacy shared filters require privacy review. Contact your administrator.');
+			return;
+		}
 		if (!res.ok) throw new Error();
 		const views: TeamView[] = await res.json();
 		if (views.some((v) => v.defaults !== undefined && !validDefaults(v.defaults))) throw new Error();
@@ -48,6 +55,7 @@ async function change(id: string, revision: string | null, data: { symbol: Symbo
 	if (!account?.sessionId || !account.oauth || !/^f-\d+$/.test(id)) throw new Error('Sign in with Atlassian to manage shared views.');
 	const release = holdUpdate();
 	try {
+		if (!await revalidate() || !currentCloud(account)) throw new Error('Verify your session before sharing changes.');
 		const response = await fetch('/api/team-views', {
 			method: 'symbol' in data && !data.symbol ? 'DELETE' : 'PUT',
 			headers: { 'Content-Type': 'application/json', 'X-Jiro-Session': account.sessionId },
@@ -56,6 +64,7 @@ async function change(id: string, revision: string | null, data: { symbol: Symbo
 		if (!currentCloud(account)) throw new Error('Your session changed.');
 		if (response.ok || [403, 404, 409].includes(response.status)) await refreshTeamViews();
 		if (!currentCloud(account)) throw new Error('Your session changed.');
+		if (response.status === 422) throw new Error('Remove named filters before publishing this layout or save it for yourself.');
 		if (response.status === 409) throw new Error('This view changed. Discard your changes and try again with the latest settings.');
 		if (response.status === 403) throw new Error('Only the owner of a view already shared in Jira can do this.');
 		if (!response.ok) throw new Error('Could not update this shared view. Sync and try again.');

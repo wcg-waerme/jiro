@@ -1,3 +1,4 @@
+import { revalidate } from '#lib/modules/session/model/resume.model.ts';
 import { JiraError, rest, type Me } from '#lib/shared/jira/api.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { fail, me } from '#lib/modules/session/model/session.model.ts';
@@ -20,6 +21,8 @@ export function cloudPreference<T>(name: 'favorites' | 'inbox' | 'settings', emp
 	const path = 'api/3/mypreferences?key=' + encodeURIComponent(key);
 
 	async function request(account: Me, value?: string | null, part = ''): Promise<string | null> {
+		checkAccount(account);
+		if (account.oauth && !await revalidate()) throw new JiraError('Waiting to verify this session.', 503);
 		checkAccount(account);
 		const response = await fetch(rest(path + part), {
 			method: value === undefined ? 'GET' : value === null ? 'DELETE' : 'PUT',

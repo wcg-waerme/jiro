@@ -3,6 +3,7 @@ import { changeSpaceMember, loadSpaceAccess, loadSpaceRole, spaceAccessUrl } fro
 import { changeIssueSecurity, IssueAccessLost, loadIssueAccess } from '#lib/modules/issue/model/issue-security.model.ts';
 import { lists } from '#lib/modules/views/model/navigation.model.ts';
 import { sync } from '#lib/modules/views/model/view-sync.model.ts';
+import { readGuard } from '#lib/modules/issue/model/issue-reads.ts';
 import { invalidateIssueRead, issues } from '#lib/modules/issue/model/issue.model.ts';
 import { queue } from '#lib/modules/issue/model/queue.model.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
@@ -34,7 +35,7 @@ afterEach(() => {
 function fixture() {
 	const state = {
 		admin: true, incomplete: false, permit: true, moved: false, loseAccess: false, team: false, membership: false, ignore: false, lostReply: false,
-		changeSession: false, readOnly: false, switched: false, refuse: false, restricted: false,
+		incompleteLevel: false, changeSession: false, readOnly: false, switched: false, refuse: false, restricted: false,
 		security: null as typeof level | null | undefined, edit: { required: false, operations: ['set'], allowedValues: [level] },
 		writes: [] as unknown[], reads: [] as string[]
 	};
@@ -84,7 +85,7 @@ function fixture() {
 		if (path === 'issue/APP-7') {
 			if (state.loseAccess && state.security) return json({}, 404);
 			return json({ key: ticket.key, id: state.switched ? '200' : '100', fields: {
-				project: { key: state.moved ? 'OTHER' : 'APP' }, security: state.security,
+				project: { key: state.moved ? 'OTHER' : 'APP' }, security: state.incompleteLevel && state.writes.length ? undefined : state.security,
 				issuerestriction: { issuerestrictions: state.restricted ? { projectrole: [{ restrictionValue: '45' }] } : {} }
 			} });
 		}
@@ -211,6 +212,23 @@ test('a level change with lost visibility drops the stale issue, preserving all 
 	expect(issues.get()[ticket.key]).toBeUndefined();
 	expect(state.writes).toHaveLength(1);
 	expect(queue.get()).toEqual([pending]);
+});
+
+test('a possibly accepted level change invalidates old reads even when verification omits the level', async () => {
+	const state = fixture();
+	const access = await loadIssueAccess(account, ticket);
+	const key = ticket.key;
+	const comment = { id: '1', author: { accountId: 'other' }, created: '2026-03-01T10:00:00Z', body: 'Public', jsdPublic: true };
+	const comments = [comment, { ...comment, id: '2', body: 'Private', jsdPublic: false }];
+	issues.set({ [key]: normalize({ key, fields: { project: { key: 'APP' }, status: { id: '1', name: 'Open' }, comment: { comments, total: 2 } } }) });
+	const valid = readGuard(key);
+	state.incompleteLevel = true;
+	state.lostReply = true;
+	await expect(changeIssueSecurity(account, access, level)).rejects.toThrow('Could not confirm');
+	expect(state.security).toEqual(level);
+	expect(issues.get()[key].comments?.map(c => c.id)).toEqual(['1']);
+	expect(valid()).toBe(false);
+	expect(queue.get()).toEqual([]);
 });
 
 test('failed or unconfirmed security writes stay out of the offline queue', async () => {

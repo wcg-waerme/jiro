@@ -1,5 +1,6 @@
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
+import { suspendCommentAccess } from '#lib/modules/issue/model/issue.model.ts';
 import { currentCloud } from './cloud-preference.ts';
 
 type Project = { id: string; key: string; style?: string; simplified?: boolean; projectTypeKey?: string };
@@ -155,6 +156,10 @@ export async function changeSpaceMember(account: Me, space: SpaceAccessInfo, rol
 				throw new Error('Jira refused this change. Check the role, admin permissions and app access.');
 			// A lost response can still mean the change took effect. Verify once without replaying it.
 		}
+		// A group may include this account. Even a lost acknowledgement
+		// can mean that our visibility changed.
+		if (currentCloud(account) && (target.type === 'group' || target.id === account.user.id))
+			suspendCommentAccess(space.key);
 		const after = await loadSpaceRole(account, fresh, role.id).catch(() => undefined);
 		if (!after || hasSpaceMember(after, target) !== add || (!add && after.incomplete))
 			throw new Error('Jira could not confirm the role change. Check membership in Jira before retrying.');

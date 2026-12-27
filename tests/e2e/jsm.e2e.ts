@@ -546,3 +546,30 @@ test('staged files stay scoped to the request through preview, full view, closin
 	expect(api.posts).toHaveLength(0);
 	expect(jira.writes).toHaveLength(0);
 });
+
+test('returning to an open request respects silent note revocation and preserves the chosen audience', async ({ page }) => {
+	const { api, jira, start } = await serviceDesk(page);
+	const comments = jira.issues[0].fields.comment.comments;
+	comments[0].jsdPublic = false;
+	await start();
+	const article = page.locator('aside article').filter({ hasText: 'Looks good to me' });
+	await expect(article).toContainText('Internal note');
+	const customer = page.getByRole('textbox', { name: 'Customer reply' });
+	await page.getByRole('button', { name: 'Reply to customer' }).click();
+	await customer.fill('Unsent reply');
+	comments.length = 0;
+	const probe = page.waitForResponse(/\/api\/2\/mypermissions\?.*SERVICEDESK_AGENT/);
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await probe;
+	await expect(article).toHaveCount(0);
+	await expect(customer).toHaveText('Unsent reply', { timeout: 3000 });
+	api.agent = false;
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect(page.getByText('No agent access to this request.')).toBeVisible();
+	api.agent = true;
+	await page.getByRole('button', { name: 'Retry', exact: true }).click();
+	await page.getByRole('button', { name: 'Reply to customer' }).click();
+	await expect(customer).toHaveText('Unsent reply');
+	expect(api.posts).toEqual([]);
+	expect(jira.writes).toEqual([]);
+});
