@@ -16,4 +16,6 @@ COPY --from=build /app/build ./build
 COPY --from=build /app/package.json ./
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
 USER node
+# Verify server imports without the build stage's node_modules.
+RUN node --input-type=module -e "import './build/handler.js'"
 CMD ["node","build/index.js"]
