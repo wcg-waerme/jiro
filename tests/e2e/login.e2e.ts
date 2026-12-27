@@ -3,6 +3,34 @@ import { fakeJira } from './jira.ts';
 
 const site = 'https://demo.atlassian.net';
 
+test('policy documents are visible before OAuth and in the mobile workspace menu', async ({ page }) => {
+	await page.setViewportSize({ width: 382, height: 580 });
+	const jira = await fakeJira(page);
+	const privacy = 'https://docs.example.invalid/privacy';
+	const terms = 'https://docs.example.invalid/terms';
+	await page.route('**/api/privacy', r => r.fulfill({ json: { minimize: true, privacy, terms } }));
+	await page.route('**/api/oauth', r => r.fulfill({ json: r.request().method() === 'GET' ? { site } : { url: '/login?oauth=finish' } }));
+	await page.route('**/api/oauth/finish', r => r.fulfill({ json: {
+		user: { id: 'me', name: 'Egor Tester' }, sessionId: jira.sessionId, site, kind: 'cloud', oauth: true
+	} }));
+	await page.route('**/api/team-views', r => r.fulfill({ json: [] }));
+	async function checkDocuments() {
+		for (const [name, url] of [['Privacy notice', privacy], ['Terms of use', terms]]) {
+			const link = page.getByRole('link', { name, exact: true });
+			await expect(link).toBeInViewport();
+			await expect(link).toHaveAttribute('href', url);
+			await expect(link).toHaveAttribute('target', '_blank');
+			await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+		}
+	}
+	await page.goto('/login');
+	await checkDocuments();
+	await page.getByRole('button', { name: 'Continue with Atlassian' }).click();
+	await page.getByRole('button', { name: 'Menu', exact: true }).click();
+	await page.locator('[popovertarget="workspace"]').click();
+	await checkDocuments();
+});
+
 test('a slow sign-in check never reveals credentials and the token form is an explicit alternative', async ({ page }) => {
 	await fakeJira(page);
 	await page.setViewportSize({ width: 382, height: 580 });

@@ -1,3 +1,5 @@
+import { withoutPrivateComments } from '../jira/issue-access.ts';
+import type { Issue } from '../jira/api.ts';
 import { fieldIds } from '../jira/field-roles.ts';
 import { durableStatuses } from '../jira/view-defaults.ts';
 import { hasWorkReference, minimizeDrafts, workJson } from './work-data.ts';
@@ -235,7 +237,9 @@ export async function load<List>() {
 			if (canCache() || (policy === 'minimize' && retained.has(r.key)) || r.key === 'queue') out.kv[r.key] = JSON.parse(r.value);
 		}
 		if (!canCache()) return out;
-		out.issues = issues.map((r) => JSON.parse(r.data));
+		// Older profiles may still contain restricted comments. Never
+		// display them before Jira has confirmed current access.
+		out.issues = issues.map((r) => withoutPrivateComments(JSON.parse(r.data)));
 		for (const r of lists) out.lists[r.view] = JSON.parse(r.data);
 	} catch {}
 	return out;
@@ -289,7 +293,7 @@ function cache(fn: (sql: Database) => Promise<unknown>, key?: string) {
 
 export const set = (key: string, value: unknown) =>
 	cache((sql) => sql.exec`INSERT OR REPLACE INTO kv VALUES (${site}, ${key}, ${JSON.stringify(value)})`, key);
-export const putIssues = (issues: Array<{ key: string }>) => cache((sql) => upsert(sql, issues));
+export const putIssues = (issues: Issue[]) => cache((sql) => upsert(sql, issues.map(withoutPrivateComments)));
 export const dropIssues = (keys: string[]) =>
 	cache((sql) => sql.exec`DELETE FROM issues WHERE site = ${site} AND key IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`);
 // Revocation is an eviction, even when revalidation temporarily suspends

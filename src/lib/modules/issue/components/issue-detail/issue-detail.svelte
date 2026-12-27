@@ -167,12 +167,14 @@
 	let retry = $state(0);
 	const ordinary = $derived(kind === 'ordinary' || (kind === 'unknown' && access === 'ordinary'));
 	function recoverAccess() {
-		if (!ordinary && access === 'unknown' && !document.hidden && navigator.onLine) retry++;
+		if (kind !== 'ordinary' && !document.hidden && navigator.onLine) retry++;
 	}
 	$effect(() => {
 		retry;
 		if (kind === 'ordinary' || !account) return;
-		access = 'checking';
+		// Keep an active editor and its chosen audience mounted on return.
+		// Every send rechecks current permissions independently.
+		if (untrack(() => access) !== 'agent') access = 'checking';
 		let active = true;
 		requestAccess(untrack(() => issue), account).then((value) => {
 			if (active && sameSession(account)) access = value;
@@ -274,7 +276,7 @@
 	{/if}
 {/snippet}
 
-<svelte:window onfocus={recoverAccess} ononline={recoverAccess} />
+<svelte:window onfocus={recoverAccess} ononline={recoverAccess} onpageshow={(e) => { if (e.persisted) recoverAccess(); }} />
 <svelte:document onvisibilitychange={recoverAccess} />
 
 <aside

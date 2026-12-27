@@ -1,4 +1,4 @@
-import { hasRestrictions } from '#lib/shared/jira/issue-access.ts';
+import { hasRestrictions, withoutPrivateComments } from '#lib/shared/jira/issue-access.ts';
 import { api, JiraError, type Me } from '#lib/shared/jira/api.ts';
 import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { hideOnDenial, invalidateIssueRead, issues, put, readGuard } from './issue-reads.ts';
@@ -108,7 +108,7 @@ function remember(result: Visibility) {
 	const props = { ...current.props };
 	if (result.level) props.security = { name: 'Security level', items: [{ text: result.level.name }] };
 	else delete props.security;
-	put({ ...current, props, detailed: undefined });
+	put({ ...withoutPrivateComments(current), props, detailed: undefined });
 }
 
 /** A level change can widen access or hide the issue from its author. Never queue or retry it. */

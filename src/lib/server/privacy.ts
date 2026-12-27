@@ -372,10 +372,10 @@ export async function reconcileAttempt(db: DatabaseSync, c: Settings, attempt: A
 	const next = acceptedAt + cycleDays * day;
 	if (!['unchanged', 'closed', 'updated'].includes(evidence.result) || acceptedAt < attempt.started ||
 		!Number.isSafeInteger(cycleDays) || cycleDays < 1 || !Number.isSafeInteger(next)) throw new ReportingError('invalid');
-	await accepted(db, c, attempt, acceptedAt, next, evidence.result !== 'unchanged');
+	await accepted(db, c, attempt, acceptedAt, next, evidence.result !== 'unchanged', now);
 }
 
-async function accepted(db: DatabaseSync, c: Settings, attempt: Attempt, at: number, next: number, erase: boolean) {
+async function accepted(db: DatabaseSync, c: Settings, attempt: Attempt, at: number, next: number, erase: boolean, now = at) {
 	const schedule = () => db.prepare('INSERT OR REPLACE INTO privacy (tag, due, lastSuccess) VALUES (?, ?, ?)').run(attempt.tag, next, at);
 	if (!erase) return complete(db, attempt, schedule);
 	ensureSettings(db);
@@ -394,7 +394,7 @@ async function accepted(db: DatabaseSync, c: Settings, attempt: Attempt, at: num
 			const remove = db.prepare('DELETE FROM grants WHERE handle = ?');
 			for (const handle of targets) remove.run(handle);
 			db.prepare('DELETE FROM privacy_subjects WHERE tag = ?').run(attempt.tag);
-			forgetSettings(db, attempt.tag);
+			forgetSettings(db, attempt.tag, Math.max(now, Date.now()));
 			schedule();
 		});
 		jiraCache.clear();

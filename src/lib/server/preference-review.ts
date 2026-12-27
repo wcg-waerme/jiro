@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 
 const day = 86_400_000;
 const period = 90 * day;
+const due = '(pending = 1 OR anchor <= ? OR anchor > ?)';
 const prepared = new WeakSet<DatabaseSync>();
 
 // One coarse time per existing subject. Never keep a history of visits or
@@ -10,6 +11,9 @@ export function ensureSettings(db: DatabaseSync) {
 	if (prepared.has(db)) return;
 	db.exec(`CREATE TABLE IF NOT EXISTS privacy_settings (
 		tag TEXT PRIMARY KEY, anchor INTEGER NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0,1))
+	) STRICT`);
+	db.exec(`CREATE TABLE IF NOT EXISTS privacy_settings_followup (
+		slot INTEGER PRIMARY KEY CHECK(slot = 1), revision TEXT NOT NULL
 	) STRICT`);
 	prepared.add(db);
 }
@@ -25,9 +29,25 @@ export function touchSettings(db: DatabaseSync, id: string, now = Date.now()) {
 		WHERE anchor < excluded.anchor`).run(id, today, today - period);
 }
 
-export function forgetSettings(db: DatabaseSync, id: string) {
+// Inside the erasure transaction, keep only one installation-wide reminder.
+// Each new outstanding review invalidates any earlier operator decision.
+export function forgetSettings(db: DatabaseSync, id: string, now = Date.now()) {
 	ensureSettings(db);
-	db.prepare('DELETE FROM privacy_settings WHERE tag = ?').run(id);
+	const row = db.prepare(`DELETE FROM privacy_settings WHERE tag = ? RETURNING ${due} AS due`)
+		.get(id, now - period, now);
+	if (row?.due) db.prepare('INSERT OR REPLACE INTO privacy_settings_followup VALUES (1, ?)').run(crypto.randomUUID());
+}
+
+// Also used by read-only checkpoints from installations predating this table.
+export function settingsFollowup(db: DatabaseSync) {
+	if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'privacy_settings_followup'").get()) return undefined;
+	const row = db.prepare('SELECT revision FROM privacy_settings_followup').get();
+	return row ? String(row.revision) : null;
+}
+
+export function acknowledgeFollowup(db: DatabaseSync, revision: string) {
+	const result = db.prepare('DELETE FROM privacy_settings_followup WHERE revision = ?').run(revision);
+	if (!result.changes) throw new Error('Review state changed or no review is due.');
 }
 
 // On inventory activation, prior use of a legacy login is unknown.
@@ -38,9 +58,14 @@ export function enrollSettings(db: DatabaseSync) {
 		SELECT tag, 0, 1 FROM privacy_subjects UNION SELECT tag, 0, 1 FROM privacy_unresolved`);
 }
 
+// Read-only operator counts also work before the first post-upgrade startup.
+export function enrolledSettingsDue(db: DatabaseSync, now: number) {
+	return db.prepare(`SELECT count(*) AS n FROM privacy_settings WHERE ${due}`).get(now - period, now)!.n;
+}
+
 export function settingsDue(db: DatabaseSync, now = Date.now()) {
 	ensureSettings(db);
-	return !!db.prepare('SELECT 1 FROM privacy_settings WHERE pending = 1 OR anchor <= ? OR anchor > ? LIMIT 1')
+	return !!db.prepare(`SELECT 1 FROM privacy_settings_followup UNION ALL SELECT 1 FROM privacy_settings WHERE ${due} LIMIT 1`)
 		.get(now - period, now);
 }
 
@@ -49,7 +74,7 @@ export function settingsDue(db: DatabaseSync, now = Date.now()) {
 export function acknowledgeSettings(db: DatabaseSync, id: string, anchor: number, now = Date.now()) {
 	ensureSettings(db);
 	const result = db.prepare(`UPDATE privacy_settings SET pending = 0, anchor = ?
-		WHERE tag = ? AND anchor = ? AND (pending = 1 OR anchor <= ? OR anchor > ?)`)
+		WHERE tag = ? AND anchor = ? AND ${due}`)
 		.run(Math.floor(now / day) * day, id, anchor, now - period, now);
 	if (!result.changes) throw new Error('Review state changed or no review is due.');
 }

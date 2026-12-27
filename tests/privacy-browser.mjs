@@ -1,4 +1,4 @@
-// After bun run build, run node tests/privacy-browser.mjs [chromium|webkit] [allow|minimize|profiles|access] [runs].
+// After bun run build, run node tests/privacy-browser.mjs [chromium|webkit] [allow|minimize|profiles|access|visibility] [runs].
 // Synthetic loopback fixture. Measures actual network response bodies, including the shell and
 // worker, through the end of each burst. Ready times exclude that settling period.
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ process.env.JIRO_READONLY = '1';
 process.env.JIRO_HOSTS = 'allowed.invalid';
 const { handler } = await import('../build/handler.js');
 const [engine = 'chromium', mode = 'minimize', runs = '3'] = process.argv.slice(2);
-assert(['chromium', 'webkit'].includes(engine) && ['allow', 'minimize', 'profiles', 'access'].includes(mode));
+assert(['chromium', 'webkit'].includes(engine) && ['allow', 'minimize', 'profiles', 'access', 'visibility'].includes(mode));
 assert(Number.isInteger(+runs) && +runs > 0);
 const median = values => {
 	const sorted = values.sort((a, b) => a - b);
@@ -22,11 +22,11 @@ const median = values => {
 	return values.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
 const samples = [];
-for (let i = 0; i < (['profiles', 'access'].includes(mode) ? 1 : +runs); i++) {
+for (let i = 0; i < (['profiles', 'access', 'visibility'].includes(mode) ? 1 : +runs); i++) {
 	const profile = await mkdtemp(join(tmpdir(), 'jiro-privacy-'));
 	let browser, net;
 	try {
-		net = await serve(handler, mode === 'minimize');
+		net = await serve(handler, mode === 'minimize' || mode === 'visibility');
 		// WebKit on macOS can share OPFS across persistent Playwright profiles.
 		// Keep the second device on its own origin, including its offline restart.
 		const second = engine === 'webkit' && mode === 'profiles' ? await net.listen() : net.baseURL;
@@ -42,6 +42,12 @@ for (let i = 0; i < (['profiles', 'access'].includes(mode) ? 1 : +runs); i++) {
 		browser = await launch('single');
 		const page = browser.pages()[0] ?? await browser.newPage();
 		page.setDefaultTimeout(10000);
+		if (mode === 'visibility') {
+			const { checkVisibility } = await import('./privacy-browser/visibility.mjs');
+			await checkVisibility(page, net);
+			console.log(engine + ' passed comment visibility changes without an issue timestamp change');
+			break;
+		}
 		if (mode === 'access') {
 			const { checkAccess } = await import('./privacy-browser/access.mjs');
 			await checkAccess(page, net);

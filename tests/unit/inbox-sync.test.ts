@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import * as db from '#lib/shared/db/db.ts';
 import { FIELDS, normalize } from '#lib/shared/jira/api.ts';
 import { error, me, offline, recover } from '#lib/modules/session/model/session.model.ts';
 import { each, remember, undos } from '#lib/modules/issue/model/edit-history.ts';
@@ -6,8 +7,8 @@ import { draftsFor } from '#lib/modules/issue/model/drafts.model.ts';
 import { IssueAccessLost, loadIssueAccess } from '#lib/modules/issue/model/issue-security.model.ts';
 import { linked, pipelineEvents, loadMr, mrs } from '#lib/modules/issue/model/mr.model.ts';
 import { eventsOf } from '#lib/modules/issue/model/events.ts';
-import { issues, open, seen } from '#lib/modules/issue/model/issue.model.ts';
-import { fillInbox, inbox, inboxItems, unreadInbox } from '#lib/modules/views/model/inbox.model.ts';
+import { issues, open, seen, suspendCommentAccess } from '#lib/modules/issue/model/issue.model.ts';
+import { fillInbox, inbox, inboxItems, notifyInbox, unreadInbox } from '#lib/modules/views/model/inbox.model.ts';
 import { lists } from '#lib/modules/views/model/navigation.model.ts';
 
 const account = { site: 'https://sandbox.invalid', kind: 'cloud' as const, oauth: true, sessionId: 'original', user: { id: 'me', name: 'Me' } };
@@ -406,4 +407,74 @@ test('denial removes old text and links from undo, including a running bulk edit
 		});
 		expect(undos.get().map(u => u.step)).toEqual([{ do: 'all', steps: [keep] }, { do: 'all', steps: [keep] }]);
 	} finally { undos.set(old); }
+});
+
+test('a late detail cannot put a withdrawn mention back into Inbox, even in the same login', async () => {
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<Response>();
+	const note = { id: '1', author, created: new Date().toISOString(), jsdPublic: false, body: '[~accountid:me] Confidential' };
+	const raw = { key, fields: { ...fields, comment: { comments: [note], total: 1 } }, changelog };
+	globalThis.fetch = (async () => { started.resolve(); return release.promise; }) as typeof fetch;
+	const original = issues.get()[key];
+	const pending = fillInbox();
+	await started.promise;
+	suspendCommentAccess();
+	release.resolve(Response.json(raw));
+	await pending;
+	expect(issues.get()[key]).toBe(original);
+	expect(inbox.get()).toEqual([]);
+});
+
+test('withhold only unverified replies, keeping pending work, public replies and other spaces', async () => {
+	const reply = { created: new Date().toISOString(), author, body: '[~accountid:me] Check' };
+	const comments = [{ ...reply, id: '1', jsdPublic: false }, { ...reply, id: '2' },
+		{ ...reply, id: '3', jsdPublic: true }, { ...reply, id: '4', jsdPublic: true, visibility: { type: 'role' } }];
+	const item = normalize({ key, fields: { ...fields, project: { key: 'NEWS', projectTypeKey: 'service_desk' },
+		comment: { comments, total: comments.length } }, changelog });
+	item.detailed = item.updated;
+	const draft = { ...item.comments![0], id: 'pending', pending: true };
+	item.comments!.push(draft);
+	issues.set({ [key]: item });
+	expect(inbox.get().filter(e => e.kind === 'mention')).toHaveLength(4);
+	expect(suspendCommentAccess('ELSE')).toBe(false);
+	expect(issues.get()[key]).toBe(item);
+	expect(suspendCommentAccess('NEWS')).toBe(true);
+	const clean = issues.get()[key];
+	expect(clean.comments).toEqual([item.comments![2], draft]);
+	expect(clean.history).toBe(item.history);
+	expect(clean.detailed).toBeUndefined();
+	expect(inbox.get().filter(e => e.kind === 'mention').map(e => e.id)).toEqual(['c3']);
+	expect(suspendCommentAccess()).toBe(false);
+});
+
+test('minimized system notifications contain no Jira content or tag and cannot open a retired event', async () => {
+	const names = ['document', 'Notification', 'focus', 'localStorage'] as const;
+	const before = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+	const shown: { title: string; options: NotificationOptions; onclick?: () => void }[] = [];
+	class Stub {
+		static permission = 'granted';
+		constructor(public title: string, public options: NotificationOptions) { shown.push(this); }
+		close() {}
+	}
+	let opened = 0;
+	let stop: (() => void) | undefined;
+	try {
+		for (const [i, value] of [{ hidden: true }, Stub, () => {}, { getItem: () => null }].entries())
+			Object.defineProperty(globalThis, names[i], { configurable: true, value });
+		db.verified('minimize');
+		stop = notifyInbox(() => opened++);
+		const note = { id: '1', author, created: new Date(Date.now() + 1000).toISOString(),
+			jsdPublic: false, body: '[~accountid:me] Confidential' };
+		issues.set({ [key]: normalize({ key, fields: { ...fields, comment: { comments: [note], total: 1 } } }) });
+		expect(shown).toHaveLength(1);
+		expect(shown[0].title).toBe('Jiro');
+		expect(shown[0].options).toEqual({ body: 'You have a new notification.' });
+		issues.set({});
+		shown[0].onclick!();
+		expect(opened).toBe(0);
+	} finally {
+		stop?.();
+		db.verified('allow');
+		names.forEach((name, i) => before[i] ? Object.defineProperty(globalThis, name, before[i]!) : Reflect.deleteProperty(globalThis, name));
+	}
 });

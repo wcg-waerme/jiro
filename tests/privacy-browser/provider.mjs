@@ -36,7 +36,10 @@ export async function serve(handler, minimize) {
 			return send({ status, json: {} });
 		}
 		if (path === probe) return send({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" />' });
-		if (path === '/api/privacy') return send({ json: { minimize: state.minimize } });
+		if (path === '/api/privacy') {
+			if (state.holdPolicy) await state.holdPolicy;
+			return send({ json: { minimize: state.minimize } });
+		}
 		if (path === '/api/oauth/finish') return send({ json: {
 			site, kind: 'cloud', user: { id: 'me', name: '' }, oauth: true, sessionId: jira.sessionId
 		} });

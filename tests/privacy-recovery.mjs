@@ -1,4 +1,4 @@
-import { touchSettings, settingsDue, acknowledgeSettings, forgetSettings } from '../src/lib/server/preference-review.ts';
+import { touchSettings, settingsDue, settingsFollowup, acknowledgeFollowup, acknowledgeSettings, forgetSettings } from '../src/lib/server/preference-review.ts';
 // Node 24, real SQLite files, synthetic bindings, no provider connection.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -109,7 +109,7 @@ test('local inventory can be recovered before reporting, retaining an already ov
 	await assert.rejects(capture(to, { ...c, id: 'another' }));
 });
 
-test('inactivity review survives late return, rejects stale approvals and retires only with its subject', t => {
+test('inactivity review survives late returns and erasure, rejecting stale approvals', t => {
 	const { dir, db } = isolated(t);
 	const store = db(dir, 'grants');
 	const first = Math.floor(Date.now() / day) * day - 200 * day;
@@ -124,8 +124,93 @@ test('inactivity review survives late return, rejects stale approvals and retire
 	acknowledgeSettings(store, 'a', due + day, due + day);
 	assert.equal(settingsDue(store, due + day), false);
 	assert.ok(settingsDue(store, due + 89 * day));
-	forgetSettings(store, 'b');
-	assert.equal(settingsDue(store, due + 89 * day), false);
+	forgetSettings(store, 'b', due + 89 * day);
+	const firstRevision = settingsFollowup(store);
+	assert.ok(firstRevision);
+	assert.ok(settingsDue(store, due + 89 * day));
+	touchSettings(store, 'c', due + 89 * day);
+	forgetSettings(store, 'c', due + 89 * day);
+	assert.equal(settingsFollowup(store), firstRevision); // No new review for a current subject.
+	forgetSettings(store, 'a', due + 91 * day);
+	const current = settingsFollowup(store);
+	assert.ok(current);
+	assert.notEqual(current, firstRevision);
+	assert.throws(() => acknowledgeFollowup(store, firstRevision));
+	assert.equal(settingsFollowup(store), current);
+	acknowledgeFollowup(store, current);
+	assert.equal(settingsDue(store, due + 91 * day), false);
+	assert.throws(() => acknowledgeFollowup(store, current));
+});
+
+test('offline acknowledgement is bound to the installation and the reviewed revision', async t => {
+	const { dir, db } = isolated(t);
+	const run = (status, args, client = c.id) => {
+		const result = spawnSync(process.execPath, ['src/lib/server/privacy-followup.ts', ...args], {
+			env: { JIRO_DATA_DIR: dir, JIRO_OAUTH_SITE: c.site, JIRO_OAUTH_CLIENT_ID: client, JIRO_SECRET: c.key },
+			encoding: 'utf8'
+		});
+		assert.equal(result.status, status);
+		assert.doesNotMatch(result.stdout + result.stderr, /account|synthetic|atlassian|\.sqlite/i);
+		if (!status) return JSON.parse(result.stdout);
+	};
+	run(1, ['status']);
+	assert.deepEqual(readdirSync(dir), []);
+	const grants = db(dir, 'grants');
+	grants.exec('CREATE TABLE grants (handle TEXT PRIMARY KEY, expires INTEGER NOT NULL, data TEXT NOT NULL) STRICT');
+	ensureSchedule(grants);
+	(await prepareSubject(grants, c, 'account', Date.now()))();
+	await inventory(grants, c, Date.now());
+	bindInventory(grants, c);
+	const stale = crypto.randomUUID();
+	const status = {
+		revision: null, enrolled: 1, due: 1, nextScheduled: null, unknownAge: 0,
+		openAttempts: 0, backoff: false, settingsReviews: 1
+	};
+	assert.deepEqual(run(0, ['status']), status);
+	const future = Date.now() + day;
+	grants.prepare('INSERT INTO privacy (tag, due) VALUES (?, ?), (?, ?)').run(tag(c, 'account'), future, 'retry', future);
+	assert.deepEqual(run(0, ['status']), {
+		...status, due: 0, nextScheduled: new Date(future).toISOString(), backoff: true
+	});
+	grants.exec('DELETE FROM privacy_subjects');
+	forgetSettings(grants, tag(c, 'account'), Date.now());
+	const revision = settingsFollowup(grants);
+	assert.ok(revision);
+	touchSettings(grants, tag(c, 'other'), Date.now() - 91 * day);
+	assert.deepEqual(run(0, ['status']), { ...status, enrolled: 0, due: 0, backoff: true, revision });
+	run(1, ['acknowledge', stale]);
+	run(1, ['acknowledge', revision], 'other');
+	assert.equal(settingsFollowup(grants), revision);
+	assert.deepEqual(run(0, ['acknowledge', revision]), { revision: null });
+	assert.ok(settingsDue(grants)); // Another subject still needs a review.
+	run(1, ['acknowledge', revision]);
+	assert.deepEqual(run(0, ['status']), { ...status, enrolled: 0, due: 0, backoff: true });
+});
+
+test('legacy checkpoints restore without a reminder but cannot clear a newer one', async t => {
+	const { dir, db } = isolated(t);
+	const grants = db(dir, 'grants');
+	grants.exec('CREATE TABLE grants (handle TEXT PRIMARY KEY, expires INTEGER NOT NULL, data TEXT NOT NULL) STRICT');
+	ensureViews(db(dir, 'views'));
+	ensureUpgrades(db(dir, 'upgrades'));
+	ensureSchedule(grants);
+	await inventory(grants, c, Date.now());
+	bindInventory(grants, c);
+	touchSettings(grants, 'a', Date.now() - 91 * day);
+	forgetSettings(grants, 'a');
+	const pending = await capture(dir, c);
+	acknowledgeFollowup(grants, settingsFollowup(grants));
+	const confirmed = await reconcile(dir, c, pending);
+	const cleared = join(dir, 'cleared');
+	await stage(cleared, c, pending, confirmed, fingerprint(confirmed));
+	assert.equal(settingsFollowup(db(cleared, 'grants')), null);
+	grants.exec('DROP TABLE privacy_settings_followup');
+	await assert.rejects(reconcile(dir, c, pending));
+	const base = await capture(dir, c);
+	const delta = await reconcile(dir, c, base);
+	const legacy = join(dir, 'legacy');
+	await stage(legacy, c, base, delta, fingerprint(delta));
+	assert.equal(settingsFollowup(db(legacy, 'grants')), null);
 });
 
 test('restore applies an independently pinned final inventory and preserves migration decisions', async t => {
@@ -231,6 +316,9 @@ test('restore applies an independently pinned final inventory and preserves migr
 	assert.equal(statSync(target).mode & 0o777, 0o700);
 	for (const file of readdirSync(target)) assert.equal(statSync(join(target, file)).mode & 0o777, 0o600);
 	const staged = db(target, 'grants');
+	const followup = settingsFollowup(grants);
+	assert.ok(followup);
+	assert.equal(settingsFollowup(staged), followup);
 	assert.equal(staged.prepare("SELECT COUNT(*) n FROM sqlite_schema WHERE name='grants'").get().n, 0);
 	const rows = staged.prepare('SELECT * FROM privacy_subjects').all();
 	assert.equal(rows.length, 2);

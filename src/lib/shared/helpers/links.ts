@@ -12,3 +12,14 @@ export function destination(value: unknown, apps = false): URL | null {
 }
 
 export const webUrl = (value: unknown): value is string => !!destination(value);
+
+// These URLs are visible before sign-in. Never publish signed queries or token fragments.
+export function policyLinks(privacy?: unknown, terms?: unknown) {
+	const documentUrl = (value: unknown) => {
+		const url = destination(value);
+		return url?.protocol === 'https:' && !url.search && !url.hash ? url.href : undefined;
+	};
+	const notice = documentUrl(privacy);
+	const conditions = documentUrl(terms);
+	return { ...(notice && { privacy: notice }), ...(conditions && { terms: conditions }) };
+}

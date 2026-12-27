@@ -1,4 +1,5 @@
 import { atom, computed } from 'nanostores';
+import { canCache } from '#lib/shared/db/db.ts';
 import type { Issue } from '#lib/shared/jira/api.ts';
 import { me, offline } from '#lib/modules/session/model/session.model.ts';
 import { issues, look, readInboxIssue, seen } from '#lib/modules/issue/model/issue.model.ts';
@@ -72,10 +73,16 @@ export function notifyInbox(onclick: (key: string) => void) {
 			told.add(id);
 			if (!fresh(seen.get(), e) || inboxFolder(e, inboxTriage.get()[e.key], triageNow.get()) !== 'Inbox') continue;
 			if (!document.hidden || typeof Notification === 'undefined' || Notification.permission !== 'granted') continue;
-			const n = new Notification(`${e.key} ${issues.get()[e.key]?.summary ?? ''}`, { body: e.kind === 'mention' ? `${e.who?.name ?? 'Someone'}: ${e.text}` : e.text, tag: id });
+			const account = me.get();
+			const { key, id: eventId } = e;
+			const n = account?.oauth && !canCache()
+				? new Notification('Jiro', { body: 'You have a new notification.' })
+				: new Notification(`${e.key} ${issues.get()[e.key]?.summary ?? ''}`, { body: e.kind === 'mention' ? `${e.who?.name ?? 'Someone'}: ${e.text}` : e.text, tag: id });
 			n.onclick = () => {
-				focus();
-				onclick(e.key);
+				if (sameSession(account) && inbox.get().some(item => item.key === key && item.id === eventId)) {
+					focus();
+					onclick(key);
+				}
 				n.close();
 			};
 		}

@@ -6,6 +6,7 @@
 	import { finishUpgrade, lastSite, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
 	import { AtlassianSetup } from '#lib/modules/session/components/atlassian-setup/index.ts';
 	import { AtlassianUpgrade } from '#lib/modules/session/components/atlassian-upgrade/index.ts';
+	import { PolicyLinks } from '#lib/modules/session/components/policy-links/index.ts';
 
 	// one more site: the one shown is still there to go back to
 	const adding = !!lastSite.get();
@@ -157,5 +158,6 @@
 				</button>
 			{/if}
 		</form>
+		<PolicyLinks />
 	</div>
 </div>

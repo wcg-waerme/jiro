@@ -1,3 +1,5 @@
+import type { Issue } from './api.ts';
+
 // Use the full detail shape to decide whether a separate comment page can
 // share the issue's retention window. Search and permission probes are partial.
 export const issueDetailQuery = '?fields=*all&expand=names,schema';
@@ -24,4 +26,14 @@ export function ordinaryAccess(fields?: {
 	return fields?.security === null && spaceKind(fields.project?.projectTypeKey) === 'ordinary' &&
 		restriction?.shouldDisplay === false && Object.keys(restriction).length === 2 &&
 		typeof rules === 'object' && rules !== null && !Array.isArray(rules) && !hasRestrictions(restriction);
+}
+
+// A role or agent change can hide a reply without changing the issue's
+// timestamp. A local draft is not evidence about the sender's current access.
+export function withoutPrivateComments(issue: Issue): Issue {
+	if (!issue.comments?.length) return issue;
+	const ordinary = spaceKind(issue.project?.type) === 'ordinary';
+	const comments = issue.comments.filter(c => c.pending ||
+		(!c.restricted && c.jsdPublic !== false && (ordinary || c.jsdPublic === true)));
+	return comments.length === issue.comments.length ? issue : { ...issue, comments, detailed: undefined };
 }

@@ -3,6 +3,7 @@ import { holdUpdate } from '#lib/shared/helpers/update-lock.ts';
 import { api, attachment, dur, type Attachment, type Comment, type Issue, type Link, type LinkType, type Ref, type Rich, type Sprint, type User } from '#lib/shared/jira/api.ts';
 import { change, editor, rebuild, type Change, type Opt } from '#lib/shared/jira/fields.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
+import { readGuard } from './issue-reads.ts';
 import { editable, issues, mediaIdOf, open, path, put, sprintChange, sprintField } from './issue.model.ts';
 import type { Group, Grouping } from './grouping.ts';
 import { queue, send } from './queue.model.ts';
@@ -73,13 +74,14 @@ export const undo = () => undoLast(apply);
  */
 async function edit(key: string, local: Partial<Issue>, body: unknown, label: string, rich = false, back?: Step) {
 	const before = issues.get()[key];
+	const current = readGuard(key);
 	put({ ...before, ...local });
 	const forget = back ? remember(key, label, back) : () => {};
 	try {
 		await send(key, 'PUT', path(key, rich), body, label);
 	} catch (e) {
 		forget();
-		put(before);
+		if (current()) put(before);
 		throw e;
 	}
 }
@@ -196,11 +198,12 @@ export async function comment(key: string, body: Rich, queued?: () => void, pare
 /** Puts `comments` on the issue at once, then sends the write; Jira's refusal puts the old ones back and throws. */
 async function rewrite(key: string, comments: (all: Comment[]) => Comment[], method: string, id: string, body: unknown, label: string) {
 	const before = issues.get()[key];
+	const current = readGuard(key);
 	put({ ...before, comments: comments(before.comments ?? []) });
 	try {
 		if (!(await send(key, method, `${path(key, true)}/comment/${id}`, body, label))) return;
 	} catch (e) {
-		put({ ...issues.get()[key], comments: before.comments });
+		if (current()) put({ ...issues.get()[key], comments: before.comments });
 		throw e;
 	}
 	await open(key, true);

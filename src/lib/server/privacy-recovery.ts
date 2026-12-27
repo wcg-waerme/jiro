@@ -1,4 +1,4 @@
-import { ensureSettings } from './preference-review.ts';
+import { ensureSettings, settingsFollowup } from './preference-review.ts';
 // Offline only. Take logical, authenticated checkpoints without copying a session DB,
 // a journal or reusable credentials. Read from a quiesced, inventoried installation.
 import { createHash, createHmac } from 'node:crypto';
@@ -17,9 +17,10 @@ type Binding = { id: string; site: string; key: string };
 type Subject = { account: string; oldest: number; inactive: number | null; preferences?: { anchor: number; pending: number } };
 type Schedule = { tag: string; due: number; lastSuccess: number | null };
 type View = { cloud: string; id: string; symbol: string; revision: string; defaults: string | null };
-type Snapshot = { captured: number; alerts: ReturnType<typeof alertState>; subjects: Subject[]; schedules: Schedule[]; views: View[]; upgrades: string[] };
-type Reconciliation = {
-	base: string; captured: number; alerts: Snapshot['alerts'];
+type State = { captured: number; alerts: ReturnType<typeof alertState>; followup?: string | null };
+type Snapshot = State & { subjects: Subject[]; schedules: Schedule[]; views: View[]; upgrades: string[] };
+type Reconciliation = State & {
+	base: string;
 	subjects: (Subject | number)[]; schedules: (Schedule | number)[]; views: (View | number)[]; upgrades: string[];
 };
 
@@ -114,7 +115,9 @@ async function register(db: DatabaseSync, c: Binding, captured: number) {
 		timestamp(row.due);
 		if (row.lastSuccess !== null) check(timestamp(row.lastSuccess, captured) < row.due);
 	}
-	return { subjects, schedules };
+	const followup = settingsFollowup(db);
+	check(followup == null || uuid.test(followup));
+	return { subjects, schedules, followup };
 }
 
 async function readState(dir: string, c: Binding): Promise<Snapshot> {
@@ -178,14 +181,20 @@ function reconcileSchedules(before: Snapshot, after: Snapshot) {
 	}
 }
 
+// Legacy pairs omit this field. Only a verified newer cutoff can clear a marker.
+function checkFollowup(before: State, after: State) {
+	check(after.followup === undefined ? !before.followup : after.followup === null || uuid.test(after.followup));
+}
+
 export async function reconcile(dir: string, c: Binding, base: string) {
 	const before: Snapshot = await decode(base, recoveryKey(c, 'capture'));
 	const after = await readState(dir, c);
 	check(after.captured >= before.captured);
 	reconcileSchedules(before, after);
+	checkFollowup(before, after);
 	const previous = new Set(before.upgrades);
 	const delta: Reconciliation = {
-		base: fingerprint(base), captured: after.captured, alerts: after.alerts,
+		base: fingerprint(base), captured: after.captured, alerts: after.alerts, followup: after.followup,
 		subjects: changes(before.subjects, after.subjects),
 		schedules: changes(before.schedules, after.schedules),
 		views: changes(before.views, after.views),
@@ -223,6 +232,7 @@ export async function stage(dir: string, c: Binding, base: string, delta: string
 	const before: Snapshot = await decode(base, recoveryKey(c, 'capture'));
 	const after: Reconciliation = await decode(delta, recoveryKey(c, 'reconcile'));
 	check(after.base === fingerprint(base) && after.captured >= before.captured);
+	checkFollowup(before, after);
 	const rows = resolve(before.subjects, after.subjects);
 	const subjects = await Promise.all(rows.map(async ({ account, oldest, inactive }) =>
 		[tag(c, account), await seal(JSON.stringify({ account }), c.key), oldest, inactive ?? after.captured] as const));
@@ -247,6 +257,7 @@ export async function stage(dir: string, c: Binding, base: string, delta: string
 			ensureSubjects(db);
 			const add = db.prepare('INSERT INTO privacy_subjects (tag,data,oldest,inactive) VALUES (?,?,?,?)');
 			ensureSettings(db);
+			if (after.followup) db.prepare('INSERT INTO privacy_settings_followup VALUES (1, ?)').run(after.followup);
 			const settings = db.prepare('INSERT INTO privacy_settings (tag,anchor,pending) VALUES (?,?,?)');
 			for (const [index, subject] of subjects.entries()) {
 				add.run(...subject);

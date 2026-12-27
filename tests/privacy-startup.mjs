@@ -41,7 +41,14 @@ try {
 	assert.throws(() => requireInventory(db, { ...client, id: 'other' }));
 	requireInventory(db, client);
 	let sent = 0, renewed = 0;
+	const alerts = [];
 	globalThis.fetch = async (url, init) => {
+		if (String(url) === process.env.JIRO_PRIVACY_ALERT_URL) {
+			assert.equal(init.headers.Authorization === 'Bearer ' + process.env.JIRO_PRIVACY_ALERT_TOKEN, true);
+			assert.ok(init.headers['Idempotency-Key']);
+			alerts.push(JSON.parse(init.body));
+			return new Response(null, { status: 204 });
+		}
 		if (url === 'https://auth.atlassian.com/oauth/token') {
 			const body = JSON.parse(init.body);
 			assert.equal(body.grant_type, 'refresh_token');
@@ -68,6 +75,10 @@ try {
 	const probe = () => direct('http://127.0.0.1:' + server.address().port + '/api/health/privacy', { redirect: 'error' });
 	const healthy = await probe();
 	assert.equal(healthy.status, 204);
+	assert.deepEqual(alerts, [{
+		source: 'jiro.privacy.settings', state: 'unavailable', reason: 'review',
+		recipient: process.env.JIRO_PRIVACY_ALERT_RECIPIENT
+	}]);
 	assert.equal(healthy.headers.get('cache-control'), 'no-store');
 	assert.equal(await healthy.text(), '');
 	delete process.env.JIRO_PRIVACY_ALERT_TOKEN;

@@ -11,6 +11,8 @@ import {
 	expireUntracked, inventory, prepareRemoval, prepareSubject, privacyGeneration, reconcileAge, reconcileAttempt, report, ReportingError, tag
 } from '../src/lib/server/privacy.ts';
 import { privacyMonitor } from '../src/lib/server/report-health.ts';
+import { createWorker } from '../src/lib/server/privacy-worker.ts';
+import { acknowledgeFollowup, settingsDue, settingsFollowup, touchSettings } from '../src/lib/server/preference-review.ts';
 import './privacy-alerts.mjs';
 
 const site = 'https://demo.atlassian.net';
@@ -39,6 +41,49 @@ function fixture(t, file = ':memory:') {
 	const handles = () => db.prepare('SELECT handle FROM grants').all().map(row => row.handle);
 	return { add, calls, run, handles, db };
 }
+
+for (const status of ['updated', 'closed']) test(status + ' cannot resolve an outstanding settings review', async t => {
+	const dir = mkdtempSync(join(tmpdir(), 'jiro-privacy-review-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, 'fixture.sqlite');
+	const { db, calls, add, handles } = fixture(t, file);
+	await add('one');
+	const events = [];
+	const check = async (store, at) => {
+		const worker = createWorker(event => events.push(event), () => at);
+		await worker.check(onReview => report(store, { ...c, onReview }, async () => 'Bearer synthetic', at), () => store);
+		assert.ok(worker.healthy());
+	};
+	await check(db, now); // Unknown activity, unchanged at the provider.
+	assert.deepEqual(events.map(e => [e.source, e.state]), [['jiro.privacy.settings', 'unavailable']]);
+	fixture.response = () => Response.json({ accounts: [{ accountId: 'one', status }] });
+	const at = now + 8 * day;
+	await check(db, at);
+	assert.deepEqual(handles(), []);
+	assert.equal(db.prepare('SELECT 1 FROM privacy_subjects').get(), undefined);
+	assert.equal(db.prepare('SELECT 1 FROM privacy_settings').get(), undefined);
+	assert.equal(events.some(e => e.state === 'recovered'), false);
+	assert.ok(settingsDue(db, at));
+	const revision = settingsFollowup(db);
+	assert.ok(revision);
+	assert.deepEqual({ ...db.prepare('SELECT * FROM privacy_settings_followup').get() }, { slot: 1, revision });
+	db.close();
+	const restarted = new DatabaseSync(file);
+	t.after(() => restarted.close());
+	await check(restarted, at);
+	(await prepareSubject(restarted, c, 'one', now))();
+	touchSettings(restarted, tag(c, 'one'), at); // A returning device cannot acknowledge a review.
+	await check(restarted, at);
+	assert.equal(calls.length, 2);
+	assert.equal(events.some(e => e.state === 'recovered'), false);
+	assert.ok(settingsDue(restarted, at));
+	acknowledgeFollowup(restarted, revision);
+	await check(restarted, at);
+	assert.equal(settingsDue(restarted, at), false);
+	assert.deepEqual(events.filter(e => e.state === 'recovered'), [
+		{ source: 'jiro.privacy.settings', state: 'recovered', reason: 'ok' }
+	]);
+});
 
 test('a process restart after lost delivery must not repeat a possibly accepted report', async t => {
 	const dir = mkdtempSync(join(tmpdir(), 'jiro-privacy-interrupt-'));
@@ -91,6 +136,20 @@ for (const result of ['unchanged', 'updated', 'closed']) test('offline reconcili
 	assert.equal(calls.length, 2);
 });
 
+test('a settings review that became due while delivery was uncertain survives reconciliation', async t => {
+	const { db, add, run } = fixture(t);
+	await add('one');
+	touchSettings(db, tag(c, 'one'), now - 88 * day);
+	fixture.response = () => new Response('{');
+	await assert.rejects(run(), { reason: 'invalid' });
+	assert.equal(settingsDue(db, now), false);
+	const attempt = db.prepare('SELECT * FROM privacy_attempts').get();
+	await reconcileAttempt(db, c, attempt, {
+		result: 'closed', acceptedAt: attempt.started, cycleDays: 7
+	}, now + 3 * day);
+	assert.ok(settingsFollowup(db));
+});
+
 test('a failed schedule write cannot partially erase a grant or release a pending attempt', async t => {
 	const { db, calls, add, run, handles } = fixture(t);
 	const original = await add('one');
@@ -103,6 +162,8 @@ test('a failed schedule write cannot partially erase a grant or release a pendin
 	assert.equal(calls.length, 1);
 	assert.deepEqual(handles(), [original]);
 	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM privacy_subjects').get().n, 1);
+	assert.equal(settingsFollowup(db), null);
+	assert.equal(db.prepare('SELECT pending FROM privacy_settings').get().pending, 1);
 });
 
 for (const status of [204, 429, 503]) test('restart respects persisted ' + status + ' timing across a new authorization', async t => {
@@ -509,4 +570,41 @@ test('an uncertain transient report stays recoverable after eviction without per
 	assert.equal(flush.mock.callCount(), 1);
 	assert.equal(db.prepare('SELECT due FROM privacy WHERE tag=?').get(attempt.tag).due, evidence.acceptedAt + 8 * day);
 	assert.equal(db.prepare('SELECT count(*) n FROM privacy_attempts').get().n, 0);
+});
+
+test('a lapsed designated session alarms once and a new session resumes only due reports', async t => {
+	const { add, calls, db, handles } = fixture(t);
+	(await prepareSubject(db, c, 'waiting', now))();
+	let at = now;
+	let expected = await add('owner');
+	const events = [];
+	const worker = createWorker(event => {
+		if (event.source === 'jiro.privacy') events.push(event);
+		return true;
+	}, () => at);
+	const pass = () => worker.check(onReview => report(db, { ...c, reporter: 'owner', onReview }, async handle => {
+		assert.equal(handle, expected);
+		return 'Bearer synthetic';
+	}, at), () => db);
+	fixture.response = () => new Response(null, { status: 204, headers: { 'Cycle-Period': '9' } });
+	await pass();
+	assert.equal(calls.length, 2);
+	at += 8 * day;
+	await pass();
+	assert.equal(calls.length, 2);
+	at = now + 31 * day;
+	await pass();
+	await pass();
+	assert.equal(worker.healthy(), false);
+	assert.deepEqual(handles(), []);
+	assert.equal(calls.length, 2);
+	assert.deepEqual(events, [{ source: 'jiro.privacy', state: 'unavailable', reason: 'no-session' }]);
+	expected = await add('owner', { collected: at, expiry: at + 30 * day });
+	at++;
+	await pass();
+	assert.equal(worker.healthy(), true);
+	await pass();
+	assert.equal(calls.length, 4);
+	assert.equal(events.length, 2);
+	assert.deepEqual(events[1], { source: 'jiro.privacy', state: 'recovered', reason: 'ok' });
 });
