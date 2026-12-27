@@ -1,4 +1,4 @@
-import { planningKey, planningResource } from '#lib/shared/jira/planning.ts';
+import { planningKey, planningResource } from '#lib/shared/jira/planning-identity.ts';
 import type { ActivityPage, GraphPage, PlanningItem, PlanningKind } from '#lib/shared/jira/planning-directory.ts';
 import { boundedBody } from './jira-read.ts';
 

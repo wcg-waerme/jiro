@@ -1,4 +1,5 @@
 import { ref, type Issue, type Ref } from './api.ts';
+import { planningKey as validKey, planningResource as resource } from './planning-identity.ts';
 
 export type PlanningLink = {
 	field: string;
@@ -14,10 +15,8 @@ type Fields = Record<string, unknown>;
 // Jira's system "project" is a Space. A display name, an issue key or a field
 // named "Goals" is not evidence of an Atlassian Home relationship.
 const customField = /^customfield_([1-9]\d{0,18})$/;
-const resource = /^ari:cloud:townsquare:([a-zA-Z0-9][a-zA-Z0-9-]{0,127}):(goal|project)\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})$/;
 const goalField = 'com.atlassian.jira.plugin.system.customfieldtypes:goals';
 export { resource as planningResource, customField as planningField, validKey as planningKey, goalField };
-const validKey = (key: unknown): key is string => typeof key === 'string' && /^[A-Z][A-Z0-9_]{0,63}-\d{1,20}$/.test(key);
 
 function linkOf(field: string, value: unknown, goals: boolean): PlanningLink | undefined {
 	// The Cloud Goals field can be an array of objects with only an ARI in id.
