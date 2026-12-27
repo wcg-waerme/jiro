@@ -1,9 +1,13 @@
 <script lang="ts">
+	import BookOpen from '@lucide/svelte/icons/book-open';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import PenLine from '@lucide/svelte/icons/pen-line';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { tick } from 'svelte';
 	import { JiraError, type Issue } from '#lib/shared/jira/api.ts';
+	import { features, me } from '#lib/modules/session/model/index.ts';
+	import { confluencePageId } from '#lib/shared/jira/confluence.ts';
+	import Preview from './preview.svelte';
 	import { open } from '#lib/modules/issue/model/index.ts';
 	import RelatedSection from '#lib/modules/issue/components/issue-detail/related-section.svelte';
 	import { destination, webLinks, writeLink, removeLink, type WebLink } from '#lib/modules/issue/model/web-links.ts';
@@ -16,6 +20,8 @@
 	let error = $state('');
 	const issueKey = $derived(issue.key);
 	let refreshing = $state(false), denied = $state(false);
+	let preview = $state.raw<{ link: WebLink; id: string; owner: HTMLButtonElement }>();
+	const site = $derived($features.confluence && $me?.oauth && $me.sessionId ? $me.site : undefined);
 	let revision = 0;
 	async function refresh(key: string) {
 		const id = ++revision;
@@ -38,6 +44,7 @@
 	$effect(() => {
 		// A refreshed issue with the same key must not discard an unfinished link.
 		edit = null;
+		preview = undefined;
 		links = [];
 		unavailable = false;
 		void refresh(issueKey);
@@ -82,6 +89,7 @@
 	{#if links.length}
 		{#each links as link (link.id)}
 			{@const dest = destination(link.url)}
+			{@const id = site && confluencePageId(dest, site)}
 			<div class="group/link flex min-w-0 items-center gap-1">
 				{#if dest}
 					<a href={dest.href} target="_blank" rel="noopener noreferrer" title={link.url} class="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 hover:text-link pointer-coarse:min-h-11">
@@ -91,6 +99,12 @@
 					</a>
 				{:else}
 					<span class="min-w-0 flex-1 truncate text-text-muted">{link.title} · Unsupported URL</span>
+				{/if}
+				{#if id && !edit && !unavailable}
+					<button class={action} aria-haspopup="dialog" disabled={busy} title="Preview in Jiro"
+						aria-label="Preview Confluence page {link.title}" onclick={e => preview = { id, link, owner: e.currentTarget }}>
+						<BookOpen class="size-icon-sm" />
+					</button>
 				{/if}
 				{#if !link.managed && !edit}
 					<div class="flex opacity-0 group-hover/link:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
@@ -119,3 +133,7 @@
 		</form>
 	{/if}
 </RelatedSection>
+
+{#if preview && site && !unavailable && links.includes(preview.link)}
+	<Preview id={preview.id} owner={preview.owner} onclose={() => preview = undefined} />
+{/if}

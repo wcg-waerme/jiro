@@ -1,4 +1,7 @@
 <script lang="ts">
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import Link from '@lucide/svelte/icons/link';
+	import { planningSaving } from '#lib/modules/views/model/index.ts';
 	import Box from '@lucide/svelte/icons/box';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Target from '@lucide/svelte/icons/target';
@@ -7,8 +10,9 @@
 	import Completion from './completion.svelte';
 	import Feed from './feed.svelte';
 
-	let { state, open, issues, activity, more, refresh }: {
+	let { state, open, actions, issues, activity, more, refresh }: {
 		state: PlanningState;
+		actions?: (mode: 'edit' | 'link', owner: HTMLButtonElement) => void;
 		open: (item: PlanningItem) => void;
 		issues: () => void;
 		activity: () => void;
@@ -19,6 +23,7 @@
 	const item = $derived(state.selected);
 	const goal = $derived(state.kind === 'goal');
 	const other = $derived(goal ? 'Projects' : 'Goals');
+	const tool = 'ml-auto flex min-h-control shrink-0 items-center gap-1.5 rounded-md px-2 text-small text-text-muted hover:bg-hover hover:text-text disabled:opacity-50 pointer-coarse:min-h-11';
 	const action = 'flex min-h-row w-full items-center gap-2 rounded-md px-2 text-left hover:bg-hover pointer-coarse:min-h-11';
 </script>
 
@@ -44,6 +49,11 @@
 			<div class="flex items-center gap-2 text-small text-text-muted">
 				{#if goal}<Target class="size-icon shrink-0 text-accent" />Goal{:else}<Box class="size-icon shrink-0 text-accent" />Project{/if}
 				{#if item.key && item.key !== item.label}<span class="truncate">{item.key}</span>{/if}
+				{#if actions}
+					<button class={tool} aria-haspopup="dialog" disabled={$planningSaving} onclick={e => actions?.('edit', e.currentTarget)}>
+						<Pencil class="size-icon-sm" />Edit {state.kind}
+					</button>
+				{/if}
 			</div>
 			<h1 class="mt-1 text-xl leading-tight font-semibold wrap-anywhere md:text-2xl">{item.label}</h1>
 			{#if item.status || item.targetDate || item.progress != null}
@@ -92,7 +102,14 @@
 	<Feed feed={state.jira} name="issues" missing="No visible Jira field for this {state.kind}." more={() => more('jira')} {refresh} />
 	{#if item}
 		<section class="mt-4 border-t pt-3" aria-label={other}>
-			<h2 class="mb-1 px-2 font-medium">{other}</h2>
+			<div class="mb-1 flex items-center px-2">
+				<h2 class="font-medium">{other}</h2>
+				{#if actions}
+					<button class={tool} aria-haspopup="dialog" disabled={$planningSaving} onclick={e => actions?.('link', e.currentTarget)}>
+						<Link class="size-icon-sm" />Link {goal ? 'project' : 'goal'}
+					</button>
+				{/if}
+			</div>
 			{#each state.related as entry (entry.id)}
 				<button class={action} title={entry.label} onclick={() => open(entry)}>
 					{@render link(entry)}
@@ -101,7 +118,7 @@
 				</button>
 			{:else}
 				{#if !state.graph.loading && !state.jira.loading && !state.graph.unavailable && !state.jira.unavailable}
-					<p class="px-2 py-1 text-small text-text-muted">{state.native && goal ? 'No related projects found.' : 'No ' + other.toLowerCase() + ' found through shared issues.'}</p>
+					<p class="px-2 py-1 text-small text-text-muted">{state.native ? 'No related ' + other.toLowerCase() + ' found.' : 'No ' + other.toLowerCase() + ' found through shared issues.'}</p>
 				{/if}
 			{/each}
 		</section>

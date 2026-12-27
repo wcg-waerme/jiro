@@ -13,7 +13,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { tick, untrack } from 'svelte';
-	import { connectPlanning } from '#lib/modules/app/model/upgrade.model.ts';
+	import { features } from '#lib/modules/session/model/index.ts';
 	import { emptyPlanning, planningReader, visiblePlanning } from '#lib/modules/views/model/planning.model.ts';
 	import { Planning } from '#lib/modules/views/components/planning/index.ts';
 	import { openPlanning, planningTarget } from '#lib/modules/views/components/planning/navigation.ts';
@@ -31,7 +31,6 @@
 	let position: Position;
 	let screen = $state.raw(untrack(() => emptyPlanning(kind, false)));
 	let options = $state.raw<PlanningOptions>({});
-	let connecting = $state(false);
 	let revision = $state(0);
 	let visible = $state(!document.hidden && navigator.onLine);
 	const identity = $derived(JSON.stringify([$me?.site, $me?.user.id, $me?.sessionId]));
@@ -109,25 +108,13 @@
 			(screen.children.includes(item) || screen.related.some(i => i.id === item.id && i.direct));
 		return openPlanning(item, direct ? screen.selected?.id : undefined);
 	}
-	async function connectAccount() {
-		connecting = true;
-		try { await connectPlanning(kind === 'goal' ? 'goals' : 'projects'); }
-		catch (error) { connecting = false; report(error); }
-	}
 </script>
 
 <svelte:document onvisibilitychange={refresh} />
 <svelte:window onpagehide={() => visible = false} onpageshow={wake} onfocus={wake} onoffline={() => visible = false} ononline={refresh} />
 
-{#snippet connect()}
-	<button class="min-h-control max-w-40 truncate rounded-md border px-2 text-small hover:bg-hover pointer-coarse:min-h-11"
-		disabled={connecting} onclick={connectAccount} title="Connect Atlassian Goals and Projects with read access">
-		{connecting ? 'Connecting…' : 'Connect Atlassian'}
-	</button>
-{/snippet}
-
-{#key address}
+{#key identity + address}
 	<Planning state={screen} {back} {onmenu} {onissue} {options} {refresh} {open} {copy} list={openPlanning}
-		connect={screen.connect ? connect : undefined} more={(source) => reader?.more(source)}
+		canWrite={$features.write} more={(source) => reader?.more(source)}
 		{change} />
 {/key}

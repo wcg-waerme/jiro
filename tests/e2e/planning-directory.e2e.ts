@@ -167,6 +167,7 @@ test('connected Goals merge by ARI, page independently and distinguish direct li
 			next: cursor ? undefined : 'updates2'
 		} });
 		if (section === 'risks') return route.fulfill({ json: { notes: [{ summary: 'Need another week' }] } });
+		if (req.postDataJSON().relatedProject === direct.id) return route.fulfill({ json: { items: linked ? [native] : [] } });
 		if (id === direct.id) return route.fulfill({ json: { items: [direct] } });
 		if (id === child.id) return route.fulfill({ json: { items: [child] } });
 		if (memberKey && relatedGoal === goal) return route.fulfill({ json: {
@@ -257,46 +258,52 @@ test('a session rejection on a continuation hides all planning results and rejec
 	await expect(planning(page).getByText(native.label)).toHaveCount(0);
 });
 
-test('adding planning consent returns the current account to Projects', async ({ page }) => {
+test('one workspace sign-in covers all products, old sessions keep linked work pending renewal', async ({ page }) => {
 	const { jira } = await planningJira(page);
-	await oauth(page, jira.sessionId);
-	let connected = false;
-	await page.route('**/api/planning', route => route.fulfill(connected
-		? { json: { items: [{ ...project, kind: 'project', label: 'Native project' }] } }
-		: { status: 428, json: {} }));
-	await page.route('**/api/oauth', route => route.request().method() === 'POST'
-		? route.fulfill({ json: { url: '/login?oauth=planning' } }) : route.fallback());
-	await page.route('**/api/oauth/finish', route => {
-		expect(route.request().postDataJSON()).toEqual({ planning: true });
-		connected = true;
-		return route.fulfill({ json: { destination: 'projects' } });
-	});
-	await sidebar(page, 'Projects').click();
-	await page.getByRole('button', { name: 'Connect Atlassian' }).click();
-	await expect(planning(page).getByText('Native project')).toBeVisible();
-	expect(jira.writes).toEqual([]);
-});
-
-test('missing planning consent offers connection and keeps Jira-linked projects visible', async ({ page }) => {
-	const { jira } = await planningJira(page);
-	await page.route('**/api/planning', route => route.fulfill({ status: 428, json: {} }));
-	await oauth(page, jira.sessionId);
+	const site = 'https://demo.atlassian.net';
 	let authorizations = 0;
+	let renew = true;
+	await page.route('**/api/planning', route => route.fulfill(renew
+		? { status: 428, json: {} }
+		: { json: { items: [{ ...project, kind: 'project', label: 'Native project' }] } }));
+	await oauth(page, jira.sessionId);
+	const key = 'jiro.session.' + site;
+	const marker = await page.evaluate(key => localStorage.getItem(key), key);
+	expect(marker).toBeTruthy();
+	await page.route('**/api/oauth/finish', route => route.fulfill({ json: {
+		user: { id: 'me', name: 'Egor Tester' }, sessionId: jira.sessionId, site, kind: 'cloud', oauth: true, renewed: true
+	} }));
 	await page.route('**/api/oauth', route => {
-		if (route.request().method() !== 'POST') return route.fallback();
+		const req = route.request();
+		expect(req.headers()['x-jiro-session']).toBe(jira.sessionId);
+		if (req.method() === 'GET') return route.fulfill({ json: {
+			site, features: { planning: !renew, write: !renew, confluence: !renew, assets: !renew, renew }
+		} });
 		authorizations++;
-		expect(route.request().postDataJSON()).toEqual({ planning: 'projects' });
-		expect(route.request().headers()['x-jiro-session']).toBe(jira.sessionId);
-		return route.fulfill({ status: 409, json: {} });
+		expect(req.postDataJSON()).toEqual({ site, account: 'me' });
+		if (authorizations === 1) return route.fulfill({ status: 409, json: {} });
+		renew = false;
+		return route.fulfill({ json: { url: '/login?oauth=finish' } });
 	});
+	await page.reload();
+	const login = page.getByRole('button', { name: 'Sign in with Atlassian', exact: true });
+	await expect(login).toBeVisible();
 	await sidebar(page, 'Projects').click();
-	await expect(page.getByRole('button', { name: /Connect Atlassian/i })).toBeVisible();
 	await expect(planning(page).getByRole('button', { name: /Redesign/ })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Connect Atlassian' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'New project' })).toHaveCount(0);
 	expect(authorizations).toBe(0);
-	await page.getByRole('button', { name: /Connect Atlassian/i }).click();
-	await expect.poll(() => authorizations).toBe(1);
-	await expect(page.getByRole('button', { name: /Connect Atlassian/i })).toBeEnabled();
-	await expect(planning(page).getByRole('button', { name: /Redesign/ })).toBeVisible();
+	await login.click();
+	await expect(page.getByText(/connection changed/i)).toBeVisible();
+	await expect(login).toBeEnabled();
+	await login.click();
+	await expect(page.getByRole('heading', { name: 'My issues' })).toBeVisible();
+	expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(marker);
+	await sidebar(page, 'Projects').click();
+	await expect(planning(page).getByText('Native project')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'New project' })).toBeVisible();
+	await expect(login).toHaveCount(0);
+	expect(authorizations).toBe(2);
 	expect(jira.writes).toEqual([]);
 });
 

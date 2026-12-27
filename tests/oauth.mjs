@@ -28,6 +28,9 @@ if (contentOnly) {
 delete process.env.JIRO_PRIVACY_MINIMIZE;
 delete process.env.JIRO_READONLY;
 delete process.env.JIRO_PLANNING;
+delete process.env.JIRO_PLANNING_WRITE;
+delete process.env.JIRO_ASSETS;
+delete process.env.JIRO_CONFLUENCE;
 delete process.env.JIRO_DEMO;
 delete process.env.JIRO_PRIVACY_REPORTING;
 const { handler } = await import('../build/handler.js');
@@ -75,6 +78,10 @@ globalThis.fetch = async (target, init) => {
 			...who === 'wrong' ? [] : [{ url: site, id: who === 'second' ? other : tenant, scopes: ['read:jira-work'] }]]);
 	}
 	if (url.pathname === '/graphql' && planning.graph) return planning.graph(init, who);
+	if (planning.product && !url.pathname.endsWith('/myself')) {
+		const response = await planning.product(url, init, who);
+		if (response) return response;
+	}
 	const prefix = '/ex/jira/' + (who === 'second' ? other : tenant) + '/rest/';
 	assert.ok(url.pathname.startsWith(prefix));
 	const path = url.pathname.slice(prefix.length);
@@ -125,11 +132,11 @@ async function sessionGrant(headers) {
 	} finally { db.close(); }
 }
 
-async function login(account) {
+async function login(account, expected = SCOPES) {
 	const start = await request('oauth', 'POST');
 	const location = new URL((await start.json()).url);
 	assert.equal(location.origin, 'https://auth.atlassian.com');
-	assert.equal(location.searchParams.get('scope'), SCOPES);
+	assert.equal(location.searchParams.get('scope'), expected);
 	const scopes = location.searchParams.get('scope').split(' ');
 	for (const scope of ['offline_access', 'read:jql:jira', 'read:project-category:jira', 'write:project-role:jira', 'delete:project-role:jira'])
 		assert.ok(scopes.includes(scope));

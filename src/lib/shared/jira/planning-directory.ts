@@ -40,7 +40,6 @@ export type PlanningState = {
 	graph: PlanningFeed;
 	childrenFeed: PlanningFeed;
 	native: boolean;
-	connect?: boolean;
 	activity?: Record<Section, { notes: ActivityPage['notes']; feed: PlanningFeed }>;
 };
 

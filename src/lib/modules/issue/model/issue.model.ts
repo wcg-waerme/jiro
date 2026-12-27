@@ -1,4 +1,5 @@
 import { ordinaryAccess } from '#lib/shared/jira/issue-access.ts';
+import { attachAssets } from '#lib/shared/jira/assets.ts';
 import { attachPlanning, withPlanning } from '#lib/shared/jira/planning.ts';
 // The issues Jiro knows, kept in SQLite (db.ts): fetching one in full, what its fields are, what the user has read.
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
@@ -124,7 +125,11 @@ async function fetchIssue(key: string, current: () => boolean, inbox: boolean): 
 		if (!current()) return;
 		const cached = issues.get()[key];
 		const issue = normalize(raw);
-		if (cloud && (!inbox || raw.schema)) attachPlanning(issue, raw, readGuard(issue.key));
+		if (cloud && (!inbox || raw.schema)) {
+			const guard = readGuard(issue.key);
+			attachPlanning(issue, raw, guard);
+			if (me.get()?.oauth) attachAssets(issue, raw, guard);
+		}
 		confirmVisible(issue.key);
 		const embedded = issue.comments ?? [];
 		// The initial detail can omit relationships. Keep known parents until the

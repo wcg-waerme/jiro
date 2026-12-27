@@ -7,27 +7,37 @@ type Input = {
 	kind: PlanningKind;
 	id?: string;
 	relatedGoal?: string;
+	relatedProject?: string;
 	memberKey?: string;
 	scope?: 'mine' | 'starred';
 	cursor?: string;
 };
 
-const pageSize = 25;
-const object = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
+export class PlanningError extends Error {
+	constructor(readonly status: 400 | 403 | 409 | 422 | 502) {
+		super('Planning request failed.');
+	}
+}
+
+export const pageSize = 25;
+export const validCloud = (cloud: string) => /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(cloud);
+export const object = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
 const cursor = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9+_/=:.~-]{1,2048}$/.test(v);
 
 const owner = (v: unknown) => typeof v === 'string' && v !== 'unknown' && /^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,127}$/.test(v);
 
-function resource(cloud: string, kind: PlanningKind, id: unknown) {
+export function resource(cloud: string, kind: PlanningKind, id: unknown) {
 	const match = typeof id === 'string' && planningResource.exec(id);
 	if (match && match[1] === cloud && match[2] === kind) return match[3];
 }
 
 function parameters(cloud: string, input: unknown, account?: string): Input {
-	if (!object(input) || !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(cloud) ||
-		Object.keys(input).some(k => !['kind', 'id', 'relatedGoal', 'memberKey', 'scope', 'cursor'].includes(k)) ||
+	if (!object(input) || !validCloud(cloud) ||
+		Object.keys(input).some(k => !['kind', 'id', 'relatedGoal', 'relatedProject', 'memberKey', 'scope', 'cursor'].includes(k)) ||
 		(input.kind !== 'project' && input.kind !== 'goal') ||
 		('cursor' in input && !cursor(input.cursor)) ||
+		('relatedProject' in input && (input.kind !== 'goal' || !resource(cloud, 'project', input.relatedProject) ||
+			'id' in input || 'scope' in input || 'relatedGoal' in input)) ||
 		('relatedGoal' in input && !resource(cloud, 'goal', input.relatedGoal)) ||
 		('memberKey' in input && (!('relatedGoal' in input) || 'cursor' in input || !planningKey(input.memberKey))) ||
 		('scope' in input && ('id' in input || 'relatedGoal' in input || (input.scope !== 'mine' && input.scope !== 'starred'))) ||
@@ -43,6 +53,17 @@ function query(cloud: string, input: Input, enriched: boolean, account?: string)
 	const { kind, id, relatedGoal, memberKey, scope, cursor } = input;
 	const goal = kind === 'goal';
 	const goalFields = 'id key name status { value } targetDate { dateRange { end } }';
+	if (input.relatedProject) {
+		const after = cursor ? 'after: ' + JSON.stringify(cursor) : '';
+		return `query PlanningLinks {
+			projects_byId(projectId: ${JSON.stringify(input.relatedProject)}) {
+				id goals(first: ${pageSize} ${after}) {
+					edges { node { ${goalFields} } }
+					pageInfo { hasNextPage endCursor }
+				}
+			}
+		}`;
+	}
 	const fields = goal ? goalFields : 'id key name state { value } dueDate { dateRange { end } }';
 	if (id) {
 		const detail = goal ? (enriched ? 'description progress { percentage }' : '') : 'description { what why }';
@@ -82,23 +103,35 @@ function unavailable(): never {
 	throw new Error('Planning data unavailable.');
 }
 
-async function request(authorization: string, query: string) {
+export async function graphRequest(authorization: string, query: string, variables?: Fields) {
 	if (!/^Bearer [^\s\x00-\x1F]+$/.test(authorization)) unavailable();
 	const response = await fetch('https://api.atlassian.com/graphql', {
 		method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000), cache: 'no-store',
 		headers: { Authorization: authorization, Accept: 'application/json', 'Content-Type': 'application/json' },
-		body: JSON.stringify({ query })
+		body: JSON.stringify({ query, variables })
 	});
 	try {
-		if (![200, 400].includes(response.status) || response.redirected) unavailable();
+		if (response.redirected) unavailable();
+		if (response.status === 401 || response.status === 403) throw new PlanningError(403);
+		if (![200, 400].includes(response.status)) unavailable();
 		const bytes = await boundedBody(response);
 		if (!bytes) unavailable();
 		const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-		if (!object(body) || (response.status === 400 && !unknownGoalFields(body))) unavailable();
+		if (!object(body)) unavailable();
+		if (response.status === 400 && !unknownGoalFields(body)) {
+			if (body.data == null && Array.isArray(body.errors) && body.errors.length &&
+				body.errors.every(validationError)) throw new PlanningError(422);
+			unavailable();
+		}
 		return body;
 	} finally {
 		void response.body?.cancel().catch(() => {});
 	}
+}
+
+export function validationError(error: unknown) {
+	return object(error) && object(error.extensions) &&
+		(error.extensions.code === 'GRAPHQL_VALIDATION_FAILED' || error.extensions.classification === 'ValidationError');
 }
 
 // The public Goal examples also show progress and description. If an older
@@ -106,9 +139,7 @@ async function request(authorization: string, query: string) {
 // Never use partial results or retry an authorization or resolver error.
 function unknownGoalFields({ errors, data }: Fields) {
 	return data == null && Array.isArray(errors) && errors.length > 0 && errors.every(error =>
-		object(error) && object(error.extensions) &&
-		(error.extensions.code === 'GRAPHQL_VALIDATION_FAILED' || error.extensions.classification === 'ValidationError') &&
-		typeof error.message === 'string' &&
+		validationError(error) && typeof error.message === 'string' &&
 		/(?:Cannot query field|Field) ['"](?:description|progress|percentage)['"]/.test(error.message));
 }
 
@@ -122,11 +153,7 @@ function dateOf(value: unknown) {
 	if (!object(value)) unavailable();
 	if (value.dateRange === null) return;
 	if (!object(value.dateRange)) unavailable();
-	const end = value.dateRange.end;
-	if (end === null) return;
-	if (typeof end !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(end) || !Number.isFinite(Date.parse(end)) ||
-		new Date(end).toISOString().slice(0, 10) !== end) unavailable();
-	return end;
+	return calendarDay(value.dateRange.end);
 }
 
 // Descriptions can be serialized Atlassian documents. Keep text only, never
@@ -151,7 +178,7 @@ function description(value: unknown, strict = false) {
 	return text;
 }
 
-function item(cloud: string, input: Input, node: unknown, enriched: boolean): PlanningItem {
+export function planningSummary(cloud: string, input: Input, node: unknown): PlanningItem {
 	const { kind, id } = input;
 	const goal = kind === 'goal';
 	if (!object(node) || typeof node.id !== 'string' || !resource(cloud, kind, node.id) ||
@@ -165,7 +192,12 @@ function item(cloud: string, input: Input, node: unknown, enriched: boolean): Pl
 	}
 	const date = dateOf(goal ? node.targetDate : node.dueDate);
 	if (date) result.targetDate = date;
+	return result;
+}
 
+function item(cloud: string, input: Input, node: unknown, enriched: boolean): PlanningItem {
+	if (!object(node)) unavailable();
+	const result = planningSummary(cloud, input, node);
 	if (enriched) {
 		const text = description(node.description);
 		if (text) result.description = text;
@@ -178,7 +210,7 @@ function item(cloud: string, input: Input, node: unknown, enriched: boolean): Pl
 				if (fraction >= 0 && fraction <= 1) result.progress = Math.round(fraction * 100);
 			}
 		}
-	} else if (id && !goal && node.description !== null) {
+	} else if (input.id && input.kind === 'project' && node.description !== null) {
 		if (!object(node.description)) unavailable();
 		const parts = [description(node.description.what), description(node.description.why)];
 		if (parts.some(Boolean)) result.description = parts.filter(Boolean).join('\n\n');
@@ -192,7 +224,7 @@ function payload(body: Fields) {
 	return data;
 }
 
-function connection(result: unknown, previous?: string) {
+export function connection(result: unknown, previous?: string) {
 	if (!object(result) || !Array.isArray(result.edges) || result.edges.length > pageSize || !object(result.pageInfo)) unavailable();
 	const { hasNextPage, endCursor } = result.pageInfo;
 	if (typeof hasNextPage !== 'boolean' || (endCursor !== null && !cursor(endCursor))) unavailable();
@@ -205,7 +237,13 @@ function page(cloud: string, input: Input, body: Fields, enriched: boolean): Gra
 	const data = payload(body);
 	if (input.id) return { items: [item(cloud, input, data[input.kind + 's_byId'], enriched)] };
 	if (input.relatedGoal && (!object(data.source) || data.source.id !== input.relatedGoal)) unavailable();
-	const { nodes, next } = connection(data[input.kind + 's_search'], input.cursor);
+	let target = data[input.kind + 's_search'];
+	if (input.relatedProject) {
+		const project = data.projects_byId;
+		if (!object(project) || project.id !== input.relatedProject) unavailable();
+		target = project.goals;
+	}
+	const { nodes, next } = connection(target, input.cursor);
 	const items = nodes.map(node => item(cloud, input, node, false));
 	if (new Set(items.map(i => i.id)).size !== items.length) unavailable();
 	if (input.memberKey) {
@@ -220,10 +258,10 @@ export async function graphPage(cloud: string, authorization: string, input: unk
 	const args = parameters(cloud, input, account);
 	try {
 		let enriched = args.kind === 'goal' && !!args.id;
-		let body = await request(authorization, query(cloud, args, enriched, account));
+		let body = await graphRequest(authorization, query(cloud, args, enriched, account));
 		if (enriched && unknownGoalFields(body)) {
 			enriched = false;
-			body = await request(authorization, query(cloud, args, enriched, account));
+			body = await graphRequest(authorization, query(cloud, args, enriched, account));
 		}
 		return page(cloud, args, body, enriched);
 	} catch {
@@ -232,7 +270,7 @@ export async function graphPage(cloud: string, authorization: string, input: unk
 	}
 }
 
-function creationDay(date: unknown) {
+function calendarDay(date: unknown) {
 	if (date === null) return;
 	if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)?$/.test(date) ||
 		!Number.isFinite(Date.parse(date))) unavailable();
@@ -262,7 +300,7 @@ export async function graphActivity(cloud: string, authorization: string, input:
 		}
 	}`;
 	try {
-		const data = payload(await request(authorization, document));
+		const data = payload(await graphRequest(authorization, document));
 		const source = data[kind + 's_byId'];
 		if (!object(source) || source.id !== id) unavailable();
 		const { nodes, next } = connection(source[section], previous);
@@ -281,7 +319,7 @@ export async function graphActivity(cloud: string, authorization: string, input:
 			const match = /^(?:ari:cloud:townsquare:([\da-f-]+):(?:(goal|project)-)?update\/)?[\w-]+$/i.exec(key);
 			if (!match || (match[1] && match[1] !== cloud) || (match[2] && match[2] !== kind) || ids.has(key)) unavailable();
 			ids.add(key);
-			const date = creationDay(node.creationDate);
+			const date = calendarDay(node.creationDate);
 			return date ? { summary, date } : { summary };
 		});
 		return next ? { notes, next } : { notes };

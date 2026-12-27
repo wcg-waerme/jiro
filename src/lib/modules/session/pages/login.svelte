@@ -3,7 +3,7 @@
 	import { watchStoredData } from '../model/resume.model.ts';
 	import favicon from '#lib/assets/favicon.svg';
 	import type { Kind, Me } from '#lib/shared/jira/api.ts';
-	import { finishUpgrade, lastSite, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
+	import { finishUpgrade, lastSite, resumeWorkspace, signIn, signInOptions, type SignInOptions } from '#lib/modules/app/model/index.ts';
 	import { AtlassianSetup } from '#lib/modules/session/components/atlassian-setup/index.ts';
 	import { AtlassianUpgrade } from '#lib/modules/session/components/atlassian-upgrade/index.ts';
 	import { PolicyLinks } from '#lib/modules/session/components/policy-links/index.ts';
@@ -29,7 +29,6 @@
 
 	onMount(() => {
 		const result = new URL(location.href).searchParams.get('oauth');
-		if (result === 'planning') return void finishPlanning();
 		if (result === 'finish') return void atlassian(true);
 		if (result === 'upgrade') {
 			busy = true;
@@ -68,22 +67,6 @@
 		(showToken ? firstField : primary)?.focus();
 	}
 
-	async function finishPlanning() {
-		busy = true;
-		try {
-			const response = await fetch('/api/oauth/finish', {
-				method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planning: true })
-			});
-			if (!response.ok) throw new Error();
-			const { destination } = await response.json();
-			location.replace(destination === 'projects' ? '/projects' : '/goals');
-		} catch {
-			busy = false;
-			error = 'Could not connect Goals and Projects. Return to Jiro to keep using your existing Jira access.';
-			void loadOptions();
-		}
-	}
-
 	async function atlassian(finish = false) {
 		busy = true;
 		error = '';
@@ -91,7 +74,8 @@
 			const response = await fetch(finish ? '/api/oauth/finish' : '/api/oauth', { method: 'POST' });
 			if (!response.ok) throw new Error();
 			const data = await response.json();
-			if (finish) await signIn(data as Me);
+			if (finish && data.renewed) resumeWorkspace(data.site);
+			else if (finish) await signIn(data as Me);
 			else location.assign(data.url);
 		} catch {
 			error = 'Could not sign in with Atlassian. Please try again.';

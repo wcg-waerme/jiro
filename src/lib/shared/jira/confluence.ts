@@ -1,0 +1,16 @@
+export type ConfluencePreview = { id: string; title: string; excerpt: string };
+
+export const pageId = (id: unknown): id is string => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id);
+
+// The original anchor still points at Jira's full link. Only the numeric page ID
+// of a recognized link on this account's site is eligible for a preview.
+export function confluencePageId(url: URL | null, site: string) {
+	if (!url || url.protocol !== 'https:' || url.origin !== site || url.username || url.password) return;
+	if (url.pathname === '/wiki/pages/viewpage.action') {
+		const ids = url.searchParams.getAll('pageId');
+		if (ids.length === 1 && pageId(ids[0])) return ids[0];
+		return;
+	}
+	const id = /^\/wiki\/spaces\/[a-zA-Z0-9_~:-]+\/pages\/(\d+)(?:\/[^/]*)?$/.exec(url.pathname)?.[1];
+	if (pageId(id)) return id;
+}

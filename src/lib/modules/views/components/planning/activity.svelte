@@ -33,7 +33,7 @@
 				{/if}
 			{/if}
 		{/each}
-		<Feed {feed} name={name.toLowerCase()} missing="Atlassian isn’t connected." more={() => more(section)} {refresh} />
+		<Feed {feed} name={name.toLowerCase()} missing="{name} are unavailable." more={() => more(section)} {refresh} />
 	</section>
 {/snippet}
 
