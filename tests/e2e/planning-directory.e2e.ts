@@ -98,6 +98,22 @@ test('a denied Jira continuation withdraws previously loaded rows until a fresh 
 	expect(jira.writes).toEqual([]);
 });
 
+test('opening a directory entry includes the same project in every matching Jira field', async ({ page }) => {
+	const { jira } = await planningJira(page);
+	delete (jira.issues[1].fields as Record<string, unknown>).customfield_13549;
+	Object.assign(jira.issues[1].fields, { customfield_13550: project });
+	await page.route('**/api/2/field', route => route.request().headers()['x-jiro-catalog'] ? route.fallback() :
+		route.fulfill({ json: [13549, 13550].map(n => ({ id: 'customfield_' + n, name: 'Atlassian Project' })) }));
+	await signIn(page);
+	await sidebar(page, 'Projects').click();
+	const entry = planning(page).getByRole('button', { name: /Redesign/ });
+	await expect(entry).toContainText('0 of 2 loaded issues done');
+	await entry.click();
+	await tab(page, 'Issues').click();
+	await expect(planning(page).getByText('DEMO-1')).toBeVisible();
+	await expect(planning(page).getByText('DEMO-2')).toBeVisible();
+});
+
 test.describe('Planning on a phone', () => {
 	test.use({ viewport: { width: 382, height: 580 }, isMobile: true, hasTouch: true, contextOptions: { reducedMotion: 'reduce' } });
 
@@ -204,6 +220,41 @@ test('connected Goals merge by ARI, page independently and distinguish direct li
 	await expect(page.getByRole('heading', { name: 'Faster responses' })).toBeVisible();
 	await expect(planning(page).getByRole('button', { name: /Reliability/ })).toBeVisible();
 	expect(jira.writes).toEqual([]);
+});
+
+test('a session rejection on a continuation hides all planning results and rejects a late risk', async ({ page }) => {
+	const { jira } = await planningJira(page);
+	await oauth(page, jira.sessionId);
+	const native = { ...project, kind: 'project', label: 'Launch forecast' };
+	const risk = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<void>();
+	let probes = 0;
+	await page.route('**/api/planning', async route => {
+		const { section, cursor } = route.request().postDataJSON();
+		if (cursor) return route.fulfill({ status: 401, json: {} });
+		if (section === 'risks') {
+			started.resolve();
+			await risk.promise;
+			return route.fulfill({ json: { notes: [{ summary: 'Delayed risk' }] } });
+		}
+		if (section === 'updates') return route.fulfill({ json: { notes: [{ summary: 'First update' }], next: 'more' } });
+		return route.fulfill({ json: { items: [native] } });
+	});
+	await sidebar(page, 'Projects').click();
+	await planning(page).getByText(native.label).click();
+	await tab(page, 'Activity').click();
+	await expect(planning(page).getByText('First update')).toBeVisible();
+	await page.route('**/api/2/myself', route => { probes++; return route.fallback(); });
+	await page.getByRole('button', { name: 'Show open risks' }).click();
+	await started.promise;
+	try {
+		await page.getByRole('button', { name: 'Load more updates' }).click();
+		await expect(planning(page).getByText('First update')).toHaveCount(0);
+		await expect.poll(() => probes).toBeGreaterThan(0);
+	} finally { risk.resolve(); }
+	await expect(planning(page).getByText('This project is unavailable.')).toBeVisible();
+	await expect(planning(page).getByText('Delayed risk')).toHaveCount(0);
+	await expect(planning(page).getByText(native.label)).toHaveCount(0);
 });
 
 test('adding planning consent returns the current account to Projects', async ({ page }) => {

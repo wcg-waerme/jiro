@@ -217,17 +217,23 @@ export async function prepareForget(s: Session) {
 	};
 }
 
-async function resolve(s: Session, c: Config): Promise<Grant | null> {
+async function resolve(s: Session, c: Config, refresh = true): Promise<Grant | null> {
 	const db = grants(c);
 	const row = db.prepare('SELECT data FROM grants WHERE handle = ? AND expires > ?').get(s.token, Date.now());
 	if (!row || typeof row.data !== 'string' || !row.data.startsWith('v1.')) return null;
 	const grant = JSON.parse(await unseal(row.data, c.key) || 'null') as Grant | null;
 	if (!grant || grant.session !== s.sessionId || grant.site !== c.site || !grant.account) return null;
 	if (grant.expires > Date.now() + 60_000) return grant;
+	if (!refresh) return null;
 	jiraCache.clear(s.sessionId);
 	const tokens = await exchange(c, { grant_type: 'refresh_token', refresh_token: grant.refresh });
 	if (!tokens) {
-		(await prepareForget(s))();
+		// Consent can replace the grant under this same handle while refresh
+		// or removal is pending. Only retire the credentials that failed.
+		const remove = await prepareForget(s);
+		if (!db.prepare('SELECT 1 FROM grants WHERE handle = ? AND data = ?').get(s.token, row.data))
+			return resolve(s, c, false);
+		remove();
 		return null;
 	}
 	const renewed = { ...grant, ...tokens };
@@ -235,7 +241,7 @@ async function resolve(s: Session, c: Config): Promise<Grant | null> {
 	// A refresh crossing logout or the original 30-day deadline never revives or extends the session.
 	const result = db.prepare('UPDATE grants SET data = ? WHERE handle = ? AND data = ? AND expires > ?')
 		.run(sealed, s.token, row.data, Date.now());
-	return result.changes ? renewed : null;
+	return result.changes ? renewed : resolve(s, c, false);
 }
 
 // One process owns the volume. Concurrent reads share a single rotating refresh token exchange.

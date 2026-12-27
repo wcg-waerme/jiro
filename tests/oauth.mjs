@@ -59,12 +59,13 @@ globalThis.fetch = async (target, init) => {
 		if (refresh) {
 			refreshed++;
 			accounts.delete(body.refresh_token);
+			if (planning.refresh && !(await planning.refresh())) return Response.json({ error: 'invalid_grant' }, { status: 400 });
 			await new Promise((ok) => setTimeout(ok, 30));
 		} else exchange++;
 		const access_token = crypto.randomUUID(), refresh_token = crypto.randomUUID();
 		accounts.set(access_token, who);
 		accounts.set(refresh_token, who);
-		return Response.json({ access_token, refresh_token, scope: planning.scope, expires_in: !refresh && who === 'owner' ? 1 : 3600 });
+		return Response.json({ access_token, refresh_token, scope: planning.scope, expires_in: !refresh && who === 'owner' ? 1 : planning.ttl ?? 3600 });
 	}
 	assert.equal(url.origin, 'https://api.atlassian.com');
 	const who = accounts.get(new Headers(init.headers).get('authorization').slice(7));

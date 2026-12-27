@@ -126,6 +126,38 @@ export async function checkPlanning({ login, request, cookie, sessionGrant, tena
 		assert.deepEqual(await late.json(), {});
 		assert.equal(await sessionGrant(first), undefined);
 		assert.deepEqual(await sessionGrant(second), other);
+		rejectProjects = false;
+		onRead = undefined;
+
+		// Hold a refresh until consent has replaced its credentials under the same handle.
+		for (const valid of [false, true]) {
+			planning.ttl = 120;
+			const racing = await login(account);
+			delete planning.ttl;
+			const incoming = await consent(racing);
+			const began = Promise.withResolvers();
+			const response = Promise.withResolvers();
+			planning.refresh = () => {
+				began.resolve();
+				return response.promise;
+			};
+			const now = Date.now;
+			try {
+				Date.now = () => now() + 90_000;
+				const delayed = request(proxy, 'GET', undefined, racing);
+				await Promise.race([began.promise, delayed.then(() => assert.fail('Expected a refresh'))]);
+				assert.equal((await finish(racing, incoming)).status, 200);
+				const connected = await sessionGrant(racing);
+				response.resolve(valid);
+				assert.equal((await delayed).status, 200);
+				assert.deepEqual(await sessionGrant(racing), connected);
+				assert.equal((await read(racing)).status, 200);
+			} finally {
+				response.resolve(valid);
+				Date.now = now;
+				delete planning.refresh;
+			}
+		}
 		console.log('Optional planning consent, grant isolation, absolute expiry and native planning reads verified.');
 	} finally {
 		delete process.env.JIRO_PLANNING;

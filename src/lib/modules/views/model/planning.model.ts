@@ -2,7 +2,9 @@ import { atom } from 'nanostores';
 import { issues, readGuard } from '#lib/modules/issue/model/issue-reads.ts';
 import { jiraPages } from '#lib/modules/issue/model/planning-jira.ts';
 import { sameSession } from '#lib/modules/issue/model/service-request.ts';
-import { me } from '#lib/modules/session/model/session.model.ts';
+import { revalidate } from '#lib/modules/session/model/resume.model.ts';
+import { fail, me } from '#lib/modules/session/model/session.model.ts';
+import { JiraError } from '#lib/shared/jira/api.ts';
 import { planningKey, planningResource } from '#lib/shared/jira/planning.ts';
 import type {
 	ActivityPage, GraphPage, PlanningEntry, PlanningFeed, PlanningItem, PlanningKind, PlanningOptions, PlanningRow, PlanningState, Section
@@ -24,7 +26,9 @@ export function planningEntries(kind: PlanningKind, rows: PlanningRow[], records
 	for (const { issue, links } of rows) {
 		for (const link of links) {
 			if (link.kind !== kind) continue;
-			const entry = entries.get(link.id) ?? { ...link, done: 0, total: 0 };
+			// A directory row aggregates every matching field. Only a link
+			// opened directly from an issue is scoped to an individual field.
+			const entry = entries.get(link.id) ?? { ...link, field: undefined, done: 0, total: 0 };
 			const placeholder = link.id.split('/').at(-1)?.slice(0, 8);
 			if (entry.label === placeholder || (entry.label === entry.key && link.label !== placeholder))
 				entry.label = link.label;
@@ -39,7 +43,7 @@ export function planningEntries(kind: PlanningKind, rows: PlanningRow[], records
 		const existing = entries.get(item.id);
 		entries.set(item.id, {
 			done: 0, total: 0, ...existing, ...item, direct,
-			field: existing?.field, key: item.key ?? existing?.key
+			key: item.key ?? existing?.key
 		});
 	}
 	return [...entries.values()];
@@ -107,7 +111,8 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 			if (kind === 'goal') parent = edge.source;
 			else records.set(fromGoal, edge.source);
 			emit();
-		} catch {
+		} catch (error) {
+			rejectedSession(error);
 			// A denied source must not take away the selected item's own data.
 		}
 	}
@@ -170,7 +175,7 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 				if (!next) break;
 			}
 		} catch (error) {
-			if (!current()) return;
+			if (!current() || rejectedSession(error)) return;
 			if (source === 'jira') rows.clear();
 			else if (source === 'children') children.clear();
 			else if (source === 'updates' || source === 'risks') notes[source] = [];
@@ -192,8 +197,17 @@ export function planningReader(kind: PlanningKind, target: PlanningItem | undefi
 		stopIssues();
 		stopSession();
 	}
+	function rejectedSession(error: unknown) {
+		if (!current() || !(error === 401 || (error instanceof JiraError && error.status === 401))) return false;
+		clear();
+		if (owner?.oauth) void revalidate(true);
+		else fail(error);
+		return true;
+	}
 	function check() {
-		if (controller.signal.aborted || current()) return;
+		if (!controller.signal.aborted && !current()) clear();
+	}
+	function clear() {
 		dispose();
 		publish({ ...emptyPlanning(kind, !!target), jira: { unavailable: true } });
 	}
