@@ -6,7 +6,7 @@ export async function checkPlanning({ login, request, cookie, sessionGrant, tena
 	const account = 'planner';
 	assert.doesNotMatch(SCOPES, /read:goal:goals|read:project:projects/);
 	const scopes = SCOPES + ' read:goal:goals read:project:projects write:goal:goals write:project:projects read:cmdb-object:jira read:page:confluence';
-	const features = { planning: true, write: true, assets: true, confluence: true, renew: false };
+	const features = { planning: true, write: true, assets: true, issueWrites: true, confluence: true, renew: false };
 	const options = async headers => (await (await request('oauth', 'GET', undefined, headers)).json()).features;
 	const proxy = 'jira/' + host + '/api/2/issue/ABC-1';
 	const goal = { kind: 'goal' };

@@ -127,12 +127,12 @@
 					{@render value(label, scopes.join('\n'))}
 				{/each}
 				<details>
-					<summary class="cursor-pointer">Goals, Projects, Assets and Confluence</summary>
+					<summary class="cursor-pointer">Goals, Projects, Objects and Documents</summary>
 					<p>Add the scopes for the features you want before enabling their settings on this server. One sign-in covers all enabled features. Existing users may need to sign in again.</p>
 					{@render value('Goals and Projects · JIRO_PLANNING=1', PLANNING_SCOPES.join('\n'))}
 					{@render value('Editing · also set JIRO_PLANNING_WRITE=1', PLANNING_WRITE_SCOPES.join('\n'))}
-					{@render value('Assets · JIRO_ASSETS=1', ASSETS_SCOPES.join('\n'))}
-					{@render value('Page previews · JIRO_CONFLUENCE=1', CONFLUENCE_SCOPES.join('\n'))}
+					{@render value('Objects (Jira Assets) · JIRO_ASSETS=1', ASSETS_SCOPES.join('\n'))}
+					{@render value('Documents (Confluence) · JIRO_CONFLUENCE=1', CONFLUENCE_SCOPES.join('\n'))}
 				</details>
 				<p>Jiro adds <code>offline_access</code> to the consent request for rotating refresh tokens. Jira permissions still apply.</p>
 			{:else if step === 3}

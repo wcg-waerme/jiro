@@ -1,4 +1,9 @@
+import type { Adf } from './adf.ts';
+
 export type ConfluencePreview = { id: string; title: string; excerpt: string };
+export type DocumentSummary = { id: string; title: string; spaceId: string; updated?: string; parentId?: string };
+export type DocumentPage = { items: DocumentSummary[]; next?: string };
+export type DocumentDetail = DocumentSummary & { body: Adf; partial: boolean };
 
 export const pageId = (id: unknown): id is string => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id);
 

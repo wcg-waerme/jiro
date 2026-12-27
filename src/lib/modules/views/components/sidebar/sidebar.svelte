@@ -8,7 +8,7 @@
 <script lang="ts">
 	import Plus from '@lucide/svelte/icons/plus';
 	import Boxes from '@lucide/svelte/icons/boxes';
-	import { openAssets } from '#lib/modules/views/model/assets.model.ts';
+	import Files from '@lucide/svelte/icons/files';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -50,7 +50,7 @@
 	import ProjectMark from '@lucide/svelte/icons/box';
 	import WorkspaceMenu from './workspace-menu.svelte';
 	import PersonalSettings from './personal-settings.svelte';
-	import { boards, BUILTIN, PLANNING, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, teamError, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
+	import { boards, BUILTIN, DIRECTORIES, DOCUMENTS, OBJECTS, PLANNING, availableFilters as filters, hiddenBoards, hideBoards, INBOX, toggleBoard, lists, projects, knownSpaces, searchFor, teamError, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
 	import { sharedIcon, viewIcons, ViewSharing } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { issues, seen, unread } from '#lib/modules/issue/model/index.ts';
 	import { fail, features, me } from '#lib/modules/session/model/index.ts';
@@ -72,8 +72,8 @@
 	const phone = new MediaQuery('(max-width: 767px)');
 	const hasTabs = $derived(phone.current || compact);
 
-	const ICONS: Record<string, typeof Inbox> = { goals: GoalIcon, projects: ProjectMark, mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
-	const byId = $derived(new Map([...BUILTIN, ...PLANNING, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
+	const ICONS: Record<string, typeof Inbox> = { documents: Files, objects: Boxes, goals: GoalIcon, projects: ProjectMark, mine: Inbox, reported: PenLine, recent: Clock, search: Search, releases: Rocket, inbox: Bell };
+	const byId = $derived(new Map([...BUILTIN, ...DIRECTORIES, INBOX, ...$filters, ...$boards, ...$knownSpaces, ...$releases, RELEASES].map((v) => [v.id, v])));
 	const order = (section: Section) => sortOf(section, $sidebarSettings);
 	const changes = $derived(SECTIONS.some((s) => order(s) === 'changed') ? lastChanges($issues, $lists) : new Map<string, number>());
 	const compare = (section: Section) => byActivity(order(section), $sidebarSettings.recent ?? [], changes,
@@ -279,7 +279,7 @@
 {#snippet entry(v: View, group?: string, section?: Target['section'])}
 	{@const target = { name: v.name, view: v, group, section }}
 	{@const active = selected === v.id && visiblePin(v.id) === (group !== undefined)}
-	{@const builtin = PLANNING.some(item => item.id === v.id) || BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
+	{@const builtin = DIRECTORIES.some(item => item.id === v.id) || BUILTIN.some((item) => item.id === v.id) || v.id === INBOX.id}
 	{@const hasMenu = v.id !== 'search' && (!builtin || $favoriteIds.has(v.id)) && ($canPin || ($me?.kind === 'cloud' && v.id.startsWith('p-')) || v.id.startsWith('f-') || !!v.board)}
 	{@const issue = v.id.startsWith('i-')}
 	{@const shared = sharedIcon($viewScopes[v.id], $teamViews[v.id]?.symbol)}
@@ -332,16 +332,11 @@
 	{#each BUILTIN as v (v.id)}{#if compact || !phone.current || v.id === 'reported'}{@render entry(v)}{/if}{/each}
 	{#if !hasTabs}{@render entry({ id: 'search', name: 'Search', jql: '' })}{/if}
 	{#if $me?.kind === 'cloud'}
+		{#if $features.confluence}{@render entry(DOCUMENTS)}{/if}
 		{@render heading('Workspace')}
 		{#if !$closed.Workspace}
 			{#each PLANNING as v (v.id)}{@render entry(v)}{/each}
-			{#if $features.assets}
-				<div class="{row} text-text-muted max-md:text-text hover:text-text">
-					<button class={label} aria-haspopup="dialog" onclick={() => openAssets()}>
-						<Boxes class="size-icon shrink-0 text-text-muted" />Assets
-					</button>
-				</div>
-			{/if}
+			{#if $features.assets}{@render entry(OBJECTS)}{/if}
 		{/if}
 	{/if}
 

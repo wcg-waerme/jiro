@@ -44,6 +44,7 @@
 	import RowMenus from './row-menus.svelte';
 	import IssueResults from './issue-results.svelte';
 	import IssueSync from './issue-sync.svelte';
+	import LibraryPage from './library-page.svelte';
 	import PlanningPage from './planning-page.svelte';
 	import ViewToolbar from './view-toolbar.svelte';
 	import IssueCommands from './issue-commands.svelte';
@@ -55,8 +56,9 @@
 	let toolbar = $state<ViewToolbar>();
 	let rendered = $state<IssueResults>();
 	let synchronizer: IssueSync;
+	let library = $state<LibraryPage>();
 	let planner = $state<PlanningPage>();
-	const syncNow = () => planner ? planner.refresh() : synchronizer.syncNow();
+	const syncNow = () => library ? library.refresh() : planner ? planner.refresh() : synchronizer.syncNow();
 	const signedIn = $derived(!!$me);
 	let inboxFilter = $state({ ...defaultInboxFilter });
 	let inboxList = $state<ReturnType<typeof InboxList>>();
@@ -73,7 +75,8 @@
 	const compact = $derived(railWidth > 0);
 	const phoneRail = $derived(narrow && compact);
 	const menuPage = $derived(phoneRail && !key && (page.params.view === 'menu' || page.state.menuDepth === 0));
-	const planning = $derived(!key && !menuPage && (view.id === 'goals' || view.id === 'projects'));
+	const directory = $derived(!key && !menuPage && (view.id === 'documents' || view.id === 'objects') ? view.id : undefined);
+	const planning = $derived(!!directory || (!key && !menuPage && (view.id === 'goals' || view.id === 'projects')));
 	const inbox = $derived(view.id === INBOX.id && !key && !menuPage);
 	let hideSidebar = $state(false);
 	setContext('sheet-actions', sideActions);
@@ -350,6 +353,8 @@
 							{#each [92, 80, 86, 54] as w (w)}<div class="h-3 rounded bg-hover" style:width="{w}%"></div>{/each}
 						</div>
 					{/if}
+				{:else if directory}
+					<LibraryPage bind:this={library} kind={directory} {back} onissue={openIssue} onmenu={narrow && !compact ? () => drawer = true : undefined} />
 				{:else if planning}
 					<PlanningPage bind:this={planner} kind={view.id === 'goals' ? 'goal' : 'project'} copy={edits.copy}
 						{back} onissue={openIssue} {report} onmenu={narrow && !compact ? () => drawer = true : undefined} />

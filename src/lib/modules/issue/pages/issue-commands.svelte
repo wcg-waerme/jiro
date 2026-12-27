@@ -3,9 +3,6 @@
 	import { issueShortcuts } from './issue-shortcuts.ts';
 	import { CommandPalette, type Action } from '#lib/modules/app/components/command-palette/index.ts';
 	import { Shortcuts } from '#lib/modules/app/components/shortcuts/index.ts';
-	import { features } from '#lib/modules/session/model/index.ts';
-	import { Assets } from '#lib/modules/views/components/assets/index.ts';
-	import { assetDialog, openAssets } from '#lib/modules/views/model/assets.model.ts';
 	import { Picker } from '#lib/shared/components/picker/index.ts';
 	import { type Issue } from '#lib/shared/jira/api.ts';
 	import { seen, watch } from '#lib/modules/issue/model/index.ts';
@@ -80,7 +77,6 @@
 				out.push({ id: 'watch', label: `${t.watching ? 'Stop watching' : 'Watch'} ${t.key}`, hint: 'W', run: () => watch(t.key, !t.watching).catch(report) });
 		}
 		out.push({ id: 'new', label: 'New issue…', hint: 'C', run: oncreate });
-		if ($features.assets) out.push({ id: 'assets', label: 'Search Assets…', run: () => openAssets() });
 		out.push({ id: 'undo', label: 'Undo the last change', hint: '⌘Z', run: takeBack });
 		out.push({ id: 'keys', label: 'Keyboard shortcuts', hint: '?', run: () => (help = true) });
 		out.push(
@@ -129,10 +125,6 @@
 	// A native dialog closes before its asynchronous close event clears the store.
 	if (!(event.target instanceof Element && event.target.closest('dialog[open]'))) keydown(event);
 }} />
-
-{#if $features.assets && $assetDialog}
-	<Assets initial={$assetDialog.link} />
-{/if}
 
 {#if fieldPick}
 	{@const role = fieldPick.role}

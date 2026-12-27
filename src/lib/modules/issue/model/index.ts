@@ -15,3 +15,5 @@ export * from './drafts.model.ts';
 export * from './service-request.ts';
 export * from './issue-security.model.ts';
 export * from './planning.model.ts';
+export * from './object-fields.model.ts';
+export * from './object-fields.ts';

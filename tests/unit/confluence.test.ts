@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { ConfluenceError, confluencePage } from '#lib/server/confluence.ts';
+import { ConfluenceError, confluencePage, confluenceRequest } from '#lib/server/confluence.ts';
+import { toPm } from '#lib/shared/jira/adf.ts';
 import { maxBody } from '#lib/server/jira-read.ts';
 import { confluencePageId } from '#lib/shared/jira/confluence.ts';
 
@@ -76,4 +77,107 @@ test('preview rejects drafts, mismatched IDs, denied, oversized and non-ADF resp
 	await expect(read()).rejects.toThrow(ConfluenceError);
 	reply = Response.json(page([]), { status: 403 });
 	await expect(read()).rejects.toMatchObject({ status: 403 });
+});
+
+const request = (input: Record<string, unknown>) => confluenceRequest(cloud, auth, input, site);
+const entry = {
+	...page([paragraph('private')]), spaceId: '4', parentId: '7', parentType: 'page',
+	version: { createdAt: '2026-03-20T08:00:00.000Z', message: 'private' }
+};
+const metadata = { id: '42', title: 'Plan', spaceId: '4', updated: entry.version.createdAt, parentId: '7' };
+
+test('directory returns only current page metadata, reuses only the cursor and keeps the selected filters', async () => {
+	reply = Response.json({ results: [entry] }, {
+		headers: { link: '</wiki/api/v2/pages?cursor=back>; rel="prev", </wiki/api/v2/pages?cursor=b%2B%2F%3D&limit=100>; rel="next"' }
+	});
+	const options = { list: true, spaceId: '4', title: ' Plan & QA #1+2 ' };
+	expect(await request(options)).toEqual({ items: [metadata], next: 'b+/=' });
+	reply = Response.json({ results: [], _links: { next: site + '/wiki/api/v2/pages?cursor=z' } });
+	expect(await request({ ...options, cursor: 'b+/=' })).toEqual({ items: [], next: 'z' });
+	expect(calls).toHaveLength(2);
+	for (const [i, call] of calls.entries()) {
+		const url = new URL(call.url);
+		expect(url.origin + url.pathname).toBe('https://api.atlassian.com/ex/confluence/' + cloud + '/wiki/api/v2/pages');
+		expect(Object.fromEntries(url.searchParams)).toEqual({
+			title: 'Plan & QA #1+2', 'space-id': '4', limit: '25', sort: '-modified-date', status: 'current', ...(i && { cursor: 'b+/=' })
+		});
+		expect(call.redirect).toBe('error');
+		expect(call.cache).toBe('no-store');
+		expect(call.headers.get('authorization')).toBe(auth);
+	}
+});
+
+test('hydration requests only specified documents and does not invent inaccessible results', async () => {
+	reply = Response.json({ results: [entry] });
+	expect(await request({ list: true, ids: ['42', '43'] })).toEqual({ items: [metadata] });
+	expect(new URL(calls[0].url).searchParams.get('id')).toBe('42,43');
+	reply = Response.json({ results: [entry] });
+	await expect(request({ list: true, ids: ['43'] })).rejects.toThrow(ConfluenceError);
+});
+
+test('directory rejects untrusted or repeated pagination, wrong spaces, drafts and duplicate pages', async () => {
+	for (const next of [
+		'https://other.atlassian.net/wiki/api/v2/pages?cursor=c', '/wiki/api/v2/pages?cursor=a&cursor=b',
+		'/wiki/api/v2/pages?cursor=a', '/wiki/api/v2/pages?limit=1', '/wiki/api/v2/users?cursor=b'
+	]) {
+		reply = Response.json({ results: [], _links: { next } });
+		await expect(request({ list: true, cursor: 'a' })).rejects.toThrow(ConfluenceError);
+	}
+	for (const results of [[entry, entry], [{ ...entry, spaceId: '5' }], [{ ...entry, status: 'archived' }], [null]]) {
+		reply = Response.json({ results });
+		await expect(request({ list: true, spaceId: '4' })).rejects.toThrow(ConfluenceError);
+	}
+	expect(calls).toHaveLength(9);
+});
+
+test('reader and directory accept only the documented inputs', async () => {
+	for (const options of [{ limit: 6 }, { title: '\n' }, { title: 'x'.repeat(256) }, { spaceId: 'TEAM' }, { url: site },
+		{ ids: [] }, { ids: ['abc'] }, { ids: Array(26).fill('1') }, { cursor: 'a&other=1' }, { reader: true, id: '42' }])
+		await expect(request({ list: true, ...options })).rejects.toThrow(TypeError);
+	for (const id of ['../42', 42, '0', '42?get-draft=true']) await expect(request({ reader: true, id })).rejects.toThrow(TypeError);
+	await expect(request({ reader: true, id: '42', site })).rejects.toThrow(TypeError);
+	expect(calls).toHaveLength(0);
+});
+
+const reader = (content: object[]) => {
+	reply = Response.json({ ...entry, ...page(content) });
+	return request({ id: '42', reader: true });
+};
+
+test('reader keeps the shared rich-text subset, safely resolves wiki links and omits embedded private details', async () => {
+	const heading = { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Start' }] };
+	const table = { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableHeader', content: [paragraph('Date')] }] }] };
+	const mark = (href: string) => ({ type: 'link', attrs: { href, title: 'private' } });
+	const result = await reader([
+		{ ...heading, attrs: { level: 2, localId: 'private' } },
+		{ type: 'paragraph', content: [
+			{ type: 'text', text: 'Read', marks: [{ type: 'strong' }, mark('/wiki/spaces/TEAM/pages/84')] },
+			{ type: 'hardBreak' },
+			{ type: 'text', text: 'No', marks: [mark('javascript:private')] },
+			{ type: 'inlineCard', attrs: { url: 'https://user:private@example.org' } },
+			{ type: 'mention', attrs: { id: 'private' } }
+		] },
+		table, { type: 'bodiedExtension', content: [paragraph('private')] },
+		{ type: 'mediaSingle', content: [{ type: 'media', attrs: { id: 'private' } }] }
+	]);
+	const body = { type: 'doc', version: 1, content: [heading, {
+		type: 'paragraph', content: [
+			{ type: 'text', text: 'Read', marks: [{ type: 'strong' }, { type: 'link', attrs: { href: site + '/wiki/spaces/TEAM/pages/84' } }] },
+			{ type: 'hardBreak' }, { type: 'text', text: 'No' }
+		]
+	}, table] };
+	expect(result).toEqual({ ...metadata, partial: true, body });
+	expect(toPm(body).content?.map(item => item.type)).toEqual(['heading', 'paragraph', 'table']);
+});
+
+test('reader reports partial content at its work budget and discards denied or malformed responses', async () => {
+	const blocks = [paragraph('Visible')];
+	expect(await reader(blocks)).toMatchObject({ partial: false });
+	expect(await reader(Array(2600).fill(blocks[0]))).toMatchObject({ partial: true });
+	for (const status of [403, 404, 429]) {
+		reply = Response.json(entry, { status });
+		await expect(request({ reader: true, id: '42' })).rejects.toMatchObject({ status });
+	}
+	reply = Response.json({ ...entry, body: { atlas_doc_format: { value: '{' } } });
+	await expect(request({ reader: true, id: '42' })).rejects.toThrow(ConfluenceError);
 });

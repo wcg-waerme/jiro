@@ -1,6 +1,7 @@
 // Which of an issue's other fields show, with no list of field names: Jira's own signals (only fields its edit screen
 // has, so computed and internal ones like Rank, Votes, Development stay out) and how the project fills each field.
 import { items, type Cat, type Item, type Prop, type User } from './api.ts';
+import { assetFieldType } from './assets.ts';
 
 /** A field of a project's issue type, from Jira's edit screen, with how its recent issues fill it. */
 export type Field = {
@@ -134,6 +135,7 @@ const CHOICE = new Set(['option', 'priority', 'version', 'component', 'resolutio
 
 /** The editor for a field's schema; null where Jiro only shows (cascading options, anything unknown). */
 export function editor(s: Field['schema']): Editor | null {
+	if (s.custom === assetFieldType) return null;
 	if (s.type === 'team') return 'team';
 	if (s.custom?.endsWith(':gh-sprint')) return 'sprint';
 	if (CHOICE.has(s.type ?? '')) return 'option';
