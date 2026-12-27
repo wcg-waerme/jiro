@@ -1,5 +1,6 @@
 import { atom } from 'nanostores';
 import * as db from '#lib/shared/db/db.ts';
+import { withoutPrivateComments } from '#lib/shared/jira/issue-access.ts';
 import { JiraError, type Issue } from '#lib/shared/jira/api.ts';
 import { me } from '#lib/modules/session/model/session.model.ts';
 import { sameSession } from './service-request.ts';
@@ -10,6 +11,8 @@ export let accessRevision = 0;
 const revisions = new Map<string, number>();
 const hidden = new Set<string>();
 const listeners = new Set<(key: string) => void>();
+export const opening = new Map<string, { promise: Promise<void>; inbox: boolean; current: () => boolean }>();
+const deleting = new Set<{ key: string }>();
 let session = 0;
 
 me.listen((_, previous) => {
@@ -17,6 +20,8 @@ me.listen((_, previous) => {
 	session++;
 	accessRevision++;
 	revisions.clear();
+	opening.clear();
+	deleting.clear();
 	hidden.clear();
 });
 
@@ -29,6 +34,35 @@ export function readGuard(key?: string) {
 
 export function invalidateIssueRead(key: string) {
 	revisions.set(key, ++accessRevision);
+}
+
+// An optimistic deletion can hide the last private comment from the scan below.
+export function trackCommentDeletion(issue: Issue) {
+	if (withoutPrivateComments(issue) === issue) return;
+	const pending = { key: issue.key };
+	deleting.add(pending);
+	return () => deleting.delete(pending);
+}
+
+// Withdraw previews and their source together before any asynchronous login
+// probe. An unfinished read can contain a private reply we have never seen.
+export function suspendCommentAccess(space?: string) {
+	const all = issues.get();
+	const changed: Record<string, Issue> = {};
+	for (const issue of Object.values(all)) {
+		if (space && issue.project.key !== space) continue;
+		const safe = withoutPrivateComments(issue);
+		if (safe !== issue) changed[issue.key] = safe;
+	}
+	const affected = new Set(Object.keys(changed));
+	for (const key of [...opening.keys(), ...Array.from(deleting, item => item.key)]) {
+		if (space && (all[key]?.project.key ?? key.split('-')[0]) !== space) continue;
+		affected.add(key);
+		if (all[key]?.detailed && !changed[key]) changed[key] = { ...all[key], detailed: undefined };
+	}
+	for (const key of affected) invalidateIssueRead(key);
+	if (Object.keys(changed).length) issues.set({ ...all, ...changed });
+	return affected.size > 0;
 }
 
 export function onIssueHidden(listener: (key: string) => void) {

@@ -1,4 +1,4 @@
-import { ordinaryAccess, withoutPrivateComments } from '#lib/shared/jira/issue-access.ts';
+import { ordinaryAccess } from '#lib/shared/jira/issue-access.ts';
 // The issues Jiro knows, kept in SQLite (db.ts): fetching one in full, what its fields are, what the user has read.
 // Components read the stores as `$issues`, `$seen`…; every change replaces the object.
 import { atom, computed } from 'nanostores';
@@ -12,8 +12,8 @@ import { projectKind, sameSession } from './service-request.ts';
 import { completeHistory, primaryIssue, truncated } from './issue-details.ts';
 import { cloudComments } from './comments.ts';
 
-import { confirmVisible, hideOnDenial, invalidateIssueRead, issues, put, readGuard } from './issue-reads.ts';
-export { accessRevision, invalidateIssueRead, issues, put } from './issue-reads.ts';
+import { confirmVisible, hideOnDenial, issues, opening, put, readGuard } from './issue-reads.ts';
+export { accessRevision, invalidateIssueRead, issues, put, suspendCommentAccess } from './issue-reads.ts';
 
 /** Resolve only the current site's issue links, without fetching or copying issue data into the document. */
 export function linkedIssue(url: URL) {
@@ -76,28 +76,6 @@ export async function mediaIdOf(id: string): Promise<string | undefined> {
 	// Older proxies may still return the bytes and the original redirect.
 	void res.body?.cancel().catch(() => {});
 	if (res.ok) return mediaUuid(res.headers.get('X-Jiro-Media-Id')) ?? redirectedMediaId(res.headers.get('X-Jira-Location'));
-}
-
-const opening = new Map<string, { promise: Promise<void>; inbox: boolean; current: () => boolean }>();
-me.listen((_, previous) => { if (previous && !sameSession(previous)) opening.clear(); });
-
-// Withdraw previews and their source together before any asynchronous login
-// probe. An unfinished read can contain a private reply we have never seen.
-export function suspendCommentAccess(space?: string) {
-	const all = issues.get();
-	const changed: Record<string, Issue> = {};
-	for (const issue of Object.values(all)) {
-		if (space && issue.project.key !== space) continue;
-		const safe = withoutPrivateComments(issue);
-		if (safe !== issue) changed[issue.key] = safe;
-	}
-	const affected = new Set(Object.keys(changed));
-	for (const key of opening.keys()) {
-		if (!space || (all[key]?.project.key ?? key.split('-')[0]) === space) affected.add(key);
-	}
-	for (const key of affected) invalidateIssueRead(key);
-	if (Object.keys(changed).length) issues.set({ ...all, ...changed });
-	return affected.size > 0;
 }
 
 /**

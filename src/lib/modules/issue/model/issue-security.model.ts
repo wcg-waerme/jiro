@@ -129,6 +129,12 @@ export async function changeIssueSecurity(account: Me, seen: IssueAccess, target
 			refused = e instanceof JiraError && [400, 401, 403, 404, 409, 422].includes(e.status);
 		}
 		// Even a successful edit may revoke this account's access. Reconcile a lost acknowledgement the same way.
+		verify(account);
+		if (!refused) {
+			invalidateIssueRead(seen.key);
+			const issue = issues.get()[seen.key];
+			if (issue) put({ ...withoutPrivateComments(issue), detailed: undefined });
+		}
 		const result = await visibility(account, seen).catch((e) => {
 			if (e instanceof IssueAccessLost) throw e;
 			throw unconfirmed();

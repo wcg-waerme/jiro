@@ -3,6 +3,7 @@ import * as db from '#lib/shared/db/db.ts';
 import { FIELDS, normalize } from '#lib/shared/jira/api.ts';
 import { error, me, offline, recover } from '#lib/modules/session/model/session.model.ts';
 import { each, remember, undos } from '#lib/modules/issue/model/edit-history.ts';
+import { deleteComment, rename } from '#lib/modules/issue/model/edit.model.ts';
 import { draftsFor } from '#lib/modules/issue/model/drafts.model.ts';
 import { IssueAccessLost, loadIssueAccess } from '#lib/modules/issue/model/issue-security.model.ts';
 import { linked, pipelineEvents, loadMr, mrs } from '#lib/modules/issue/model/mr.model.ts';
@@ -423,6 +424,41 @@ test('a late detail cannot put a withdrawn mention back into Inbox, even in the 
 	await pending;
 	expect(issues.get()[key]).toBe(original);
 	expect(inbox.get()).toEqual([]);
+});
+
+test('a refused field edit rolls back that field without reviving comments replaced by a fresh detail', async () => {
+	const note = { id: '1', author, created, body: 'Private', visibility: { type: 'role', value: 'Staff' } };
+	issues.set({ [key]: normalize({ key, fields: { ...fields, comment: { comments: [note], total: 1 } } }) });
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<Response>();
+	globalThis.fetch = (async () => { started.resolve(); return release.promise; }) as typeof fetch;
+	const change = rename(key, 'Proposed');
+	await started.promise;
+	issues.set({ [key]: { ...issues.get()[key], comments: [] } });
+	release.resolve(Response.json({}, { status: 403 }));
+	await expect(change).rejects.toThrow();
+	expect(issues.get()[key].summary).toBe(fields.summary);
+	expect(issues.get()[key].comments).toEqual([]);
+});
+
+test('a late refused deletion cannot restore the only restricted reply after a recheck', async () => {
+	const note = { id: '1', author, created, body: 'Private', visibility: { type: 'role', value: 'Staff' } };
+	const item = normalize({ key, fields: { ...fields, comment: { comments: [note], total: 1 } } });
+	issues.set({ [key]: item });
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<Response>();
+	globalThis.fetch = (async (_: string, init: RequestInit) => {
+		if (init.method !== 'DELETE') return Response.json({ key, fields });
+		started.resolve();
+		return release.promise;
+	}) as typeof fetch;
+	const deletion = deleteComment(key, '1');
+	await started.promise;
+	expect(issues.get()[key].comments).toEqual([]);
+	suspendCommentAccess('NEWS');
+	release.resolve(Response.json({}, { status: 403 }));
+	await expect(deletion).rejects.toThrow();
+	expect(issues.get()[key].comments).toEqual([]);
 });
 
 test('withhold only unverified replies, keeping pending work, public replies and other spaces', async () => {
