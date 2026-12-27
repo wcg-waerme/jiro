@@ -48,7 +48,8 @@ function writeGuard() {
 
 export function issueView(menuPage: () => boolean) {
 	/** The view as Jira has it; `view`, as the page shows it: a saved filter with the edits not saved yet. */
-	const base = $derived(page.params.view === 'search' ? searchView(searchedStore.current, criteriaStore.current) : viewFor(page.params.view ?? 'mine', viewsStore.current, knownSpacesStore.current, boardsStore.current, releasesStore.current));
+	const routeView = $derived(meStore.current ? page.params.view : undefined);
+	const base = $derived(routeView === 'search' ? searchView(searchedStore.current, criteriaStore.current) : viewFor(routeView ?? 'mine', viewsStore.current, knownSpacesStore.current, boardsStore.current, releasesStore.current));
 	const view = $derived(drafted(base, draftsStore.current));
 	const filterView = $derived(base.id.startsWith('f-'));
 	const search = $derived(view.id === 'search');

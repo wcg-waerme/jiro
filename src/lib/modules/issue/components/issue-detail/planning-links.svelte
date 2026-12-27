@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
+	import { openPlanning } from '#lib/modules/views/components/planning/navigation.ts';
 	import Target from '@lucide/svelte/icons/target';
 	import Box from '@lucide/svelte/icons/box';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -63,6 +64,7 @@
 	{#if active}
 		<section class="min-w-0 rounded-lg border p-1" aria-label="Linked work" aria-busy={!!page.loading}>
 			<div class="flex flex-wrap items-center gap-1.5 px-2 py-1 text-small text-text-muted">
+				<button class="min-h-control rounded-md px-1 text-link hover:bg-hover pointer-coarse:min-h-11" onclick={() => active && openPlanning(active)}>Open {active.kind}</button>
 				<h2 class="font-medium">Other issues</h2>
 				{#if page.rows.length}<span class="tabular-nums">{visible.length}{page.more ? '+' : ''}</span>{/if}
 				{#if projects.length}

@@ -10,7 +10,7 @@ import { findReleases, RELEASES, releases } from './releases.model.ts';
 import { directory, type JiraBoard } from './directory.ts';
 import { loadFavorites } from './favorites.model.ts';
 import { refreshTeamViews } from './team-views.ts';
-import { boards, BUILTIN, hiddenHere, loadSpaces, projectView, projects, UNAVAILABLE_FILTER, views } from './navigation.model.ts';
+import { boards, BUILTIN, hiddenHere, loadSpaces, PLANNING, projectView, projects, UNAVAILABLE_FILTER, views } from './navigation.model.ts';
 import { criteria, drafted, drafts, searched, searchView } from './search.model.ts';
 import { fillInbox } from './inbox.model.ts';
 import { sync } from './view-sync.model.ts';
@@ -27,6 +27,7 @@ export * from './view-management.model.ts';
 /** The view with that id among `lists` (a component passes `$views`, `$projects`, `$boards`, `$releases` to follow them). */
 export const viewFor = (id: string, ...lists: Array<readonly View[]>): View =>
 	(lists.length ? lists : [views.get(), projects.get(), boards.get(), releases.get()]).flat().find((v) => v.id === id) ??
+	(me.get()?.kind === 'cloud' ? PLANNING.find(v => v.id === id) : undefined) ??
 	(id === 'search' ? searchView(searched.get(), criteria.get()) : id === RELEASES.id ? RELEASES : id.startsWith('p-') ? projectView(id.slice(2)) : id.startsWith('f-') ? UNAVAILABLE_FILTER : BUILTIN[0]);
 
 // every board's issues are kept too, synced less often: there can be hundreds

@@ -9,6 +9,7 @@ services:
       JIRO_HOSTS: ${JIRO_HOSTS:?set allowed Jira host}
       JIRO_SECRET: ${JIRO_SECRET:?set stable cookie secret}
       JIRO_REPORT_ALERT_URL: ${JIRO_REPORT_ALERT_URL:-}
+      JIRO_PLANNING: ${JIRO_PLANNING:-0}
       BODY_SIZE_LIMIT: 25M
     networks:
       gateway:

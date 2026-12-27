@@ -42,6 +42,20 @@ export function watchUpgrade(account: Me) {
 const changed = 'The connection changed. Reopen Jiro in the same browser and try again.';
 const blocked = 'Finish pending changes, file uploads and view edits in all tabs before switching.';
 
+export async function connectPlanning(planning: 'goals' | 'projects') {
+	const active = me.get();
+	if (!active?.oauth || !active.sessionId) throw new Error(changed);
+	if (unsaved.get() || queue.get().length) throw new Error(blocked);
+	const res = await fetch('/api/oauth', {
+		...request(active), body: JSON.stringify({ planning })
+	});
+	if (!res.ok) throw new Error(changed);
+	const { url } = await res.json();
+	if (!matches(active, me.get())) throw new Error(changed);
+	if (unsaved.get() || queue.get().length) throw new Error(blocked);
+	location.assign(url);
+}
+
 // Check twice, including after the provider redirect. Share the queue lock with submissions
 // and replays. A device locked out by a switch elsewhere must be able to resume its queue.
 async function guarded(options: SignInOptions, active: Me | undefined, run: (account: Me) => Promise<void>) {

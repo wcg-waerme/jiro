@@ -4,6 +4,10 @@
 
 <script lang="ts">
 	import { getAbortSignal } from 'svelte';
+	import { page } from '$app/state';
+	import { planningOf } from '#lib/shared/jira/planning.ts';
+	import { visiblePlanning } from '#lib/modules/views/model/planning.model.ts';
+	import { openPlanning } from '#lib/modules/views/components/planning/navigation.ts';
 	import Bell from '@lucide/svelte/icons/bell';
 	import Bug from '@lucide/svelte/icons/bug';
 	import Calendar from '@lucide/svelte/icons/calendar';
@@ -33,7 +37,9 @@
 	import UserPen from '@lucide/svelte/icons/user-pen';
 	import UserPlus from '@lucide/svelte/icons/user-plus';
 	import { FIELDS, normalize, search, type Issue, type View } from '#lib/shared/jira/api.ts';
-	import { boards, BUILTIN, availableFilters as filters, findFilters, INBOX, knownSpaces, loadCatalog, openFilter, RELEASES, releases, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
+	import GoalIcon from '@lucide/svelte/icons/target';
+	import ProjectMark from '@lucide/svelte/icons/box';
+	import { boards, BUILTIN, PLANNING, availableFilters as filters, findFilters, INBOX, knownSpaces, loadCatalog, openFilter, RELEASES, releases, teamViews, viewScopes } from '#lib/modules/views/model/index.ts';
 	import { sharedIcon } from '#lib/modules/views/components/view-sharing/index.ts';
 	import { issues } from '#lib/modules/issue/model/index.ts';
 	import { me, offline } from '#lib/modules/session/model/index.ts';
@@ -47,13 +53,13 @@
 	type Entry = Action & { Icon?: typeof Command; issue?: Issue; space?: View; detail?: string };
 	type Group = { name: string; entries: Entry[] };
 	const icons: Record<string, typeof Command> = {
-		mine: Inbox, reported: PenLine, recent: Clock, inbox: Bell, releases: Rocket, search: Search,
+		goals: GoalIcon, projects: ProjectMark, mine: Inbox, reported: PenLine, recent: Clock, inbox: Bell, releases: Rocket, search: Search,
 		status: CircleDashed, assign: UserPlus, assignee: UserPlus, priority: Flag, labels: Tag, copy: Link,
 		jira: ExternalLink, time: Clock, watch: Eye, new: SquarePen, undo: Undo, keys: Keyboard,
 		list: List, board: Columns3, insights: ChartColumn, timeline: ChartGantt, sync: RefreshCw,
 		'start-field': Calendar, 'reviewer-field': UserPen, diagnostics: Copy, report: Bug
 	};
-	const destinations = [...BUILTIN, INBOX, RELEASES, { id: 'search', name: 'Search', jql: '' }];
+	const destinations = $derived([...BUILTIN, INBOX, ...($me?.kind === 'cloud' ? PLANNING : []), RELEASES, { id: 'search', name: 'Search', jql: '' }]);
 
 	const listId = $props.id();
 	let dialog = $state<HTMLDialogElement>();
@@ -140,6 +146,18 @@
 			};
 			if (exactSpace) out.unshift(spaceGroup);
 			else out.push(spaceGroup);
+			const current = page.params.key && $issues[page.params.key];
+			const planning = current ? planningOf(current) : $visiblePlanning;
+			for (const kind of ['goal', 'project'] as const) {
+				const matches = planning.filter(p => p.kind === kind && (p.label.toLowerCase().includes(q) || p.key?.toLowerCase().includes(q)));
+				out.push({
+					name: kind === 'goal' ? 'Goals' : 'Projects',
+					entries: matches.slice(0, 5).map(p => ({
+						id: p.id, label: p.label, detail: p.key, Icon: kind === 'goal' ? GoalIcon : ProjectMark,
+						run: () => void openPlanning(p)
+					}))
+				});
+			}
 			const shared = remote?.filters.filter((f) => !$filters.some((v) => v.id === f.id)) ?? [];
 			out.push(
 				{ name: 'Views', entries: [...match($filters).map((v) => view(v, PanelsTopLeft)), ...shared.map((v) => view(v, PanelsTopLeft, true))] },

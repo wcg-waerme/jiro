@@ -8,6 +8,12 @@ import { sameSession } from '#lib/modules/issue/model/service-request.ts';
 import { directory, type JiraSpace } from './directory.ts';
 import { teamViews } from './team-views.ts';
 
+// Planning directories have no JQL of their own and never join background sync.
+export const PLANNING: View[] = [
+	{ id: 'goals', name: 'Goals', jql: '' },
+	{ id: 'projects', name: 'Projects', jql: '' }
+];
+
 export const BUILTIN: View[] = [
 	{ id: 'mine', name: 'My issues', jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },
 	{ id: 'reported', name: 'Reported by me', jql: 'reporter = currentUser() AND resolution = Unresolved ORDER BY updated DESC' },

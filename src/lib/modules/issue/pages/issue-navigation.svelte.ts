@@ -55,7 +55,7 @@ export function issueNavigation(ctx: PageContext, rows: RowSelection) {
 	// leaves the issue rather than walking every one passed
 	function go(viewId: string, issue: string | null, replace = false) {
 		if (!issue || favoriteIds.get().has('i-' + issue)) visitDestination(issue ? 'i-' + issue : viewId);
-		if (!ctx.menuPage && viewId === (page.params.view ?? 'mine') && issue === key) return Promise.resolve();
+		if (!ctx.menuPage && viewId === (page.params.view ?? 'mine') && issue === key && !page.url.hash) return Promise.resolve();
 		const depth = page.state.menuDepth ?? (ctx.menuPage ? 0 : undefined);
 		const state = viewId === 'menu' ? { menuDepth: 0 } : replace ? page.state : {
 			fromList: !key && !!issue, inApp: true,

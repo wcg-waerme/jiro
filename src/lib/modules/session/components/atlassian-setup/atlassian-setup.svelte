@@ -4,7 +4,7 @@
 	import Copy from '@lucide/svelte/icons/copy';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
-	import { CALLBACK, CLOUD_SITE, PERMISSIONS } from '#lib/shared/jira/oauth.ts';
+	import { CALLBACK, CLOUD_SITE, PERMISSIONS, PLANNING_SCOPES } from '#lib/shared/jira/oauth.ts';
 	import { signInOptions } from '#lib/modules/app/model/index.ts';
 
 	let { site, onready }: { site?: string | null; onready: () => void } = $props();
@@ -126,6 +126,11 @@
 				{#each Object.entries(PERMISSIONS) as [label, scopes] (label)}
 					{@render value(label, scopes.join('\n'))}
 				{/each}
+				<details>
+					<summary class="cursor-pointer">Optional Goals and Projects directories</summary>
+					<p>Add read access to both APIs and enable <code>JIRO_PLANNING=1</code> on this server. Each user can then select <strong>Connect Atlassian</strong> in Goals or Projects.</p>
+					{@render value('Planning read scopes', PLANNING_SCOPES.join('\n'))}
+				</details>
 				<p>Jiro adds <code>offline_access</code> to the consent request for rotating refresh tokens. Jira permissions still apply.</p>
 			{:else if step === 3}
 				<p>Get the client ID and secret from <strong>Settings</strong> in the <a href={consoleUrl} target="_blank" rel="noreferrer">developer console</a>. Replace placeholders only on the server.</p>

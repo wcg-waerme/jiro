@@ -29,7 +29,7 @@ Production sign-in can go live independently of a development sandbox. Keep both
 | [Service requests](https://developer.atlassian.com/cloud/jira/service-desk/scopes-for-oauth-2-3LO-and-forge-apps/) | `read:servicedesk-request`, `write:servicedesk-request` |
 | Rotating refresh tokens | `offline_access` |
 
-Existing integrations need the new role and JQL scopes in the console. Sign in with Atlassian again to consent to them. Jiro requests `offline_access` in the authorization URL. Jira permissions and product access still apply. Check token renewal and test creation, edits, attachments, threads, preferences, boards and service requests against the sandbox. Some Jira endpoints may be unavailable to OAuth apps even with the listed scopes. No consent for other products is requested.
+Existing integrations need the new role and JQL scopes in the console. Sign in with Atlassian again to consent to them. Jiro requests `offline_access` in the authorization URL. Jira permissions and product access still apply. Check token renewal and test creation, edits, attachments, threads, preferences, boards and service requests against the sandbox. Some Jira endpoints may be unavailable to OAuth apps even with the listed scopes. The default sign-in requests no Goals or Projects access.
 
 The optional [OAuth read cache](privacy.md#oauth-read-cache) is independently configurable and disabled by default. It requires no additional OAuth scopes. Issue, list, comment, directory and inline image caching each need an explicit [content opt-in](privacy.md#opt-in-to-content-by-category) and a local inventory. Test authenticated validators and permission changes per installation.
 
@@ -90,3 +90,18 @@ JS
 Transfer both verified snapshots to the backup store and remove staging copies after verification. Rehearse the restore on an isolated instance with an empty directory. Restore the views snapshot as `views.sqlite` and the sign-in snapshot as `upgrades.sqlite`. Check each file’s integrity, row count against its snapshot, owner and restricted permissions before starting Jiro. Start Jiro with the matching site and test access with two accounts, including a rejected token login for a switched account. For recovery, stop the app, retain the previous directory securely for rollback and switch to the restored directory. Restore the latest sign-in choices as well as shared views. Verify that every switch since the snapshot is accounted for before reopening access. Sign in again.
 
 Run `bun run build` and `node tests/oauth.mjs` to exercise the built handler against a simulated provider, including a SQLite snapshot and readback.
+
+## Goals and Projects
+
+Jira Cloud users can open planning items from issue badges and the Workspace sidebar without changing this setup. Jiro searches visible issues in pages of 50. It recognizes links by typed Atlassian resource ID and uses a key in JQL when available. With only an ID, a page can have no exact matches even when later pages contain more work. A renamed custom field may only be discoverable through an issue badge.
+
+To include native planning items even when no issue points to them, use the existing OAuth app for each installation.
+
+1. In the Atlassian developer console enable [Goals](https://developer.atlassian.com/platform/goals/goals-graphql-api/using-graphql-api/) with `read:goal:goals` and [Projects](https://developer.atlassian.com/platform/projects/projects-graphql-api/using-projects-graphql-api/) with `read:project:projects`. Keep the existing Jira scopes. `read:project:jira` covers Jira Spaces.
+2. Set `JIRO_PLANNING=1` on the Jiro server and redeploy. Default is off. No database migration or cache is required.
+3. In a signed-in OAuth session, open Goals or Projects, sync pending work, choose **Connect Atlassian** and consent using the same account, site and browser. The server verifies both directories before replacing the initiating session's credentials. The original session deadline is unchanged. This step is per session. Canceling leaves the saved connection untouched.
+4. Verify one known direct Goal → Project link, a subgoal and a separate pair sharing only an issue. Check target dates and progress against the source, then verify private filters, an update, a project risk and a second page if available. Check a restricted account only if one is available. If a scope or product is unavailable, keep the Jira-only workflow. To stop the extra reads, disable the flag. Revoking the grant in Atlassian also withdraws Jira access for that grant.
+
+The server accepts fixed, read-only requests to the signed-in site's GraphQL API. It never accepts query documents or an owner ID from the browser. The native directory requests non-archived items 25 at a time. **Owned by me** and **Starred in Atlassian** query the provider. Find, grouping and status filters operate on loaded pages. Jiro rechecks an incoming direct link when opening a project or subgoal with a key from a goal. Opening a standalone project does not discover all its parent goals. Some fields including updates and risks are experimental. Missing data can leave individual sections unavailable. Goal progress is displayed only for recognized fractional values.
+
+Jiro does not persist directory responses or enable the content cache. Link fragments and browser history may include resource IDs. Each reader needs independent access. Refresh reloads from the provider. Back restores filters, position and up to ten pages per source in the same tab.
